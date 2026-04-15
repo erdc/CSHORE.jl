@@ -160,6 +160,22 @@ function step_bc_window!(state::CshoreState, config::CshoreConfig, itime::Int)
         end
     end
 
+    # Wind stress: interpolate W10, angle, Cd at the current BC time and
+    # convert to the dimensionless stress used in the momentum equation.
+    # tau_w = rho_air * Cd * W10^2;  twxsta = tau_w * cos(angle) / (rho_w * g)
+    if config.options.iwind == 1 && !isempty(config.boundary.w10)
+        bc = config.boundary
+        t_now = state.time
+        w10   = _interp_at(bc.w10, bc.timebc, t_now)
+        wangl = _interp_at(bc.wangle, bc.timebc, t_now)
+        wcd   = !isempty(bc.windcd) ? _interp_at(bc.windcd, bc.timebc, t_now) : 0.0015
+        rho_ratio = 1.225 / 1025.0   # rho_air / rho_water
+        tau_norm  = rho_ratio * wcd * w10^2 / GRAV
+        ang_rad   = deg2rad(wangl)
+        state.twxsta = tau_norm * cos(ang_rad)
+        state.twysta = tau_norm * sin(ang_rad)
+    end
+
     for l in 1:config.options.iline
         _run_line_step!(state, config, wave, itime, l, t_window_end)
     end
@@ -177,6 +193,23 @@ function step_bc_window!(state::CshoreState, config::CshoreConfig, itime::Int)
     end
 
     return nothing
+end
+
+"""
+    _interp_at(values, times, t) -> Float64
+
+Linear interpolation of a piecewise-linear time series at a single time.
+Clamps to endpoints for out-of-range t.
+"""
+function _interp_at(values::Vector{Float64}, times::Vector{Float64}, t::Float64)
+    n = length(times)
+    n == 0 && return 0.0
+    t ≤ times[1] && return values[1]
+    t ≥ times[n] && return values[n]
+    i = searchsortedlast(times, t)
+    i = clamp(i, 1, n - 1)
+    w = (t - times[i]) / (times[i + 1] - times[i])
+    return (1 - w) * values[i] + w * values[i + 1]
 end
 
 """
@@ -435,10 +468,10 @@ clear message pointing at the TODO subroutine.
 function _reject_out_of_scope_flags(config::CshoreConfig)
     opt = config.options
     # IOVER=0,1 now supported (wave overtopping via WETDRY + QORATE)
-    opt.iperm == 0  || error("IPERM=1 not supported yet — POFLOW TODO Phase 2")
+    # IPERM=0,1 now supported (porous layer flow via POFLOW)
     # IVEG=1,2,3 now supported (vegetation dissipation + friction enhancement)
-    opt.iwcint == 0 || error("IWCINT=1 not supported yet — WCINT TODO Phase 2")
-    opt.iroll  == 0 || error("IROLL=1 not supported yet — roller-equation iteration TODO Phase 2")
+    # IWCINT=0,1 now supported (wave-current interaction in dispersion)
+    # IROLL=0,1 now supported (wave roller energy equation)
     opt.iwtran == 0 || error("IWTRAN=1 not supported")
     return nothing
 end
@@ -462,11 +495,14 @@ Termination: either J reaches JMAX-1 or the water depth drops below EPS1.
 function transform_waves!(state::CshoreState, config::CshoreConfig,
                           wave::WaveParams, l::Int)
     eps1   = config.eps1
+    eps2   = config.eps2
     maxite = config.maxite
     dx     = config.grid.dx
     dxd2   = 0.5 * dx
     iangle = config.options.iangle
     iveg   = config.options.iveg
+    iroll  = config.options.iroll
+    iwcint = config.options.iwcint
 
     # ---- J = 1: seaward boundary setup (lines 422-498) ----------------
     state.sigma[1]  = state.hrms[1] / SQR8
@@ -505,9 +541,33 @@ function transform_waves!(state::CshoreState, config::CshoreConfig,
     end
 
     dbreak!(state, config, 1, l, state.hrms[1], state.h[1], state.wt[1])
+    # Porous flow dissipation at j=1 (FORTRAN line 653)
+    if config.options.iperm == 1
+        porous_flow!(state, config, 1, l, state.wn[1] * state.sigma[1], 0.0)
+    end
     # Vegetation dissipation (IVEG=3, IDISS=1 Mendez-Losada) — FORTRAN lines 495-498
     if iveg == 3
         veg_dissipation!(state, config, 1, l)
+    end
+
+    # Roller BC: zero at seaward boundary (FORTRAN line 447)
+    if iroll == 1
+        state.rq[1] = 0.0
+        state.sxxsta[1] += state.rx[1] * state.rq[1]   # = 0, but for consistency
+    end
+
+    # Wave-current interaction: compute cross-shore water flux at j=1
+    # QDISP = UMEAN * H (FORTRAN lines 453-457, 534)
+    if iwcint == 1
+        if state.h[1] > config.min_depth_wcint
+            usigt_1 = state.fb2[1, l] > 0.0 ?
+                -state.sigsta[1] * GRAV * state.h[1] / state.cp[1]^2 : 0.0
+            if iangle == 1; usigt_1 *= state.ctheta[1]; end
+            sigt_1 = state.sigsta[1] * state.cp[1]
+            state.qwx = usigt_1 * sigt_1 * state.h[1]
+        else
+            state.qwx = 0.0
+        end
     end
 
     # ---- Landward march J = 1, 2, ... -----------------------------------
@@ -519,6 +579,7 @@ function transform_waves!(state::CshoreState, config::CshoreConfig,
 
         # --- Predictor: explicit Euler across node j (lines 504-532) ---
         diss_j = state.dfsta[j] + state.dbsta[j]
+        if config.options.iperm == 1; diss_j += state.dpsta[j]; end
         if iveg == 3; diss_j += state.dvegsta[j]; end
         dum = diss_j * state.wt[j]
         dum = (state.efsta[j] - dx * dum) / state.fe
@@ -529,10 +590,29 @@ function transform_waves!(state::CshoreState, config::CshoreConfig,
         end
         sigite = sqrt(dum)
 
+        # Roller predictor (FORTRAN line 617): forward Euler
+        rqite = 0.0
+        if iroll == 1
+            rqite = state.rq[j] + dx * (state.dbsta[j] - state.rbeta[j] * state.rq[j]) / state.re[j]
+            rqite = max(0.0, rqite)
+        end
+
         state.sxxsta[jp1] = state.fsx * sigite^2
+        if iangle == 1
+            state.sxysta[jp1] = state.fsy * sigite^2
+        end
+        # Roller adds to radiation stress (FORTRAN lines 533, 586)
+        if iroll == 1
+            state.sxxsta[jp1] += state.rx[jp1] * rqite
+            if iangle == 1
+                state.sxysta[jp1] += state.ry[jp1] * rqite
+            end
+        end
         # Momentum equation (line 540-541): WSETUP at JP1
+        # Wind stress (twxsta) adds to the x-momentum balance (FORTRAN line 541)
         state.wsetup[jp1] = state.wsetup[j] -
-            (state.sxxsta[jp1] - state.sxxsta[j] + state.tbxsta[j] * dx) / state.h[j]
+            (state.sxxsta[jp1] - state.sxxsta[j] +
+             (state.tbxsta[j] + state.twxsta) * dx) / state.h[j]
         hite = state.wsetup[jp1] + state.swldep[jp1, l]
 
         if hite < eps1
@@ -541,7 +621,8 @@ function transform_waves!(state::CshoreState, config::CshoreConfig,
             break
         end
 
-        lwave!(state, config, jp1, l, hite, wave)
+        qdisp_jp1 = iwcint == 1 ? state.qwx : 0.0
+        lwave!(state, config, jp1, l, hite, wave; qdisp=qdisp_jp1)
 
         # --- Corrector iteration (lines 623-832) ---
         converged = false
@@ -549,6 +630,12 @@ function transform_waves!(state::CshoreState, config::CshoreConfig,
         for ite in 1:maxite
             hrmite = sigite * SQR8
             dbreak!(state, config, jp1, l, hrmite, hite, state.wt[jp1])
+            # Porous flow in corrector (FORTRAN line 653)
+            if config.options.iperm == 1
+                pkhsig = state.wn[jp1] * sigite
+                dedx = (state.wsetup[jp1] - state.wsetup[j]) / dx
+                porous_flow!(state, config, jp1, l, pkhsig, dedx)
+            end
             state.sigsta[jp1] = sigite / hite
             if state.sigsta[jp1] > config.sismax
                 state.sigsta[jp1] = config.sismax
@@ -569,8 +656,15 @@ function transform_waves!(state::CshoreState, config::CshoreConfig,
                     apply_veg_friction!(state, config, jp1, l)
                 end
             else
+                usigt = 0.0
                 state.tbxsta[jp1] = 0.0
                 state.dfsta[jp1]  = 0.0
+            end
+
+            # Wave-current: update qwx from latest usigt (FORTRAN lines 572-580)
+            # Disable in very shallow water to prevent spurious WCI amplification.
+            if iwcint == 1
+                state.qwx = hite > config.min_depth_wcint ? usigt * sigt * hite : 0.0
             end
 
             # Vegetation dissipation (IVEG=3) — FORTRAN lines 684
@@ -581,6 +675,9 @@ function transform_waves!(state::CshoreState, config::CshoreConfig,
             # Trapezoidal energy flux (lines 685-702)
             # IVEG=3: add vegetation dissipation to total — FORTRAN lines 685-689
             dumd = state.dfsta[jp1] + state.dfsta[j] + state.dbsta[jp1] + state.dbsta[j]
+            if config.options.iperm == 1
+                dumd += state.dpsta[jp1] + state.dpsta[j]
+            end
             if iveg == 3
                 dumd += state.dvegsta[jp1] + state.dvegsta[j]
             end
@@ -593,8 +690,26 @@ function transform_waves!(state::CshoreState, config::CshoreConfig,
             end
             state.sigma[jp1] = sqrt(dum)
 
+            # Roller corrector (FORTRAN lines 798-803): trapezoidal/implicit
+            if iroll == 1
+                dum1 = state.re[jp1] + dxd2 * state.rbeta[jp1]
+                dum2 = (state.re[j] - dxd2 * state.rbeta[j]) * state.rq[j] +
+                       dxd2 * (state.dbsta[jp1] + state.dbsta[j])
+                state.rq[jp1] = max(0.0, dum2 / dum1)
+            end
+
             # Stream stress + momentum equation
             state.sxxsta[jp1] = state.fsx * state.sigma[jp1]^2
+            if iangle == 1
+                state.sxysta[jp1] = state.fsy * state.sigma[jp1]^2
+            end
+            # Roller adds to radiation stress (FORTRAN lines 705, 771)
+            if iroll == 1
+                state.sxxsta[jp1] += state.rx[jp1] * state.rq[jp1]
+                if iangle == 1
+                    state.sxysta[jp1] += state.ry[jp1] * state.rq[jp1]
+                end
+            end
             if iveg == 3
                 # IVEG=3: vegetation-enhanced momentum — FORTRAN lines 717-738
                 # Stream stress includes vegetation dissipation (IFV=1)
@@ -606,7 +721,7 @@ function transform_waves!(state::CshoreState, config::CshoreConfig,
                 tb_j   = veg_momentum_multiplier(state, config, j, l)   * state.tbxsta[j]
                 state.wsetup[jp1] = state.wsetup[j] -
                     (2.0 * (state.sxxsta[jp1] - state.sxxsta[j]) +
-                     dx * (tb_jp1 + tb_j + 2.0 * stream_stress)) /
+                     dx * (tb_jp1 + tb_j + 2.0 * (stream_stress + state.twxsta))) /
                     (hite + state.h[j])
             else
                 # Standard (IVEG=0,1,2) momentum — FORTRAN lines 708-715
@@ -614,7 +729,8 @@ function transform_waves!(state::CshoreState, config::CshoreConfig,
                                 (state.wn[jp1] * state.cp[jp1] + state.wn[j] * state.cp[j])
                 state.wsetup[jp1] = state.wsetup[j] -
                     (2.0 * (state.sxxsta[jp1] - state.sxxsta[j]) +
-                     dx * (state.tbxsta[jp1] + state.tbxsta[j] + 2.0 * stream_stress)) /
+                     dx * (state.tbxsta[jp1] + state.tbxsta[j] +
+                           2.0 * (stream_stress + state.twxsta))) /
                     (hite + state.h[j])
             end
 
@@ -629,18 +745,23 @@ function transform_waves!(state::CshoreState, config::CshoreConfig,
                 break
             end
 
-            lwave!(state, config, jp1, l, state.h[jp1], wave)
+            qdisp_jp1 = iwcint == 1 ? state.qwx : 0.0
+            lwave!(state, config, jp1, l, state.h[jp1], wave; qdisp=qdisp_jp1)
 
             # Convergence (lines 807-824)
             esigma = abs(state.sigma[jp1] - sigite)
             eh     = abs(state.h[jp1] - hite)
-            if esigma < eps1 && eh < eps1
+            erq    = iroll == 1 ? abs(state.rq[jp1] - rqite) : 0.0
+            if esigma < eps1 && eh < eps1 && erq < eps2
                 converged = true
                 break
             end
             # Average to accelerate (line 827-828)
             sigite = 0.5 * (state.sigma[jp1] + sigite)
             hite   = 0.5 * (state.h[jp1] + hite)
+            if iroll == 1
+                rqite = 0.5 * (state.rq[jp1] + rqite)
+            end
         end
         # Non-convergence: adopt last-iteration values (FORTRAN lines 837-842).
         if ite_aborted
@@ -654,7 +775,8 @@ function transform_waves!(state::CshoreState, config::CshoreConfig,
         state.wsetup[jp1] = state.h[jp1] - state.swldep[jp1, l]
 
         # Final LWAVE + DBREAK at the converged state (lines 862-863)
-        lwave!(state, config, jp1, l, state.h[jp1], wave)
+        qdisp_jp1 = iwcint == 1 ? state.qwx : 0.0
+        lwave!(state, config, jp1, l, state.h[jp1], wave; qdisp=qdisp_jp1)
         dbreak!(state, config, jp1, l, state.hrms[jp1], state.h[jp1], state.wt[jp1])
         # Final vegetation dissipation (IVEG=3) at the converged state
         if iveg == 3
@@ -671,6 +793,16 @@ function transform_waves!(state::CshoreState, config::CshoreConfig,
         sigma2 = state.sigma[jp1]^2
         state.sxxsta[jp1] = sigma2 * state.fsx
         state.efsta[jp1]  = sigma2 * state.fe
+        if iangle == 1
+            state.sxysta[jp1] = sigma2 * state.fsy
+        end
+        # Roller: final Sxx/Sxy update at converged state (FORTRAN lines 891, 921)
+        if iroll == 1
+            state.sxxsta[jp1] += state.rx[jp1] * state.rq[jp1]
+            if iangle == 1
+                state.sxysta[jp1] += state.ry[jp1] * state.rq[jp1]
+            end
+        end
         if state.fb2[jp1, l] > 0.0
             usigt = -state.ctheta[jp1] * state.sigsta[jp1] * state.h[jp1] /
                     (state.cp[jp1]^2 / GRAV)
@@ -699,16 +831,36 @@ function transform_waves!(state::CshoreState, config::CshoreConfig,
     state.xr = state.xb[jp1]
     state.zr = state.zb[jp1, l]
 
-    # Velocity moments (FORTRAN lines 993-1013) — normal incidence only here
+    # Velocity moments (FORTRAN lines 993-1013)
     @inbounds for i in 1:jp1
         sigt = state.cp[i] * state.sigsta[i]
         state.ustd[i]  = sigt * state.ctheta[i]
         state.umean[i] = -state.ustd[i] * state.sigsta[i] * GRAV * state.h[i] /
                          state.cp[i]^2
+        # Roller modifies mean current (FORTRAN lines 997-998)
+        if iroll == 1 && state.sigma[i] > 1e-10
+            state.umean[i] *= (1.0 + (state.cp[i] / GRAV) * state.rq[i] / state.sigma[i]^2)
+        end
         state.usta[i]  = sigt > 1e-10 ? min(state.umean[i] / sigt, 1.0) : 0.0
         if iangle == 1
             state.vstd[i] = sigt * abs(state.stheta[i])
-            state.vsta[i] = state.vmean[i] / sigt
+            # Longshore velocity from Sxy gradient and bottom friction
+            # (FORTRAN VSTGBY closure). gby = dSxy/dx / (fb2 * sigt^2/g)
+            if i > 1 && state.fb2[i, l] > 0.0 && sigt > 1e-10
+                dsxy_dx = (state.sxysta[i] - state.sxysta[i - 1]) / dx
+                denom = state.fb2[i, l] * sigt^2 / GRAV
+                state.gby[i] = dsxy_dx / denom
+            else
+                state.gby[i] = 0.0
+            end
+            usigt = state.usta[i]
+            vsigt = longshore_vstgby(state.ctheta[i], usigt, state.stheta[i], state.gby[i])
+            state.vmean[i] = vsigt * sigt
+            state.vsta[i] = vsigt
+            # Longshore water flux (FORTRAN line 577): QWY += RQ*sin(theta)
+            if iroll == 1
+                state.qwy += state.rq[i] * state.stheta[i]
+            end
         end
     end
 

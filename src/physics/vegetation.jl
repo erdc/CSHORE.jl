@@ -55,7 +55,26 @@ function veg_dissipation!(state::CshoreState, config::CshoreConfig, j::Int, l::I
         return nothing
     end
 
-    state.dvegsta[j] = (0.5 / sqrt(π) / GRAV) * veg.vegcd * veg.vegb[j, l] * veg.vegn[j, l] *
+    # Effective drag coefficient: optionally reduce Cd based on the
+    # Keulegan-Carpenter number KC = u_max * T / bv, following the empirical
+    # fit of He et al. (2019, HESS 25:4825):
+    #   Cd_eff = Cd0 * exp(-0.043 * KC)  [+ baseline 1.2 absorbed into Cd0]
+    # For KC < 5 (small waves relative to stem), Cd_eff ≈ Cd0.
+    # For KC > 50 (large waves), Cd_eff drops to ~10-20% of Cd0.
+    # This accounts for flow separation, vortex shedding regime changes,
+    # and — for flexible vegetation — effective blade reconfiguration
+    # (Luhar & Nepf 2016, JGR Oceans 121).
+    #
+    # When Cd0 is already low (≤0.5, typical for reef presets), the KC
+    # correction is small and mostly a refinement. When Cd0 is high
+    # (≥1.0, rigid stems), the correction provides significant reduction
+    # at high wave heights.
+    bv = veg.vegb[j, l]
+    u_max = π * hrms / (t * sinh(kd))  # near-bed orbital velocity amplitude
+    KC = bv > 0 ? u_max * t / bv : 0.0
+    cd_eff = KC > 1.0 ? veg.vegcd * exp(-0.043 * KC) : veg.vegcd
+
+    state.dvegsta[j] = (0.5 / sqrt(π) / GRAV) * cd_eff * bv * veg.vegn[j, l] *
         (0.25 * k * GRAV * t / π)^3 *
         (sinh_kah^3 + 3.0 * sinh_kah) *
         hrms^3 /

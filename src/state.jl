@@ -69,6 +69,9 @@ mutable struct CshoreState
     # ----- /CRSMOM/ + /LOGMOM/ + /ENERGY/ (163-165) -----
     sxxsta::Vector{Float64}; tbxsta::Vector{Float64}
     sxysta::Vector{Float64}; tbysta::Vector{Float64}
+    # ----- /WIND/ wind shear stress (per BC window) -----
+    twxsta::Float64             # wind stress x-component (ρ_air/ρ_w · Cd · W10² · cos(θ) / g)
+    twysta::Float64             # wind stress y-component (ρ_air/ρ_w · Cd · W10² · sin(θ) / g)
     efsta::Vector{Float64};  dfsta::Vector{Float64}
     dvegsta::Vector{Float64}  # /VEGDISS/ line 162
 
@@ -207,6 +210,7 @@ function initialize_state(config::CshoreConfig)
 
         # CRSMOM/LOGMOM/ENERGY/VEGDISS
         zeros_nn(), zeros_nn(), zeros_nn(), zeros_nn(),
+        0.0, 0.0,    # twxsta, twysta (wind stress)
         zeros_nn(), zeros_nn(), zeros_nn(),
 
         # VELOCY

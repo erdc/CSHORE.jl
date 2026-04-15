@@ -10,6 +10,33 @@ no infiltration (INFILT=0), no landward transmission (IWTRAN=0).
 ==============================================================================#
 
 """
+    probwd(pw, a, us, uc) -> Float64
+
+Swash-zone probability of sediment motion. Port of FORTRAN SUBROUTINE
+PROBWD (lines 5945-5959). Unlike the wet-zone `erfc`-based formula, this
+uses an exponential decay scaled by the wetting probability `pw`:
+
+- `|us| ≤ uc`: P = pw · exp(-a·(uc-us)²)  (sub-critical: exponential decay)
+- `us > uc`:   P = pw                       (super-critical: full mobilization)
+- `us < -uc`:  P = pw · (1 - exp(-a·(uc+us)²) + exp(-a·(uc-us)²))
+
+Arguments:
+- `pw`: wetting probability (PWET[j])
+- `a`:  PWET / (AGWD · g · H) — dimensionless swash intensity
+- `us`: swash velocity (USWD[j])
+- `uc`: critical velocity for motion (bedload: √(gsd50s/fb2), suspended: wf/fb2^⅓)
+"""
+@inline function probwd(pw::Float64, a::Float64, us::Float64, uc::Float64)
+    if abs(us) <= uc
+        return pw * exp(-a * (uc - us)^2)
+    elseif us > uc
+        return pw
+    else
+        return pw * (1.0 - exp(-a * (uc + us)^2) + exp(-a * (uc - us)^2))
+    end
+end
+
+"""
     gbwd(r) -> Float64
 
 Bottom shear stress function for wet-dry zone.

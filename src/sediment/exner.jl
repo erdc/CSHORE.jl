@@ -182,9 +182,16 @@ function compute_timestep!(state::CshoreState, config::CshoreConfig, l::Int,
         jdecay = max(1, round(Int, decayl_m / dx))
         jr_l = state.jr
 
-        # Step 1a: Compute wave-active face fluxes (faces jdecay..jr-1).
+        # Step 1a: Compute face fluxes from the wave-active zone through the
+        # swash zone. When IOVER=1 and swash transport is active, extend the
+        # face-flux domain to jdry so the Exner equation sees the swash
+        # transport divergence (FORTRAN CHANGE uses full 1:JMAX domain).
         f_lo = jdecay
-        f_hi = min(n_faces, jr_l - 1)
+        f_hi_base = jr_l - 1
+        if config.options.iover == 1 && state.jdry > jr_l && state.jwd > 0
+            f_hi_base = state.jdry - 1
+        end
+        f_hi = min(n_faces, f_hi_base)
         @inbounds for k in 1:nf
             for f in f_lo:f_hi
                 q_here = (state.qbx[f, k]     + state.qsx[f, k])     / sporo1

@@ -254,12 +254,12 @@ Base.@kwdef struct PorousInput
     xpinp::Matrix{Float64}
     zpinp::Matrix{Float64}
     npinp::Vector{Int}
-    wnu::Float64    = 1.0e-6      # kinematic viscosity
-    snp::Float64    = 0.4         # sand porosity
-    sdp::Float64    = 0.0
-    alpha::Float64  = 1000.0
-    beta1::Float64  = 1.1
-    beta2::Float64  = 1.1
+    wnu::Float64    = 1.0e-6      # kinematic viscosity (m²/s)
+    snp::Float64    = 0.4         # porosity of permeable layer (gravel/stone)
+    sdp::Float64    = 0.02        # nominal stone diameter D_n50 (m) — 20mm default for gravel
+    alpha::Float64  = 1000.0      # laminar resistance coefficient α₀ (Eq. 68)
+    beta1::Float64  = 5.0         # turbulent resistance coefficient β₀ (Eq. 69)
+    beta2::Float64  = 5.0         # (unused — computed internally from β₀, snp, sdp)
 end
 
 """
@@ -439,6 +439,10 @@ Base.@kwdef struct CshoreConfig
     max_dzb_per_step::Float64 = 0.1
     morph_diffusion::Float64   = 0.0
     min_depth_morph::Float64   = 0.05
+    # Minimum water depth for wave-current interaction (IWCINT=1).
+    # Below this depth, qdisp is zeroed to prevent spurious WCI
+    # amplification in very shallow water.
+    min_depth_wcint::Float64   = 0.10
     # Convergence tolerances (FORTRAN DATA EPS1, EPS2, MAXITE/1.D-3, 1.D-6, 20/)
     eps1::Float64 = 1e-3
     eps2::Float64 = 1e-6
@@ -458,9 +462,8 @@ function validate(c::CshoreConfig)
         # Need a crest elevation to define overtopping
         any(c.overtopping.rcrest .> -1e10) || @warn "IOVER=1 but no RCREST specified — crest will be auto-detected from bathymetry"
     end
-    c.options.iperm == 1 && throw(ArgumentError(
-        "iperm=1 (porous layer) not yet supported — POFLOW is Phase 2 " *
-        "deferred work (FORTRAN lines 3872-3919)"))
+    c.options.iperm in (0, 1) || throw(ArgumentError(
+        "iperm must be 0 or 1 (got $(c.options.iperm))"))
     c.options.iveg in (0, 1, 2, 3) || throw(ArgumentError(
         "iveg must be 0, 1, 2, or 3 (got $(c.options.iveg))"))
     if c.options.iveg > 0
@@ -471,11 +474,16 @@ function validate(c::CshoreConfig)
     end
     c.options.iwtran == 1 && throw(ArgumentError(
         "iwtran=1 (landward transmission) not yet supported — Phase 2 deferred"))
-    c.options.iroll == 1 && throw(ArgumentError(
-        "iroll=1 (roller model) not yet supported — Phase 2 deferred"))
-    c.options.iwcint == 1 && throw(ArgumentError(
-        "iwcint=1 (wave-current interaction in dispersion) not yet supported " *
-        "— Phase 2 deferred"))
+    c.options.iroll in (0, 1) || throw(ArgumentError(
+        "iroll must be 0 or 1 (got $(c.options.iroll))"))
+    c.options.iwcint in (0, 1) || throw(ArgumentError(
+        "iwcint must be 0 or 1 (got $(c.options.iwcint))"))
+    c.options.iwind in (0, 1) || throw(ArgumentError(
+        "iwind must be 0 or 1 (got $(c.options.iwind))"))
+    if c.options.iwind == 1
+        !isempty(c.boundary.w10) || throw(ArgumentError(
+            "iwind=1 requires non-empty w10 wind speed array"))
+    end
 
     # --- Permanently out-of-scope features (user scoped out in Phase 1) ---
     c.options.iprofl == 2 && throw(ArgumentError("iprofl=2 (dike erosion) not supported in this port"))

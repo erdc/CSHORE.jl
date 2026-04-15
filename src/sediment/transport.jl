@@ -93,6 +93,7 @@ Populates along line `l`:
 function sedtra!(state::CshoreState, config::CshoreConfig, l::Int;
                  method::TransportMethod=_select_transport(config.multifraction.transport_formula))
     iangle = config.options.iangle
+    iroll  = config.options.iroll
     # IOVER=1: transport extends to JDRY using PWET, HWD, UMEAWD
     # (currently we compute transport to jr; extending to jdry is future work)
 
@@ -215,21 +216,190 @@ function sedtra!(state::CshoreState, config::CshoreConfig, l::Int;
         end
     end
 
-    # Flat extrapolation past the runup node (FORTRAN EXTRAPO, 4458-4463)
-    if jr < jmax_l
-        @inbounds for k in 1:nf
-            qb_jr = state.qbx[jr, k]
-            qs_jr = state.qsx[jr, k]
-            q_jr  = state.q[jr, k]
-            for j in (jr + 1):jmax_l
-                state.qbx[j, k] = qb_jr
-                state.qsx[j, k] = qs_jr
-                state.q[j, k]   = q_jr
+    # ---- Swash-zone transport (FORTRAN SEDTRA lines 4469-4660) -----------
+    # When overtopping is active and the swash zone extends past the wave
+    # runup limit, compute transport from jwd to jdry using the BDJ swash
+    # hydrodynamics (pwet, hwd, uswd, umeawd, ustdwd) and the PROBWD
+    # probability-of-motion formula. Calibration factors VBF/BLDS ensure
+    # continuity at the jwd transition.
+    iover = config.options.iover
+    jwd   = state.jwd
+    jdry  = state.jdry
+    swash_active = (iover == 1) && (jdry > jr) && (jwd > 0)
+
+    if swash_active
+        dx = config.grid.dx
+        agwd_val = config.overtopping.awd^2
+        slpot_val = state.slpot
+        qo_l = state.qo[l]
+        hwdmin = 0.001
+
+        # HDIP: dip-adjusted depth for suspended sediment (FORTRAN 4483-4513)
+        # Captures ponding depth in depressions behind the crest.
+        hdip = Vector{Float64}(undef, jmax_l)
+        @inbounds for j in 1:jmax_l; hdip[j] = max(state.h[j], hwdmin); end
+        jcr = state.jcrest[l]
+        # Forward scan from jwd: track peak bed elevation
+        zbpeak = state.zb[jwd, l]
+        @inbounds for j in (jwd + 1):min(jcr, jdry - 1)
+            if state.zb[j - 1, l] < state.zb[j, l] && state.zb[j, l] >= state.zb[min(j + 1, jmax_l), l]
+                zbpeak = state.zb[j, l]
+            end
+            dum = zbpeak - state.zb[j, l]
+            hdip[j] = max(dum, state.h[j])
+        end
+        # Backward scan from jdry: track peak from the landward side
+        if jdry <= jmax_l && jcr < jdry
+            zbpeak = state.zb[min(jdry, jmax_l), l]
+            @inbounds for j in (min(jdry, jmax_l) - 1):-1:(jcr + 1)
+                if j >= 2 && state.zb[j - 1, l] < state.zb[j, l] &&
+                   state.zb[j, l] >= state.zb[min(j + 1, jmax_l), l]
+                    zbpeak = state.zb[j, l]
+                end
+                dum = zbpeak - state.zb[j, l]
+                hdip[j] = max(dum, state.h[j])
             end
         end
-        q_jr_total = qraw_total[jr]
-        @inbounds for j in (jr + 1):jmax_l
-            qraw_total[j] = q_jr_total
+
+        # Per-fraction swash transport with VBF/BLDS calibration matching
+        @inbounds for k in 1:nf
+            d_k      = mf.grain_sizes[k]
+            ws_k     = state.ws_fractions[k]
+            gsd50s_k = state.gsd50s_fractions[k]
+
+            # Critical velocities (FORTRAN lines 4532-4539)
+            csedia_k = 2.0 * d_k
+            # Swash transport arrays (local scratch)
+            pbwd = Vector{Float64}(undef, jmax_l)
+            pswd = Vector{Float64}(undef, jmax_l)
+            vswd = Vector{Float64}(undef, jmax_l)
+            qbxwd = Vector{Float64}(undef, jmax_l)
+            qsxwd = Vector{Float64}(undef, jmax_l)
+
+            vbf  = 1.0
+            blds_k = 1.0
+
+            for j in jwd:min(jdry, jmax_l)
+                hj = max(state.h[j], hwdmin)
+                pw_j = state.pwet[j]
+                pw_j = max(pw_j, 1e-10)
+
+                # Critical velocity for bedload/suspended (FORTRAN 4532-4539)
+                fb2_j = max(state.fb2[j, l], 1e-10)
+                ucb = d_k < csedia_k ? sqrt(gsd50s_k / fb2_j) : gsd50s_k
+                ucs = ws_k / fb2_j^0.333333
+
+                # PROBWD (FORTRAN line 4537-4541)
+                pwagh = pw_j / max(agwd_val * GRAV * hj, 1e-20)
+                pbwd[j] = probwd(pw_j, pwagh, state.uswd[j], ucb)
+                pswd[j] = probwd(pw_j, pwagh, state.uswd[j], ucs)
+                pswd[j] = min(pswd[j], pbwd[j])
+
+                # Suspended volume + bedload with calibration factors
+                slope_fac = sqrt(1.0 + state.bslope[j, l]^2)
+                vswd[j] = vbf * pswd[j] * slope_fac
+                qbxwd[j] = blds_k * pbwd[j] * state.gslope[j] * state.ustd[j]^3
+
+                # Calibration matching at jwd (FORTRAN lines 4545-4565):
+                # Force swash values to match wet-zone values at transition.
+                if j == jwd
+                    if vswd[j] > 1e-20
+                        vbf = state.vs[j, k] / vswd[j]
+                    else
+                        vbf = 0.0
+                    end
+                    vswd[j] = state.vs[j, k]
+                    if abs(qbxwd[j]) > 1e-20
+                        blds_k = state.qbx[j, k] / qbxwd[j]
+                    else
+                        blds_k = bld
+                    end
+                    qbxwd[j] = state.qbx[j, k]
+                end
+
+                # Hardbottom supply factor (BRF) — same as wet zone
+                if abs(isedav) >= 1
+                    dum_hp = state.hp[j, l]
+                    brf = dum_hp >= d_k ? 1.0 : (max(dum_hp, 0.0) / d_k)^bedlm
+                    vswd[j] *= brf
+                    qbxwd[j] *= brf
+                end
+
+                # Suspended transport (FORTRAN line 4584)
+                qsxwd[j] = state.aslope[j] * state.umean[j] * vswd[j]
+
+                # SLPOT: overtopping-driven onshore suspended transport
+                # (FORTRAN lines 4585-4596). This is the primary mechanism
+                # for overwash sedimentation and barrier rollover.
+                if slpot_val > 0.0
+                    hdip_j = max(hdip[j], hwdmin)
+                    qsxwd[j] += slpot_val * vswd[j] * qo_l / hdip_j
+                end
+            end
+
+            # TRANWD: blend wet-zone (1:jr) and swash (jwd:jdry) transport
+            # arrays via the existing tranwd! function (FORTRAN lines 4649-4659)
+            jd = min(jdry, jmax_l)
+            if jd > jr
+                tranwd!(view(state.pb,  :, k), jr, view(pbwd,  :), jwd, jd)
+                tranwd!(view(state.ps,  :, k), jr, view(pswd,  :), jwd, jd)
+                tranwd!(view(state.vs,  :, k), jr, view(vswd,  :), jwd, jd)
+                tranwd!(view(state.qbx, :, k), jr, view(qbxwd, :), jwd, jd)
+                tranwd!(view(state.qsx, :, k), jr, view(qsxwd, :), jwd, jd)
+            end
+
+            # Recompute q[j,k] and accumulate qraw_total for blended nodes
+            for j in jwd:jd
+                qraw_k = (state.qbx[j, k] + state.qsx[j, k]) / sporo1
+                state.q[j, k] = qraw_k
+                # Only add the increment (wet-zone already accumulated for j≤jr)
+                if j > jr
+                    qraw_total[j] += qraw_k
+                else
+                    # jwd..jr nodes were reblended — recalculate total
+                    qraw_total[j] += qraw_k - (state.qbx[j, k] + state.qsx[j, k]) / sporo1 + qraw_k
+                end
+            end
+        end
+
+        # Flat-extrapolation past jdry to jmax (if jdry < jmax)
+        jd = min(jdry, jmax_l)
+        if jd < jmax_l
+            @inbounds for k in 1:nf
+                qb_jd = state.qbx[jd, k]; qs_jd = state.qsx[jd, k]; q_jd = state.q[jd, k]
+                for j in (jd + 1):jmax_l
+                    state.qbx[j, k] = qb_jd; state.qsx[j, k] = qs_jd; state.q[j, k] = q_jd
+                end
+            end
+            q_jd_total = qraw_total[jd]
+            @inbounds for j in (jd + 1):jmax_l; qraw_total[j] = q_jd_total; end
+        end
+
+        # Recompute qraw_total for the swash zone from scratch (clean sum)
+        @inbounds for j in jwd:min(jdry, jmax_l)
+            acc = 0.0
+            for k in 1:nf; acc += state.q[j, k]; end
+            qraw_total[j] = acc
+        end
+
+    else
+        # No swash transport — flat extrapolation past the runup node
+        # (FORTRAN EXTRAPO, 4458-4463)
+        if jr < jmax_l
+            @inbounds for k in 1:nf
+                qb_jr = state.qbx[jr, k]
+                qs_jr = state.qsx[jr, k]
+                q_jr  = state.q[jr, k]
+                for j in (jr + 1):jmax_l
+                    state.qbx[j, k] = qb_jr
+                    state.qsx[j, k] = qs_jr
+                    state.q[j, k]   = q_jr
+                end
+            end
+            q_jr_total = qraw_total[jr]
+            @inbounds for j in (jr + 1):jmax_l
+                qraw_total[j] = q_jr_total
+            end
         end
     end
 
@@ -257,6 +427,43 @@ function sedtra!(state::CshoreState, config::CshoreConfig, l::Int;
     # Smooth q_total (FORTRAN line 4920: SMOOTH(QRAW → Q))
     state.q_total[1:jmax_l] .= qraw_total
     smooth_tridiagonal!(view(state.q_total, 1:jmax_l))
+
+    # --- Root biomass transport reduction ---
+    # When vegetation with root depth (vegrd > 0) is present, reduce
+    # sediment transport by (1 - root_factor) where root_factor ∈ [0,1]
+    # scales with root density × depth.  This represents the binding
+    # effect of root networks on the sediment matrix (Okin 2008, Chen
+    # et al. 2012).  The reduction applies to total transport AND
+    # per-fraction fluxes so that the Exner equation sees the reduced
+    # rates.
+    #
+    #   root_factor_j = clamp(vegn_j * vegrd_j / root_ref, 0, max_reduction)
+    #
+    # root_ref = 500 m⁻¹ normalises: dense dune grass (200 stems/m²,
+    # 0.3m roots) gives factor = 0.12 → 12% reduction.  Sparse beach
+    # grass (100/m², 0.15m) gives ~3%.  max_reduction caps at 0.30
+    # so vegetation can reduce transport by at most 30% — it plays a
+    # role but doesn't dominate over wave-driven processes.
+    if config.vegetation !== nothing
+        veg = config.vegetation
+        if size(veg.vegrd, 1) >= jmax_l
+            root_ref = 500.0
+            max_reduction = 0.30
+            @inbounds for j in 1:jmax_l
+                rd = veg.vegrd[j, l]
+                nn_veg = veg.vegn[j, l]
+                if rd > 0.0 && nn_veg > 0.0
+                    rf = clamp(nn_veg * rd / root_ref, 0.0, max_reduction)
+                    scale = 1.0 - rf
+                    state.q_total[j] *= scale
+                    for k in 1:nf
+                        state.qbx[j, k] *= scale
+                        state.qsx[j, k] *= scale
+                    end
+                end
+            end
+        end
+    end
 
     return state
 end
@@ -300,7 +507,11 @@ surf zone this formula produces little grain-size discrimination because
     ps_k = min(ps_k, pb_k)
 
     slope_fac = sqrt(1.0 + state.bslope[j, l]^2)
-    vs_k = ps_k * (efff * state.dfsta[j] + effb * state.dbsta[j]) / wfsgm1_k
+    # When roller is active, roller dissipation (rbeta*rq) replaces wave
+    # breaking dissipation (dbsta) as the suspended sediment stirring term
+    # (FORTRAN lines 4378-4381).
+    db_eff = config.options.iroll == 1 ? state.rbeta[j] * state.rq[j] : state.dbsta[j]
+    vs_k = ps_k * (efff * state.dfsta[j] + effb * db_eff) / wfsgm1_k
     vs_k *= slope_fac
 
     bq = bld * (0.5 + state.qbreak[j])
@@ -474,8 +685,10 @@ IANGLE=1 branch (lines 4748-4827). Returns a 7-tuple:
     ps_k = min(ps_k, pb_k)
 
     # Suspended volume (FORTRAN line 4775)
+    # Roller: use rbeta*rq instead of dbsta when iroll=1 (FORTRAN lines 4774-4777)
     slope_fac = sqrt(1.0 + state.bslope[j, l]^2)
-    vs_k = ps_k * (efff * state.dfsta[j] + effb * state.dbsta[j]) / wfsgm1_k
+    db_eff = config.options.iroll == 1 ? state.rbeta[j] * state.rq[j] : state.dbsta[j]
+    vs_k = ps_k * (efff * state.dfsta[j] + effb * db_eff) / wfsgm1_k
     vs_k *= slope_fac
 
     # Bedload (FORTRAN lines 4782-4796)

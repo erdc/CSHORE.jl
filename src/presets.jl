@@ -303,8 +303,10 @@ Beach/bluff grass vegetation over a specified cross-shore range.
 """
 function nbs_beach_grass(x::Vector{Float64}, z::Vector{Float64};
                           x_start::Float64, x_end::Float64,
-                          cd::Float64=1.0, n::Float64=100.0, dia::Float64=0.01, ht::Float64=0.25)
-    _make_range_veg(x; x_start=x_start, x_end=x_end, cd=cd, n=n, dia=dia, ht=ht)
+                          cd::Float64=1.0, n::Float64=100.0, dia::Float64=0.01, ht::Float64=0.25,
+                          root_depth::Float64=0.15)
+    _make_range_veg(x; x_start=x_start, x_end=x_end, cd=cd, n=n, dia=dia, ht=ht,
+                    root_depth=root_depth)
 end
 
 """
@@ -313,17 +315,22 @@ Dense foredune grass (Leymus mollis) over a specified range.
 """
 function nbs_dune_grass(x::Vector{Float64}, z::Vector{Float64};
                          x_start::Float64, x_end::Float64,
-                         cd::Float64=1.2, n::Float64=200.0, dia::Float64=0.004, ht::Float64=0.50)
-    _make_range_veg(x; x_start=x_start, x_end=x_end, cd=cd, n=n, dia=dia, ht=ht)
+                         cd::Float64=1.2, n::Float64=200.0, dia::Float64=0.004, ht::Float64=0.50,
+                         root_depth::Float64=0.30)
+    _make_range_veg(x; x_start=x_start, x_end=x_end, cd=cd, n=n, dia=dia, ht=ht,
+                    root_depth=root_depth)
 end
 
 """
-    nbs_log_jam(x, z; x_center, width=15.0, cd=1.0, n=3.0, dia=0.25, ht=0.50) -> VegetationInput
-Large woody debris (LWD) jam.
+    nbs_log_jam(x, z; x_center, width=15.0, cd=0.5, n=3.0, dia=0.15, ht=0.30) -> VegetationInput
+Large woody debris (LWD) jam or reef roughness elements.
+Default Cd lowered to 0.5 for numerical stability; the KC-dependent
+Cd correction in veg_dissipation! provides further dynamic reduction
+at high wave heights (He et al. 2019, HESS 25:4825).
 """
 function nbs_log_jam(x::Vector{Float64}, z::Vector{Float64};
                       x_center::Float64, width::Float64=15.0,
-                      cd::Float64=1.0, n::Float64=3.0, dia::Float64=0.25, ht::Float64=0.50)
+                      cd::Float64=0.5, n::Float64=3.0, dia::Float64=0.15, ht::Float64=0.30)
     _make_range_veg(x; x_start=x_center - width/2, x_end=x_center + width/2,
                     cd=cd, n=n, dia=dia, ht=ht)
 end
@@ -385,31 +392,66 @@ function nbs_nourishment(x::Vector{Float64}, z::Vector{Float64};
 end
 
 # Helpers
-function _make_depth_veg(x, z; depth_lo, depth_hi, cd, n, dia, ht)
-    np = length(x)
-    vegn = zeros(np, 1); vegb = zeros(np, 1)
-    vegd = zeros(np, 1); vegh = zeros(np, 1)
-    for i in 1:np
-        depth = -z[i]  # positive depth below MSL
-        if depth ≥ depth_lo && depth ≤ depth_hi
-            vegn[i, 1] = n; vegb[i, 1] = dia
-            vegd[i, 1] = ht; vegh[i, 1] = ht
-        end
-    end
-    return VegetationInput(vegcd=cd, vegcdm=cd, vegn=vegn, vegb=vegb, vegd=vegd, vegh=vegh)
+"""
+    _taper(x, x_lo, x_hi, taper_width) -> Float64
+
+Smooth tanh taper: 0 outside [x_lo, x_hi], 1 well inside, with smooth
+transitions of width `taper_width` at each edge.  Prevents step-function
+discontinuities in vegetation density that cause numerical instability
+in the sediment transport.
+
+    _taper(x, lo, hi, tw) = 0.5*(tanh((x-lo)/tw) - tanh((x-hi)/tw))
+
+For tw → 0 this recovers a sharp box function; tw ≈ 5-10 m is typical.
+"""
+function _taper(xi::Float64, x_lo::Float64, x_hi::Float64, tw::Float64)
+    tw = max(tw, 0.1)   # avoid division by zero
+    return 0.5 * (tanh((xi - x_lo) / tw) - tanh((xi - x_hi) / tw))
 end
 
-function _make_range_veg(x; x_start, x_end, cd, n, dia, ht)
+# Default taper width: 5 m (5 grid cells at dx=1m). Can be overridden
+# by passing taper_width to any preset function.
+const DEFAULT_TAPER_WIDTH = 5.0
+
+function _make_depth_veg(x, z; depth_lo, depth_hi, cd, n, dia, ht,
+                          taper_width=DEFAULT_TAPER_WIDTH,
+                          root_depth::Float64=0.0)
     np = length(x)
     vegn = zeros(np, 1); vegb = zeros(np, 1)
     vegd = zeros(np, 1); vegh = zeros(np, 1)
+    vegrd = zeros(np, 1); vegrh = zeros(np, 1)
     for i in 1:np
-        if x[i] ≥ x_start && x[i] ≤ x_end
-            vegn[i, 1] = n; vegb[i, 1] = dia
-            vegd[i, 1] = ht; vegh[i, 1] = ht
+        depth = -z[i]  # positive depth below MSL
+        w = _taper(depth, depth_lo, depth_hi, taper_width)
+        if w > 0.01
+            vegn[i, 1] = n * w; vegb[i, 1] = dia
+            vegd[i, 1] = ht * w; vegh[i, 1] = ht * w
+            vegrd[i, 1] = root_depth * w
+            vegrh[i, 1] = root_depth * w
         end
     end
-    return VegetationInput(vegcd=cd, vegcdm=cd, vegn=vegn, vegb=vegb, vegd=vegd, vegh=vegh)
+    return VegetationInput(vegcd=cd, vegcdm=cd, vegn=vegn, vegb=vegb,
+                           vegd=vegd, vegh=vegh, vegrd=vegrd, vegrh=vegrh)
+end
+
+function _make_range_veg(x; x_start, x_end, cd, n, dia, ht,
+                          taper_width=DEFAULT_TAPER_WIDTH,
+                          root_depth::Float64=0.0)
+    np = length(x)
+    vegn = zeros(np, 1); vegb = zeros(np, 1)
+    vegd = zeros(np, 1); vegh = zeros(np, 1)
+    vegrd = zeros(np, 1); vegrh = zeros(np, 1)
+    for i in 1:np
+        w = _taper(x[i], x_start, x_end, taper_width)
+        if w > 0.01
+            vegn[i, 1] = n * w; vegb[i, 1] = dia
+            vegd[i, 1] = ht * w; vegh[i, 1] = ht * w
+            vegrd[i, 1] = root_depth * w
+            vegrh[i, 1] = root_depth * w
+        end
+    end
+    return VegetationInput(vegcd=cd, vegcdm=cd, vegn=vegn, vegb=vegb,
+                           vegd=vegd, vegh=vegh, vegrd=vegrd, vegrh=vegrh)
 end
 
 # ============================================================================

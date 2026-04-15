@@ -466,6 +466,7 @@ function build_config(; dx::Float64, bathymetry_x::Vector{Float64},
                        sediment::SedimentConfig=SedimentConfig(),
                        multifraction::MultifractionConfig=MultifractionConfig(),
                        hardbottom_z::Union{Nothing,Vector{Float64}}=nothing,
+                       porous::Union{Nothing,PorousInput}=nothing,
                        vegetation::Union{Nothing,VegetationInput}=nothing,
                        rcrest::Float64=NaN,
                        diffusion::Union{Nothing,DiffusionConfig}=nothing,
@@ -475,8 +476,12 @@ function build_config(; dx::Float64, bathymetry_x::Vector{Float64},
                        T_air::Union{Nothing,Vector{Float64}}=nothing,
                        T_water::Union{Nothing,Vector{Float64}}=nothing,
                        snow_depth::Union{Nothing,Vector{Float64}}=nothing,
+                       w10::Union{Nothing,Vector{Float64}}=nothing,
+                       wangle::Union{Nothing,Vector{Float64}}=nothing,
+                       windcd::Union{Nothing,Vector{Float64}}=nothing,
                        gamma::Float64=0.78,
-                       max_dzb_per_step::Float64=0.1)
+                       max_dzb_per_step::Float64=0.1,
+                       min_depth_wcint::Float64=0.10)
     np = length(bathymetry_x)
     np == length(bathymetry_z) || throw(DimensionMismatch("bathymetry_x and bathymetry_z must match"))
     nl = options.iline
@@ -502,7 +507,10 @@ function build_config(; dx::Float64, bathymetry_x::Vector{Float64},
                          nbinp=[np], xs=[bathymetry_x[1]],
                          yline=Float64[], dyline=Float64[], agline=zeros(1))
     bc = BoundaryTimeSeries(; timebc=timebc, tpbc=tpbc, hrmsbc=hrmsbc,
-                             wsetbc=wsetbc, swlbc=swlbc, wangbc=wangbc)
+                             wsetbc=wsetbc, swlbc=swlbc, wangbc=wangbc,
+                             w10=w10 === nothing ? Float64[] : collect(w10),
+                             wangle=wangle === nothing ? Float64[] : collect(wangle),
+                             windcd=windcd === nothing ? Float64[] : collect(windcd))
     grid = GridConfig(; dx=dx, nn=max(20000, 2np + 100), nl=nl)
 
     # Auto-set iveg from vegetation presence if not already set
@@ -592,9 +600,11 @@ function build_config(; dx::Float64, bathymetry_x::Vector{Float64},
                          multifraction=multifraction, boundary=bc,
                          bathymetry=bathy, gamma=gamma,
                          vegetation=veg_cfg,
+                         porous=porous,
                          diffusion=diffusion,
                          overtopping=ot,
                          thermal=thermal, thermal_bc=thermal_bc,
                          snow=snow,
-                         max_dzb_per_step=max_dzb_per_step)
+                         max_dzb_per_step=max_dzb_per_step,
+                         min_depth_wcint=min_depth_wcint)
 end
