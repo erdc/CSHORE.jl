@@ -496,12 +496,24 @@ function build_config(; dx::Float64, bathymetry_x::Vector{Float64},
             throw(DimensionMismatch("friction vector must match length of bathymetry_x ($np)"))
         reshape(copy(friction), np, 1)
     end
-    zhinp = if hardbottom_z === nothing
+    # Hardbottom: when iperm=1 and no explicit hardbottom_z is given,
+    # auto-generate from the porous layer bottom (zpinp). The porous layer
+    # thickness hp = zb - zb_hard, so setting zb_hard = zp gives the
+    # correct porous depth. Also auto-set isedav=1 for hardbottom enforcement.
+    effective_hb = hardbottom_z
+    if effective_hb === nothing && porous !== nothing && options.iperm == 1
+        # Interpolate zpinp onto the bathymetry grid
+        np_por = size(porous.zpinp, 1)
+        xp_raw = view(porous.xpinp, :, 1)
+        zp_raw = view(porous.zpinp, :, 1)
+        effective_hb = [interp1(xp_raw, zp_raw, bathymetry_x[i]) for i in 1:np]
+    end
+    zhinp = if effective_hb === nothing
         zeros(0, 0)
     else
-        length(hardbottom_z) == np ||
+        length(effective_hb) == np ||
             throw(DimensionMismatch("hardbottom_z must match length of bathymetry_x ($np)"))
-        reshape(copy(hardbottom_z), np, 1)
+        reshape(copy(effective_hb), np, 1)
     end
     bathy = BathyInput(; xbinp=xbinp, zbinp=zbinp, fbinp=fbinp, zhinp=zhinp,
                          nbinp=[np], xs=[bathymetry_x[1]],
@@ -513,12 +525,19 @@ function build_config(; dx::Float64, bathymetry_x::Vector{Float64},
                              windcd=windcd === nothing ? Float64[] : collect(windcd))
     grid = GridConfig(; dx=dx, nn=max(20000, 2np + 100), nl=nl)
 
+    # Auto-set flags from provided inputs
+    opts = options
     # Auto-set iveg from vegetation presence if not already set
-    opts = if vegetation !== nothing && options.iveg == 0
-        OptionFlags(; (f => getfield(options, f) for f in fieldnames(OptionFlags) if f != :iveg)...,
-                      iveg=1)
-    else
-        options
+    if vegetation !== nothing && opts.iveg == 0
+        opts = OptionFlags(; (f => getfield(opts, f) for f in fieldnames(OptionFlags) if f != :iveg)...,
+                             iveg=1)
+    end
+    # Auto-set isedav=1 when iperm=1 and hardbottom is available (porous layer
+    # bottom defines the non-erodible floor). Without isedav, hp stays at Inf
+    # and the porous flow has no spatial extent information.
+    if opts.iperm == 1 && opts.isedav == 0 && !isempty(zhinp)
+        opts = OptionFlags(; (f => getfield(opts, f) for f in fieldnames(OptionFlags) if f != :isedav)...,
+                             isedav=1)
     end
 
     # Optional thermal BCs: if any of thermal_time/T_air/T_water are
