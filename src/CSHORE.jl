@@ -100,6 +100,7 @@ export spatially_varying_fractions
 # Presets — NbS
 export nbs_eelgrass, nbs_kelp, nbs_beach_grass, nbs_dune_grass
 export nbs_log_jam, nbs_breakwater, nbs_nourishment
+export nbs_gravel_revetment
 export nbs_thermosyphon, nbs_sod_insulation
 # Presets — wave forcing
 export constant_waves, storm_sequence, seasonal_waves

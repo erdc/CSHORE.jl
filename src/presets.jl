@@ -455,6 +455,60 @@ function _make_range_veg(x; x_start, x_end, cd, n, dia, ht,
 end
 
 # ============================================================================
+# Porous NbS — permeable revetments and gravel beaches
+# ============================================================================
+
+"""
+    nbs_gravel_revetment(x, z; thickness=1.0, Dn50=0.05, porosity=0.4,
+                          x_start=nothing, x_end=nothing) -> (porous_z, PorousInput)
+
+Gravel or cobble dynamic revetment. Returns a porous layer bottom elevation
+vector and a `PorousInput` struct ready to pass to `build_config`.
+
+The porous layer extends from the bed surface downward by `thickness` metres
+within the specified cross-shore range. Outside that range, `porous_z = zb`
+(zero-thickness layer, no porous effect). If `x_start`/`x_end` are not
+specified, the layer is applied wherever the bed is above the offshore flat.
+
+# Arguments
+- `thickness`: porous layer depth below the bed surface (m)
+- `Dn50`: nominal stone diameter (m). Typical: 0.02 gravel, 0.05 cobble, 0.10 rubble
+- `porosity`: pore fraction (0–1). Typical: 0.35–0.45 for gravel
+- `x_start`, `x_end`: cross-shore extent of the revetment (m)
+
+# Example
+```julia
+porous_z, por = nbs_gravel_revetment(x, z; thickness=0.8, Dn50=0.04)
+cfg = build_config(..., iperm=1, porous=por, hardbottom_z=porous_z)
+# Or more simply:
+cfg = build_config(..., iperm=1, porous_z=porous_z, stone_diameter=0.04)
+```
+"""
+function nbs_gravel_revetment(x::Vector{Float64}, z::Vector{Float64};
+                               thickness::Float64=1.0,
+                               Dn50::Float64=0.05,
+                               porosity::Float64=0.4,
+                               x_start::Union{Nothing,Float64}=nothing,
+                               x_end::Union{Nothing,Float64}=nothing)
+    np = length(x)
+    porous_z = copy(z)   # default: zp = zb (hp=0, no porous layer)
+
+    # Default range: wherever bed is above the offshore flat
+    z_flat = minimum(z[1:min(50, np)])
+    xs = x_start === nothing ? x[findfirst(zi -> zi > z_flat + 0.01, z)] : x_start
+    xe = x_end === nothing ? x[end] : x_end
+
+    for i in 1:np
+        if x[i] >= xs && x[i] <= xe
+            porous_z[i] = z[i] - thickness
+        end
+    end
+
+    por = PorousInput(x, porous_z; porosity=porosity, stone_diameter=Dn50)
+    return porous_z, por
+end
+
+# ============================================================================
 # Thermal NbS — interventions that modify the heat equation
 # ============================================================================
 
@@ -704,6 +758,7 @@ Run a complete CSHORE simulation in one function call.
 
 # NbS (vector of symbols, combined)
 `:eelgrass`, `:kelp`, `:beach_grass`, `:dune_grass`, `:log_jam`, `:breakwater`, `:nourishment`,
+`:gravel_revetment`, `:cobble_revetment`, `:rubble_mound`,
 `:thermosyphon`, `:sod_insulation`, `:snow`
 
 # Example
@@ -758,6 +813,9 @@ function quick_run(;
     hardbottom_z = nothing
     iveg = 0
     idiss = 0
+    iperm = 0
+    porous_cfg = nothing
+    porous_z_vec = nothing
     Q_thermo_vec = Float64[]
     R_insul_vec = Float64[]
     snow_cfg = nothing
@@ -798,6 +856,12 @@ function quick_run(;
             # Degree-day snow model with default Arctic settings
             snow_cfg = SnowConfig()
             thermal = true  # force thermal on
+        elseif n == :gravel_revetment
+            porous_z_vec, porous_cfg = nbs_gravel_revetment(x, z)
+        elseif n == :cobble_revetment
+            porous_z_vec, porous_cfg = nbs_gravel_revetment(x, z; Dn50=0.05, thickness=0.8)
+        elseif n == :rubble_mound
+            porous_z_vec, porous_cfg = nbs_gravel_revetment(x, z; Dn50=0.10, thickness=1.5)
         else
             @warn "Unknown NbS: $n — skipping"
         end
@@ -820,8 +884,10 @@ function quick_run(;
     end
 
     # 6. Build config and run
-    opts = OptionFlags(iprofl=1, iveg=iveg, idiss=idiss,
-                        isedav=(hardbottom_z !== nothing ? 1 : 0))
+    # Auto-set iperm if a porous NbS was selected
+    if porous_cfg !== nothing; iperm = 1; end
+    opts = OptionFlags(iprofl=1, iveg=iveg, idiss=idiss, iperm=iperm,
+                        isedav=(hardbottom_z !== nothing || porous_z_vec !== nothing ? 1 : 0))
 
     cfg = build_config(
         dx=1.0, bathymetry_x=x, bathymetry_z=z, friction=0.002,
@@ -831,6 +897,7 @@ function quick_run(;
         multifraction=mf,
         vegetation=veg,
         hardbottom_z=hardbottom_z,
+        porous=porous_cfg,
         thermal=thermal_cfg,
         snow=snow_cfg,
         thermal_time=thermal_time,

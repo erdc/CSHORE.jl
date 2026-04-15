@@ -263,6 +263,33 @@ Base.@kwdef struct PorousInput
 end
 
 """
+    PorousInput(x, zp; porosity=0.4, stone_diameter=0.02)
+
+Convenience constructor. `x` and `zp` are 1D vectors defining the porous
+layer bottom elevation along the profile. Wraps them into the matrix
+format required internally.
+
+# Example
+```julia
+por = PorousInput(x, z_floor; porosity=0.4, stone_diameter=0.05)
+```
+"""
+function PorousInput(x::Vector{Float64}, zp::Vector{Float64};
+                     porosity::Float64=0.4, stone_diameter::Float64=0.02,
+                     viscosity::Float64=1.0e-6)
+    np = length(x)
+    length(zp) == np || throw(DimensionMismatch("x and zp must have the same length"))
+    PorousInput(
+        xpinp = reshape(copy(x), np, 1),
+        zpinp = reshape(copy(zp), np, 1),
+        npinp = [np],
+        snp   = porosity,
+        sdp   = stone_diameter,
+        wnu   = viscosity,
+    )
+end
+
+"""
     VegetationInput
 
 Mirrors FORTRAN COMMON /VEGETA/ (line 193-195). Present only when
@@ -464,6 +491,12 @@ function validate(c::CshoreConfig)
     end
     c.options.iperm in (0, 1) || throw(ArgumentError(
         "iperm must be 0 or 1 (got $(c.options.iperm))"))
+    if c.options.iperm == 1
+        c.porous !== nothing || @warn "iperm=1 but no PorousInput provided — using default parameters (porosity=0.4, Dn50=0.02m). Pass porous= or porous_z= to build_config for control."
+    end
+    if c.porous !== nothing && c.options.iperm == 0
+        @warn "PorousInput provided but iperm=0 — porous flow will NOT be computed. Set iperm=1 in OptionFlags to activate."
+    end
     c.options.iveg in (0, 1, 2, 3) || throw(ArgumentError(
         "iveg must be 0, 1, 2, or 3 (got $(c.options.iveg))"))
     if c.options.iveg > 0

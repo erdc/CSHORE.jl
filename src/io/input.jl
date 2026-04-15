@@ -467,6 +467,9 @@ function build_config(; dx::Float64, bathymetry_x::Vector{Float64},
                        multifraction::MultifractionConfig=MultifractionConfig(),
                        hardbottom_z::Union{Nothing,Vector{Float64}}=nothing,
                        porous::Union{Nothing,PorousInput}=nothing,
+                       porous_z::Union{Nothing,Vector{Float64}}=nothing,
+                       porosity::Float64=0.4,
+                       stone_diameter::Float64=0.02,
                        vegetation::Union{Nothing,VegetationInput}=nothing,
                        rcrest::Float64=NaN,
                        diffusion::Union{Nothing,DiffusionConfig}=nothing,
@@ -484,6 +487,15 @@ function build_config(; dx::Float64, bathymetry_x::Vector{Float64},
                        min_depth_wcint::Float64=0.10)
     np = length(bathymetry_x)
     np == length(bathymetry_z) || throw(DimensionMismatch("bathymetry_x and bathymetry_z must match"))
+
+    # Convenience: auto-build PorousInput from simple vector kwargs
+    if porous === nothing && porous_z !== nothing
+        length(porous_z) == np ||
+            throw(DimensionMismatch("porous_z must match length of bathymetry_x"))
+        porous = PorousInput(bathymetry_x, porous_z;
+                             porosity=porosity, stone_diameter=stone_diameter)
+    end
+
     nl = options.iline
     # Pack into the (max_nbinp, iline) matrices — for nl=1 just a single column.
     xbinp = reshape(copy(bathymetry_x), np, 1)
