@@ -1,0 +1,18 @@
+# IDE
+.idea/
+.vscode/
+
+# OS
+.DS_Store
+
+# Julia
+Manifest.toml
+
+# Claude
+.claude/
+
+# Large outputs
+examples/movie_output/
+examples/phase3_output/
+examples/phase4_output/
+examples/phase5_output/

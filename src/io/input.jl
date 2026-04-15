@@ -1,0 +1,600 @@
+#==============================================================================
+io/input.jl — Input file parsing.
+
+Port target: FORTRAN SUBROUTINE INPUT (line 1406-2270) — by far the largest
+subroutine in the FORTRAN source (~865 lines of FORMAT-heavy I/O). This module
+will parse a FORTRAN `.infile` into a `CshoreConfig`.
+
+Strategy: line-oriented parser that mirrors the FORTRAN READ statements in
+order. Because FORMAT specifiers are irregular, we'll use `split` on
+whitespace for numeric reads and capture comment/header lines verbatim.
+==============================================================================#
+
+# ----------------------------------------------------------------------------
+# InfileTokens — helper for reading FORTRAN free-format numeric tokens.
+#
+# The FORTRAN CSHORE `.infile` has two distinct regions:
+# 1. A HEADER block (verbatim comment lines read with A70 format) — handled
+#    separately by `_read_header`.
+# 2. A NUMERIC BODY (read via `READ(11, *)`) where all tokens are space- or
+#    newline-separated. Inline annotations like `  1  ->ILINE` are ignored by
+#    FORTRAN's free-format reader.
+#
+# `_tokenize_infile` reads the whole file, splits the header out, and
+# tokenizes the rest while stripping inline annotations (anything after `->`
+# on a line is discarded). The parser then consumes the token stream via
+# `_next_int` / `_next_float` / `_next_floats`.
+# ----------------------------------------------------------------------------
+
+mutable struct InfileTokens
+    header::Vector{String}   # verbatim comment lines from the header
+    tokens::Vector{String}   # remaining numeric tokens (annotation-stripped)
+    pos::Int                 # next token to consume (1-based)
+end
+
+"""
+    _tokenize_infile(path) -> InfileTokens
+
+Read `path`, separate the header block (NLINES + that many verbatim lines),
+then tokenize the rest while stripping inline `->...` annotations.
+
+The first numeric token on the first line is interpreted as `NLINES`; the
+next `NLINES` lines are stored verbatim in `tokens.header`; everything after
+that is broken into whitespace-separated tokens, with any token containing
+`->` and everything following it on the same line dropped.
+"""
+function _tokenize_infile(path::AbstractString)
+    raw_lines = readlines(path)
+    isempty(raw_lines) && throw(ArgumentError("empty infile: $path"))
+
+    # Line 1: number of header/comment lines (FORTRAN reads it with free format
+    # so trailing tokens are OK).
+    first_tok = _first_numeric_token(raw_lines[1])
+    first_tok === nothing && throw(ArgumentError(
+        "infile $path: expected NLINES on line 1, got: $(raw_lines[1])"))
+    nlines = parse(Int, first_tok)
+    nlines ≥ 0 || throw(ArgumentError("infile $path: NLINES must be non-negative, got $nlines"))
+
+    # Lines 2..1+nlines: verbatim comment text
+    1 + nlines ≤ length(raw_lines) || throw(ArgumentError(
+        "infile $path: declared $nlines header lines but only $(length(raw_lines)-1) remain"))
+    header = String[rstrip(raw_lines[1+i]) for i in 1:nlines]
+
+    # Remaining lines → tokenized body
+    body_lines = @view raw_lines[(2+nlines):end]
+    tokens = String[]
+    for line in body_lines
+        # Strip inline `->VARIABLE` annotations
+        cut = findfirst("->", line)
+        trimmed = cut === nothing ? line : line[1:first(cut)-1]
+        # Whitespace split; skip empty strings
+        for t in split(trimmed)
+            isempty(t) && continue
+            push!(tokens, String(t))
+        end
+    end
+    return InfileTokens(header, tokens, 1)
+end
+
+"""Return the first whitespace-separated token on `line`, or `nothing` if empty."""
+function _first_numeric_token(line::AbstractString)
+    cut = findfirst("->", line)
+    trimmed = cut === nothing ? line : line[1:first(cut)-1]
+    for t in split(trimmed)
+        isempty(t) || return String(t)
+    end
+    return nothing
+end
+
+function _next_token(t::InfileTokens)
+    t.pos ≤ length(t.tokens) || throw(ArgumentError(
+        "infile parser: unexpected end of tokens at position $(t.pos)"))
+    s = t.tokens[t.pos]
+    t.pos += 1
+    return s
+end
+
+_next_int(t::InfileTokens)   = parse(Int,   _next_token(t))
+_next_float(t::InfileTokens) = parse(Float64, _next_token(t))
+_next_floats(t::InfileTokens, n::Int) = [_next_float(t) for _ in 1:n]
+
+"""
+    _next_iprofl(t) -> (iprofl::Int, ismooth::Int)
+
+Decode the FORTRAN ISMOOTH-in-IPROFL convention (line 1510 of
+`CSHORE_USACE_hardbottom.f`). IPROFL is read as a float; `1.1` encodes
+`iprofl=1, ismooth=0`; `1.0` encodes `iprofl=1, ismooth=1`.
+"""
+function _next_iprofl(t::InfileTokens)
+    raw = _next_float(t)
+    iprofl_int = floor(Int, raw + 1e-9)
+    frac = raw - iprofl_int
+    # tmp = nint(10 * frac); if tmp == 1, ismooth = 0; else ismooth = 1
+    tmp = round(Int, 10 * frac)
+    ismooth = tmp == 1 ? 0 : 1
+    return iprofl_int, ismooth
+end
+
+"""
+    read_infile(path::AbstractString) -> CshoreConfig
+
+Parse a FORTRAN CSHORE USACE `.infile` and return a validated `CshoreConfig`.
+
+Implements the read order of FORTRAN SUBROUTINE INPUT (lines 1406-2270 of
+`CSHORE_USACE_hardbottom.f`). All reads use free-format (whitespace-separated)
+semantics matching FORTRAN's `READ(11, *)`.
+
+The parser is **tolerant** of common writer conventions:
+- Inline annotations like `  1   ->ILINE` are stripped
+- Extra trailing numeric tokens on a line flow into the next read (the
+  `CshoreInput.jl` writer in cshore-permafrost writes 3 columns for the
+  first bathymetry point and 4 columns for EFFB/EFFF/SLP[/SLPOT])
+- Header lines are captured verbatim in the returned config
+
+**Strict validation**: after parsing, the `CshoreConfig` is validated. If the
+file sets any flag whose corresponding subroutine has not yet been ported
+(IOVER=1, IPERM=1, IVEG>0, IPROFL=2, etc.), this function errors with a
+message pointing at the specific unsupported feature.
+
+# Example
+
+```julia
+cfg = read_infile("test/fixtures/simple.infile")
+state = run_simulation!(cfg; outfile="out.nc")
+```
+"""
+function read_infile(path::AbstractString)
+    isfile(path) || throw(ArgumentError("read_infile: file not found: $path"))
+    t = _tokenize_infile(path)
+
+    # -------- Flags (FORTRAN lines 1485-1659) --------
+    iline = _next_int(t)
+    iqydy = iline > 2 ? _next_int(t) : 0
+
+    iprofl, ismooth = _next_iprofl(t)
+    isedav = iprofl == 1 ? _next_int(t) : 0
+
+    iperm = _next_int(t)
+    iover = _next_int(t)
+    iwtran = iover == 1 ? _next_int(t) : 0
+    ipond  = (iover == 1 && iwtran == 0) ? _next_int(t) : 0
+    infilt = (iover == 1 && iperm == 0 && iprofl == 1) ? _next_int(t) : 0
+
+    iwcint = _next_int(t)
+    iroll  = _next_int(t)
+    iwind  = _next_int(t)
+    itide  = _next_int(t)
+    iveg   = _next_int(t)
+
+    idiss = iveg == 3 ? _next_int(t) : 0
+    ifv   = iveg == 3 ? _next_int(t) : 0
+
+    iclay = (abs(isedav) == 1 && iperm == 0 && iveg == 0) ? _next_int(t) : 0
+
+    # -------- Physical params (DX, GAMMA) --------
+    dx    = _next_float(t)
+    gamma = _next_float(t)
+
+    # -------- Sediment block (if IPROFL==1) --------
+    # Defaults for fixed-bed mode (not used by physics when iprofl=0 but
+    # required for CshoreConfig construction).
+    d50_mm = 0.3; wf = 0.0381; sg = 2.65
+    effb = 0.005; efff = 0.01; slp = 0.2; slpot = 0.1
+    tanphi = 0.63; blp = 0.002
+    rwh = 0.0
+    if iprofl == 1
+        d50_mm = _next_float(t)
+        wf     = _next_float(t)
+        sg     = _next_float(t)
+        effb = _next_float(t)
+        efff = _next_float(t)
+        slp  = _next_float(t)
+        if iover == 1
+            slpot = _next_float(t)
+        end
+        tanphi = _next_float(t)
+        blp    = _next_float(t)
+        if iover == 1
+            rwh = _next_float(t)
+        end
+        if iperm == 1
+            _next_float(t); _next_float(t); _next_float(t)  # SNP SDP CSTABN (skipped)
+        end
+        if iprofl == 2 || iclay == 1
+            _next_float(t); _next_float(t)  # DEEB DEEF (skipped)
+        end
+    end
+
+    # -------- Wave / SWL time series --------
+    ilab  = _next_int(t)
+    nwave = _next_int(t)
+    nsurg = _next_int(t)
+
+    local timebc::Vector{Float64}
+    local tpbc::Vector{Float64}
+    local hrmsbc::Vector{Float64}
+    local wangbc::Vector{Float64}
+    local wsetbc::Vector{Float64}
+    local swlbc::Vector{Float64}
+
+    if ilab == 1
+        # Laboratory mode: NWAVE rows, each 6 cols (t, Tp, Hrms, Wsetup, SWL, angle)
+        n = nwave
+        timebc = Vector{Float64}(undef, n)
+        tpbc   = Vector{Float64}(undef, n)
+        hrmsbc = Vector{Float64}(undef, n)
+        wsetbc = Vector{Float64}(undef, n)
+        swlbc  = Vector{Float64}(undef, n)
+        wangbc = Vector{Float64}(undef, n)
+        for i in 1:n
+            timebc[i] = _next_float(t)
+            tpbc[i]   = _next_float(t)
+            hrmsbc[i] = _next_float(t)
+            wsetbc[i] = _next_float(t)
+            swlbc[i]  = _next_float(t)
+            wangbc[i] = _next_float(t)
+        end
+    else
+        # Field mode: (NWAVE+1) rows of (t, Tp, Hrms, angle), then (NSURG+1) rows of (t, SWL)
+        n = nwave + 1
+        timebc = Vector{Float64}(undef, n)
+        tpbc   = Vector{Float64}(undef, n)
+        hrmsbc = Vector{Float64}(undef, n)
+        wangbc = Vector{Float64}(undef, n)
+        for i in 1:n
+            timebc[i] = _next_float(t)
+            tpbc[i]   = _next_float(t)
+            hrmsbc[i] = _next_float(t)
+            wangbc[i] = _next_float(t)
+        end
+        wsetbc = zeros(n)
+        # Surge series on its own time base
+        nsurg_total = nsurg + 1
+        tsurg = Vector{Float64}(undef, nsurg_total)
+        swlraw = Vector{Float64}(undef, nsurg_total)
+        for i in 1:nsurg_total
+            tsurg[i]  = _next_float(t)
+            swlraw[i] = _next_float(t)
+        end
+        # Interpolate surge onto the wave time base so we have a single
+        # timebc array (CshoreConfig uses one master time series).
+        swlbc = Vector{Float64}(undef, n)
+        for i in 1:n
+            swlbc[i] = interp1(tsurg, swlraw, timebc[i])
+        end
+    end
+
+    # -------- Wind (if IWIND==1) --------
+    w10_arr     = Float64[]
+    wangle_arr  = Float64[]
+    windcd_arr  = Float64[]
+    if iwind == 1
+        nwind = _next_int(t)
+        nwind_total = nwind + 1
+        w10_arr    = Vector{Float64}(undef, nwind_total)
+        wangle_arr = Vector{Float64}(undef, nwind_total)
+        for i in 1:nwind_total
+            _next_float(t)               # twind[i] (not stored in BoundaryTimeSeries)
+            w10_arr[i]    = _next_float(t)
+            wangle_arr[i] = _next_float(t)
+        end
+        windcd_arr = fill(0.0015, nwind_total)   # default drag coefficient
+    end
+
+    # -------- Landward SWL (IWTRAN==1) — consume to keep pointer aligned --------
+    if iwtran == 1
+        iswlsl = _next_int(t)
+        if iswlsl == 1
+            nslan = _next_int(t)
+            for _ in 1:(nslan + 1)
+                _next_float(t); _next_float(t)
+            end
+        end
+    end
+
+    # -------- Tidal gradient (ITIDE==1) --------
+    if itide == 1
+        ntide = _next_int(t)
+        for _ in 1:(ntide + 1)
+            _next_float(t); _next_float(t)
+        end
+    end
+
+    # -------- Bathymetry loop (L = 1..ILINE) --------
+    # First pass: read NBINP for each line so we can allocate (max_nbinp, iline)
+    nbinp_vec = zeros(Int, iline)
+    npinp_vec = zeros(Int, iline)
+    yline_vec = zeros(Float64, iline)
+    agline_vec = zeros(Float64, iline)
+
+    # We do a single pass but need variable-length per line → read into
+    # a vector of vectors, then pack into a matrix at the end.
+    xbinp_cols = [Float64[] for _ in 1:iline]
+    zbinp_cols = [Float64[] for _ in 1:iline]
+    fbinp_cols = [Float64[] for _ in 1:iline]
+    xpinp_cols = [Float64[] for _ in 1:iline]
+    zpinp_cols = [Float64[] for _ in 1:iline]
+
+    for l in 1:iline
+        if iline > 1
+            yline_vec[l]  = _next_float(t)
+            agline_vec[l] = _next_float(t)
+        end
+        nb = _next_int(t)
+        nbinp_vec[l] = nb
+        if iperm == 1 || abs(isedav) ≥ 1
+            npinp_vec[l] = _next_int(t)
+        end
+
+        # First bathymetry point: (x, z) — 2 cols. FORTRAN forces x=0 here.
+        xbinp_cols[l] = Vector{Float64}(undef, nb)
+        zbinp_cols[l] = Vector{Float64}(undef, nb)
+        fbinp_cols[l] = Vector{Float64}(undef, nb)  # nb-1 segments, store nb with trailing zero
+        xbinp_cols[l][1] = _next_float(t)
+        zbinp_cols[l][1] = _next_float(t)
+
+        # Points 2..NBINP: (x, z, fw) — 3 cols (FORTRAN reads FBINP(J-1,L), so fw belongs to segment J-1)
+        # If ISEDAV has |·|>1 (wire mesh) there's an extra WMINP column — out of scope, but we
+        # consume it so the parser stays in sync.
+        for j in 2:nb
+            xbinp_cols[l][j] = _next_float(t)
+            zbinp_cols[l][j] = _next_float(t)
+            fbinp_cols[l][j-1] = _next_float(t)
+            if abs(isedav) > 1
+                _next_float(t)   # WMINP (wire mesh flag) — unused
+            end
+        end
+        fbinp_cols[l][nb] = fbinp_cols[l][nb-1]   # pad last element for matrix packing
+
+        # Porous / hardbottom layer (if applicable)
+        if iperm == 1 || abs(isedav) ≥ 1
+            np_l = npinp_vec[l]
+            xpinp_cols[l] = Vector{Float64}(undef, np_l)
+            zpinp_cols[l] = Vector{Float64}(undef, np_l)
+            # First point is implicit: x=0, z=zbinp[1]
+            xpinp_cols[l][1] = 0.0
+            zpinp_cols[l][1] = zbinp_cols[l][1]
+            for j in 2:np_l
+                xpinp_cols[l][j] = _next_float(t)
+                zpinp_cols[l][j] = _next_float(t)
+                if iclay == 1
+                    _next_float(t); _next_float(t)   # RCINP, FCINP — out of scope
+                end
+            end
+        end
+
+        # Vegetation (if IVEG>=1) — consume tokens so we stay aligned, then
+        # validate() will reject the config.
+        if iveg >= 1
+            _next_float(t)  # VEGCD
+            if iveg == 3
+                _next_float(t)  # VEGCDM
+            end
+            ncols = (iveg == 1 || iveg == 3) ? 4 : 3
+            for _ in 1:(nb - 1), _c in 1:ncols
+                _next_float(t)
+            end
+        end
+
+        # Dike (IPROFL==2) — consume tokens
+        if iprofl == 2
+            for _ in 1:(nb - 1), _c in 1:3
+                _next_float(t)
+            end
+        end
+    end
+
+    # -------- Pack bathymetry into matrices --------
+    max_nb = maximum(nbinp_vec)
+    xbinp = zeros(Float64, max_nb, iline)
+    zbinp = zeros(Float64, max_nb, iline)
+    fbinp = zeros(Float64, max_nb, iline)
+    for l in 1:iline
+        nb = nbinp_vec[l]
+        xbinp[1:nb, l] = xbinp_cols[l]
+        zbinp[1:nb, l] = zbinp_cols[l]
+        fbinp[1:nb, l] = fbinp_cols[l]
+    end
+
+    bathy = BathyInput(
+        xbinp=xbinp, zbinp=zbinp, fbinp=fbinp,
+        nbinp=nbinp_vec,
+        xs=[xbinp[1, l] for l in 1:iline],
+        yline=iline > 1 ? yline_vec : Float64[],
+        dyline=Float64[],
+        agline=iline > 1 ? agline_vec : zeros(iline),
+    )
+
+    # -------- Build CshoreConfig --------
+    opt = OptionFlags(
+        iprofl=iprofl, iangle=0, iroll=iroll, iwind=iwind, iperm=iperm,
+        iover=iover, iwcint=iwcint, isedav=isedav, iwtran=iwtran,
+        ivwall=Int[], ilab=ilab, infilt=infilt, ipond=ipond, itide=itide,
+        iline=iline, iqydy=iqydy, iveg=iveg, iclay=iclay, ismooth=ismooth,
+        idiss=idiss, ifv=ifv, iweibull=0,
+    )
+    sed = make_sediment(
+        d50=d50_mm * 1e-3,   # .infile gives mm; make_sediment expects m
+        sg=sg,
+        sporo=0.4,   # FORTRAN default — not read from infile
+        shield=0.05,
+        blp=blp,
+        tanphi=tanphi,
+        effb=effb,
+        efff=efff,
+        slp=slp,
+    )
+    bc = BoundaryTimeSeries(
+        timebc=timebc, tpbc=tpbc, hrmsbc=hrmsbc,
+        wsetbc=wsetbc, swlbc=swlbc, wangbc=wangbc,
+        w10=w10_arr, wangle=wangle_arr, windcd=windcd_arr,
+    )
+    grid = GridConfig(dx=dx, nn=max(20000, 2 * max_nb + 100), nl=iline)
+    cfg = CshoreConfig(
+        options=opt,
+        grid=grid,
+        sediment=sed,
+        multifraction=MultifractionConfig(),
+        boundary=bc,
+        bathymetry=bathy,
+        gamma=gamma,
+    )
+    # Strict validation at parse time — catches unsupported flag
+    # combinations (IOVER=1, IPERM=1, IVEG>0, etc.) immediately with
+    # actionable error messages instead of waiting for run_simulation!.
+    validate(cfg)
+    return cfg
+end
+
+"""
+    build_config(; kwargs...) -> CshoreConfig
+
+Convenience constructor for programmatic test inputs. Useful until
+`read_infile` is ported. Wraps keyword arguments into the nested struct
+hierarchy.
+"""
+function build_config(; dx::Float64, bathymetry_x::Vector{Float64},
+                       bathymetry_z::Vector{Float64},
+                       friction::Union{Float64, Vector{Float64}}=0.002,
+                       timebc::Vector{Float64},
+                       hrmsbc::Vector{Float64},
+                       tpbc::Vector{Float64},
+                       swlbc::Vector{Float64},
+                       wangbc::Vector{Float64}=fill(0.0, length(timebc)),
+                       wsetbc::Vector{Float64}=fill(0.0, length(timebc)),
+                       options::OptionFlags=OptionFlags(),
+                       sediment::SedimentConfig=SedimentConfig(),
+                       multifraction::MultifractionConfig=MultifractionConfig(),
+                       hardbottom_z::Union{Nothing,Vector{Float64}}=nothing,
+                       vegetation::Union{Nothing,VegetationInput}=nothing,
+                       rcrest::Float64=NaN,
+                       diffusion::Union{Nothing,DiffusionConfig}=nothing,
+                       thermal::Union{Nothing,ThermalConfig}=nothing,
+                       snow::Union{Nothing,SnowConfig}=nothing,
+                       thermal_time::Union{Nothing,Vector{Float64}}=nothing,
+                       T_air::Union{Nothing,Vector{Float64}}=nothing,
+                       T_water::Union{Nothing,Vector{Float64}}=nothing,
+                       snow_depth::Union{Nothing,Vector{Float64}}=nothing,
+                       gamma::Float64=0.78,
+                       max_dzb_per_step::Float64=0.1)
+    np = length(bathymetry_x)
+    np == length(bathymetry_z) || throw(DimensionMismatch("bathymetry_x and bathymetry_z must match"))
+    nl = options.iline
+    # Pack into the (max_nbinp, iline) matrices — for nl=1 just a single column.
+    xbinp = reshape(copy(bathymetry_x), np, 1)
+    zbinp = reshape(copy(bathymetry_z), np, 1)
+    # Friction: scalar (uniform) or vector (per bathymetry node)
+    fbinp = if friction isa Float64
+        fill(friction, np, 1)
+    else
+        length(friction) == np ||
+            throw(DimensionMismatch("friction vector must match length of bathymetry_x ($np)"))
+        reshape(copy(friction), np, 1)
+    end
+    zhinp = if hardbottom_z === nothing
+        zeros(0, 0)
+    else
+        length(hardbottom_z) == np ||
+            throw(DimensionMismatch("hardbottom_z must match length of bathymetry_x ($np)"))
+        reshape(copy(hardbottom_z), np, 1)
+    end
+    bathy = BathyInput(; xbinp=xbinp, zbinp=zbinp, fbinp=fbinp, zhinp=zhinp,
+                         nbinp=[np], xs=[bathymetry_x[1]],
+                         yline=Float64[], dyline=Float64[], agline=zeros(1))
+    bc = BoundaryTimeSeries(; timebc=timebc, tpbc=tpbc, hrmsbc=hrmsbc,
+                             wsetbc=wsetbc, swlbc=swlbc, wangbc=wangbc)
+    grid = GridConfig(; dx=dx, nn=max(20000, 2np + 100), nl=nl)
+
+    # Auto-set iveg from vegetation presence if not already set
+    opts = if vegetation !== nothing && options.iveg == 0
+        OptionFlags(; (f => getfield(options, f) for f in fieldnames(OptionFlags) if f != :iveg)...,
+                      iveg=1)
+    else
+        options
+    end
+
+    # Optional thermal BCs: if any of thermal_time/T_air/T_water are
+    # supplied, all three must be and must match. Falls back to the wave
+    # BC time grid when `thermal_time` is omitted.
+    thermal_bc = nothing
+    if thermal !== nothing
+        tt = thermal_time === nothing ? timebc : thermal_time
+        Ta = T_air   === nothing ? fill(0.0, length(tt)) : T_air
+        Tw = T_water === nothing ? fill(0.0, length(tt)) : T_water
+        length(Ta) == length(tt) == length(Tw) ||
+            throw(DimensionMismatch("thermal_time, T_air, T_water must all have the same length"))
+        sd = snow_depth === nothing ? Float64[] : collect(snow_depth)
+        if !isempty(sd)
+            length(sd) == length(tt) ||
+                throw(DimensionMismatch("snow_depth must match thermal_time length"))
+        end
+        thermal_bc = ThermalBoundaryTimeSeries(; time=collect(tt),
+                                                 T_air=collect(Ta),
+                                                 T_water=collect(Tw),
+                                                 snow_depth=sd)
+    end
+
+    # Interpolate vegetation arrays onto the uniform grid and precompute vegfb.
+    # The user supplies VegetationInput with raw-resolution arrays matching
+    # bathymetry_x (np nodes). We interpolate each field to the uniform grid
+    # (nn nodes) and compute vegfb = vegcd * vegn * vegb / fb2.
+    veg_cfg = vegetation
+    if vegetation !== nothing
+        nn_grid = grid.nn
+        x0 = bathymetry_x[1]
+        nnodes = floor(Int, (bathymetry_x[end] - x0) / dx) + 1
+        has_veg_arrays = size(vegetation.vegn, 1) > 0
+        if has_veg_arrays
+            # Interpolate each veg field from raw nodes to grid nodes
+            vn = zeros(nn_grid, nl); vb = zeros(nn_grid, nl)
+            vd = zeros(nn_grid, nl); vh = zeros(nn_grid, nl)
+            vrd = zeros(nn_grid, nl); vrh = zeros(nn_grid, nl)
+            vfb = zeros(nn_grid, nl)
+            for l_i in 1:nl
+                np_raw = size(vegetation.vegn, 1)
+                # Raw arrays may be (np,1) or (np,nl) — use column l_i if available
+                col = min(l_i, size(vegetation.vegn, 2))
+                for j in 1:nnodes
+                    xj = x0 + (j - 1) * dx
+                    vn[j, l_i]  = interp1(bathymetry_x, view(vegetation.vegn, :, col), xj)
+                    vb[j, l_i]  = interp1(bathymetry_x, view(vegetation.vegb, :, col), xj)
+                    vd[j, l_i]  = interp1(bathymetry_x, view(vegetation.vegd, :, col), xj)
+                    vh[j, l_i]  = interp1(bathymetry_x, view(vegetation.vegh, :, col), xj)
+                    if size(vegetation.vegrd, 1) > 0
+                        vrd[j, l_i] = interp1(bathymetry_x, view(vegetation.vegrd, :, col), xj)
+                    end
+                    if size(vegetation.vegrh, 1) > 0
+                        vrh[j, l_i] = interp1(bathymetry_x, view(vegetation.vegrh, :, col), xj)
+                    end
+                    # Precompute vegfb = vegcd * vegn * vegb / fb2
+                    fb2_j = if friction isa Float64
+                        friction
+                    else
+                        interp1(bathymetry_x, friction, xj)
+                    end
+                    vfb[j, l_i] = vegetation.vegcd * vn[j, l_i] * vb[j, l_i] / max(fb2_j, 1e-12)
+                end
+            end
+            veg_cfg = VegetationInput(; vegcd=vegetation.vegcd, vegcdm=vegetation.vegcdm,
+                                        vegn=vn, vegb=vb, vegd=vd, vegh=vh,
+                                        vegrd=vrd, vegrh=vrh, vegfb=vfb)
+        end
+    end
+
+    # Overtopping config: set rcrest if provided
+    ot = if !isnan(rcrest)
+        OvertoppingConfig(rcrest=[rcrest])
+    else
+        OvertoppingConfig()
+    end
+
+    return CshoreConfig(; options=opts, grid=grid, sediment=sediment,
+                         multifraction=multifraction, boundary=bc,
+                         bathymetry=bathy, gamma=gamma,
+                         vegetation=veg_cfg,
+                         diffusion=diffusion,
+                         overtopping=ot,
+                         thermal=thermal, thermal_bc=thermal_bc,
+                         snow=snow,
+                         max_dzb_per_step=max_dzb_per_step)
+end

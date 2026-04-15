@@ -1,0 +1,500 @@
+#==============================================================================
+config.jl — Immutable configuration structs (mirror FORTRAN COMMON blocks read
+once from the input file by SUBROUTINE INPUT).
+
+FORTRAN reference: CSHORE_USACE_hardbottom.f lines 145-206 (COMMON declarations).
+==============================================================================#
+
+"""
+    OptionFlags
+
+Mirrors FORTRAN COMMON /OPTION/ (line 145-147).
+
+Runtime toggles set once at input time. Features marked (OUT-OF-SCOPE) are
+retained as fields for input-file parity but must be 0 in the current Julia port.
+"""
+Base.@kwdef struct OptionFlags
+    iprofl::Int = 1         # 0=fixed bed, 1=morphodynamic, 2=dike erosion (OUT-OF-SCOPE)
+    iangle::Int = 0         # 0=normal incidence, 1=oblique
+    iroll::Int  = 0         # 0=no roller, 1=roller model
+    iwind::Int  = 0         # 0=no wind, 1=wind stress
+    iperm::Int  = 0         # 0=impermeable, 1=porous layer (POFLOW)
+    iover::Int  = 0         # 0=no overtopping, 1=overtopping (QORATE, WTRANS)
+    iwcint::Int = 0         # wave-current interaction
+    isedav::Int = 0         # 0=unlimited sand, 1=hardbottom (BEDLM=1), -1=hardbottom (BEDLM=0), 2=wire mesh (OUT-OF-SCOPE)
+    iwtran::Int = 0         # landward water transmission (OUT-OF-SCOPE — uses /WATRAN/)
+    ivwall::Vector{Int} = Int[]   # per-line vertical wall flag (NL)
+    ilab::Int   = 0         # lab vs field flag
+    infilt::Int = 0         # infiltration
+    ipond::Int  = 0         # ridge-runnel ponded water (OUT-OF-SCOPE)
+    itide::Int  = 0         # tidal gradient (OUT-OF-SCOPE)
+    iline::Int  = 1         # number of cross-shore lines (NL)
+    iqydy::Int  = 0         # alongshore gradient coupling
+    iveg::Int   = 0         # 0=none, 1=phase-averaged drag, 2=phase-resolved, 3=full (DVEG)
+    iclay::Int  = 0         # clay resistance (OUT-OF-SCOPE)
+    ismooth::Int = 1        # smoothing filter flag
+    idiss::Int  = 0         # dissipation formulation (0=default, 3=measured spectrum OUT-OF-SCOPE)
+    ifv::Int    = 0         # flow velocity option
+    iweibull::Int = 0       # Weibull wave stats (OUT-OF-SCOPE)
+end
+
+"""
+    GridConfig
+
+Grid and discretization. Mirrors FORTRAN COMMON /BPROFL/ DX-family constants
+(line 155) plus grid size limits.
+"""
+Base.@kwdef struct GridConfig
+    dx::Float64              # cross-shore grid spacing (m)
+    nn::Int = 20000          # max nodes (FORTRAN PARAMETER NN)
+    nb::Int = 30000          # max BC time points (FORTRAN PARAMETER NB)
+    nl::Int = 1              # number of cross-shore lines (FORTRAN PARAMETER NL)
+end
+
+"""
+    SedimentConfig
+
+Mirrors FORTRAN COMMON /SEDINP/ (line 169-170).
+
+Single representative grain parameters that feed the legacy single-grain
+sediment transport formulas. When `MultifractionConfig.nf > 1`, `d50` is used
+only as a fallback; per-fraction quantities take precedence.
+
+Derived quantities (`wfsgm1`, `gsgm1`, `gsd50s`, `bld`, `csedia`) follow the
+FORTRAN SUBROUTINE INPUT post-read calculations (lines 1730-1739). Build
+one with the `SedimentConfig(; ...)` keyword constructor — the derived
+fields default to zero and are computed in the outer helper below.
+"""
+Base.@kwdef struct SedimentConfig
+    wf::Float64      = 0.026       # settling velocity (m/s)
+    sg::Float64      = 2.65        # sediment specific gravity
+    sporo1::Float64  = 0.6         # 1 - porosity
+    tanphi::Float64  = 0.63        # tan of friction angle (~32°)
+    bslop1::Float64  = 0.0
+    bslop2::Float64  = 0.0
+    effb::Float64    = 0.005       # breaking dissipation efficiency
+    efff::Float64    = 0.005       # friction dissipation efficiency
+    d50::Float64     = 0.3e-3      # median grain size (m)
+    shield::Float64  = 0.05        # critical Shields parameter
+    blp::Float64     = 2e-3        # bedload parameter (FORTRAN default)
+    slp::Float64     = 0.2         # suspended load parameter
+    bedlm::Float64   = 1.0         # hardbottom reduction mode (1=standard, 0=special)
+    cstabn::Float64  = 0.4         # stability constant
+    # Derived (follow FORTRAN SUBROUTINE INPUT lines 1730-1739) --------
+    wfsgm1::Float64  = 0.026 * 1.65        # wf*(sg-1)
+    gsgm1::Float64   = 9.81 * 1.65         # g*(sg-1)
+    gsd50s::Float64  = 9.81 * 1.65 * 0.3e-3 * 0.05  # (s-1)*g*d50*SHIELD (FORTRAN line 1736)
+    bld::Float64     = 2e-3 / (9.81 * 1.65)         # blp/gsgm1 (FORTRAN line 1739)
+    csedia::Float64  = 2.0 * 0.3e-3        # 2·d50 (FORTRAN line 1737)
+end
+
+"""
+    make_sediment(; d50=0.3e-3, sg=2.65, sporo=0.4, shield=0.05, blp=2e-3,
+                    wf=nothing, kwargs...) -> SedimentConfig
+
+Convenience constructor that derives `wfsgm1`, `gsgm1`, `gsd50s`, `bld`,
+`csedia` from primary inputs via the FORTRAN INPUT formulas (lines
+1730-1739). If `wf` is not given, the Soulsby 1997 fall velocity is used
+(see `sediment/fractions.jl :: fall_velocity`).
+"""
+function make_sediment(; d50::Float64=0.3e-3, sg::Float64=2.65,
+                         sporo::Float64=0.4, shield::Float64=0.05,
+                         blp::Float64=2e-3, tanphi::Float64=0.63,
+                         effb::Float64=0.005, efff::Float64=0.005,
+                         slp::Float64=0.2, bedlm::Float64=1.0,
+                         cstabn::Float64=0.4, wf::Union{Nothing,Float64}=nothing)
+    gsgm1 = GRAV * (sg - 1.0)
+    # Derive wf via Soulsby if not given. Avoid circular dep by inlining.
+    wf_val = if wf === nothing
+        ν = 1.0e-6
+        sgm1 = sg - 1.0
+        dstar = d50 * (sgm1 * GRAV / ν^2)^(1/3)
+        if dstar < 1.0
+            sgm1 * GRAV * d50^2 / (18 * ν)
+        elseif dstar < 100.0
+            ν / d50 * (sqrt(10.36^2 + 1.049 * dstar^3) - 10.36)
+        else
+            1.05 * sqrt(sgm1 * GRAV * d50)
+        end
+    else
+        wf
+    end
+    return SedimentConfig(
+        wf=wf_val, sg=sg, sporo1=1.0 - sporo, tanphi=tanphi,
+        effb=effb, efff=efff, d50=d50, shield=shield,
+        blp=blp, slp=slp, bedlm=bedlm, cstabn=cstabn,
+        wfsgm1=wf_val * (sg - 1.0),
+        gsgm1=gsgm1,
+        gsd50s=gsgm1 * d50 * shield,   # FORTRAN line 1736
+        bld=blp / gsgm1,               # FORTRAN line 1739
+        csedia=2.0 * d50,              # FORTRAN line 1737
+    )
+end
+
+"""
+    MultifractionConfig
+
+New, not in FORTRAN. Defines the multi-layer, multi-fraction bed composition.
+
+When `nf == 1`, the port reduces to single-grain behavior — every transport
+formula, the Exner solver, and the grain-sorting code still use the
+`(nx, nlayers, nf)` arrays, but with the trivial `nf=1` slice.
+"""
+Base.@kwdef struct MultifractionConfig
+    grain_sizes::Vector{Float64} = [0.3e-3]  # per fraction, meters (not mm!)
+    nlayers::Int = 3                          # vertical bed layers
+    layer_thickness::Float64 = 0.1            # per-layer thickness (m)
+    porosity::Float64 = 0.4                   # bed porosity
+    initial_fractions::Vector{Float64} = [1.0]   # sum to 1, length nf
+    use_size_dependent_shields::Bool = true      # Soulsby 1997 curve per d_k
+    use_hiding_exposure::Bool = false            # off by default to avoid double-counting
+    use_grainsize_tadapt::Bool = true            # per-fraction T_adapt
+    hiding_method::Symbol = :egiazaroff           # :egiazaroff or :ashida_michiue
+    tadapt_multiplier::Float64 = 1.0
+    # Aeolis-style top-layer mixing (OPTION B damping) —
+    # `mixtoplayer` averages the composition of the top layers above
+    # the wave-induced "depth of disturbance" = facDOD × Hrms. The mixed
+    # composition is written back to each of the top layers. Setting
+    # process_mixtoplayer=false disables the mix entirely. Default
+    # facDOD=0.2 (20% of Hrms) matches Aeolis's typical setting for
+    # coastal systems and provides enough vertical mixing to damp
+    # sub-step surface-composition swings while preserving the
+    # stratigraphic record in deeper layers.
+    process_mixtoplayer::Bool = true
+    facDOD::Float64 = 0.2
+    # ── Smoothing passes ──
+    # These control the strength of spatial smoothing at different stages
+    # of the morphodynamic update. Increase to reduce checkerboard noise;
+    # decrease for sharper (noisier) gradients. Set to 0 to disable.
+    n_face_flux_smooth::Int    = 3    # 1-2-1 passes on face fluxes (exner step 1d)
+    n_pickup_smooth::Int       = 10   # 1-2-1 passes on per-fraction pickup (exner step 3b)
+    n_composition_smooth::Int  = 1    # 1-2-1 passes on active_frac (before sedtra!)
+    # ── Transport formula selection ──
+    # :original       — CSHORE erfc-based formula for all sizes (default, FORTRAN parity)
+    # :size_adaptive  — CSHORE for d < 2mm (sand), MPM bedload-only for d ≥ 2mm (gravel)
+    # :soulsby_vanrijn — Soulsby-Van Rijn (1997) for all sizes
+    transport_formula::Symbol = :original
+    # ── Spatial grain-size distribution ──
+    # When non-empty, overrides `initial_fractions` with per-node values.
+    # Shape: (n_bathy_nodes, nf). Each row must sum to 1.0.
+    # Use `spatially_varying_fractions()` from presets.jl to generate.
+    initial_fractions_spatial::Matrix{Float64} = zeros(0, 0)
+end
+
+nfractions(m::MultifractionConfig) = length(m.grain_sizes)
+
+function validate(m::MultifractionConfig)
+    nf = nfractions(m)
+    length(m.initial_fractions) == nf ||
+        throw(ArgumentError("initial_fractions length $(length(m.initial_fractions)) ≠ nf=$nf"))
+    sum_f = sum(m.initial_fractions)
+    isapprox(sum_f, 1.0; atol=1e-9) ||
+        throw(ArgumentError("initial_fractions must sum to 1.0 (got $sum_f)"))
+    all(d -> d > 0, m.grain_sizes) ||
+        throw(ArgumentError("grain_sizes must be positive"))
+    m.nlayers >= 1 || throw(ArgumentError("nlayers must be ≥ 1"))
+    0 ≤ m.porosity < 1 || throw(ArgumentError("porosity must be in [0,1)"))
+    return nothing
+end
+
+"""
+    BoundaryTimeSeries
+
+Mirrors FORTRAN COMMON /SEAWAV/ (line 149-151) plus /WIND/ (181-182).
+
+Time-ordered arrays of offshore boundary conditions. The model interpolates
+these at each model time via TSINTP.
+"""
+Base.@kwdef struct BoundaryTimeSeries
+    # /SEAWAV/
+    timebc::Vector{Float64}       # time values (s)
+    tpbc::Vector{Float64}         # period (s)
+    hrmsbc::Vector{Float64}       # offshore Hrms (m)
+    wsetbc::Vector{Float64}       # offshore setup
+    swlbc::Vector{Float64}        # still water level (m)
+    wangbc::Vector{Float64}       # wave angle (rad or deg — FORTRAN uses deg in input, rad internal)
+    # /WIND/
+    w10::Vector{Float64}      = Float64[]   # 10 m wind speed
+    wangle::Vector{Float64}   = Float64[]   # wind direction
+    windcd::Vector{Float64}   = Float64[]   # drag coefficient
+end
+
+ntime(bc::BoundaryTimeSeries) = length(bc.timebc)
+
+"""
+    BathyInput
+
+Mirrors FORTRAN COMMON /BINPUT/ (line 153-154).
+
+Raw (unsampled) input bathymetry for each of `iline` cross-shore lines. The
+model later interpolates onto a uniform grid via SUBROUTINE BOTTOM.
+"""
+Base.@kwdef struct BathyInput
+    xbinp::Matrix{Float64}        # (max_nbinp, iline)
+    zbinp::Matrix{Float64}
+    fbinp::Matrix{Float64}        # bottom friction factor
+    nbinp::Vector{Int}            # (iline,) — number of input points per line
+    xs::Vector{Float64}           # (iline,) x-location of line
+    yline::Vector{Float64} = Float64[]
+    dyline::Vector{Float64} = Float64[]
+    agline::Vector{Float64} = Float64[]   # angle of each line (deg)
+    # Hardbottom elevation (ISEDAV≥1). Empty matrix means "no hardbottom" — the
+    # initializer fills state.zb_hard with the -Inf sentinel. Otherwise this
+    # must be `(max_nbinp, iline)` in the same layout as `zbinp`.
+    zhinp::Matrix{Float64} = zeros(0, 0)
+end
+
+"""
+    PorousInput
+
+Mirrors FORTRAN COMMON /POROUS/ input portion (line 177-179). Present only
+when `options.iperm == 1`.
+"""
+Base.@kwdef struct PorousInput
+    xpinp::Matrix{Float64}
+    zpinp::Matrix{Float64}
+    npinp::Vector{Int}
+    wnu::Float64    = 1.0e-6      # kinematic viscosity
+    snp::Float64    = 0.4         # sand porosity
+    sdp::Float64    = 0.0
+    alpha::Float64  = 1000.0
+    beta1::Float64  = 1.1
+    beta2::Float64  = 1.1
+end
+
+"""
+    VegetationInput
+
+Mirrors FORTRAN COMMON /VEGETA/ (line 193-195). Present only when
+`options.iveg > 0`.
+
+Fields:
+- `vegcd`: drag coefficient (dimensionless, ~1.0 for rigid stems)
+- `vegcdm`: inertia coefficient (for IVEG=3 momentum; ratio VEGCDM/VEGCD)
+- `vegn`: stem density (stems/m²) — spatially varying (nn, nl)
+- `vegb`: blade/stem width (m) — spatially varying (nn, nl)
+- `vegd`: vegetation height above bed (m) — spatially varying (nn, nl)
+- `vegh`: effective canopy height (m) = min(vegd, water depth) — used for IVEG=1,2 friction
+- `vegrd`: root depth (m) — for uprooting check (future)
+- `vegrh`: root height (m) — for uprooting check (future)
+- `vegfb`: precomputed friction modifier = vegcd * vegn * vegb / fb2 (computed at init)
+"""
+Base.@kwdef struct VegetationInput
+    vegcd::Float64 = 1.0
+    vegcdm::Float64 = 1.0
+    vegn::Matrix{Float64}   = zeros(0, 0)   # density (stems/m²)
+    vegb::Matrix{Float64}   = zeros(0, 0)   # blade width (m)
+    vegd::Matrix{Float64}   = zeros(0, 0)   # vegetation height above bed (m)
+    vegh::Matrix{Float64}   = zeros(0, 0)   # effective canopy height (m) — same as vegd at input
+    vegrd::Matrix{Float64}  = zeros(0, 0)   # root depth (m)
+    vegrh::Matrix{Float64}  = zeros(0, 0)   # root height (m)
+    vegfb::Matrix{Float64}  = zeros(0, 0)   # friction modifier (precomputed)
+end
+
+"""
+    OvertoppingConfig
+
+Mirrors FORTRAN COMMON /OVERTF/ (line 180) input portion + /SWASHP/ (183-184)
++ /DIKELOC/ (204).
+"""
+Base.@kwdef struct OvertoppingConfig
+    rwh::Float64    = 0.0         # runup wire height
+    rcrest::Vector{Float64} = Float64[]   # crest elevation per line
+    diketoe::Float64 = 0.0
+    runup_kappa::Float64 = 1.0
+    runup_phi::Float64   = 1.0
+    # Swash parameters /SWASHP/
+    awd::Float64 = 0.0; wdn::Float64 = 0.0; ewd::Float64 = 0.0; cwd::Float64 = 0.0
+    aqwd::Float64 = 0.0; bwd::Float64 = 0.0; agwd::Float64 = 0.0; auwd::Float64 = 0.0
+    wpm::Float64 = 0.0
+end
+
+"""
+    ThermalConfig
+
+Parameters for the minimal 1D thermal permafrost model. Passed via
+`build_config(..., thermal=ThermalConfig(...))`. Defaults approximate a
+high-latitude organic-rich silt with ~35% moisture.
+"""
+Base.@kwdef struct ThermalConfig
+    nz::Int           = 30          # number of vertical cells per column
+    dz::Float64       = 0.1         # vertical cell thickness (m)
+    n_rep::Int        = 0           # DEPRECATED: thermal columns are now tracked per shore node; kept for backwards-compat with old scripts
+    k_frozen::Float64 = 1.5         # W/m/K
+    k_thawed::Float64 = 0.8         # W/m/K
+    C_frozen::Float64 = 1.8e6       # J/m³/K
+    C_thawed::Float64 = 3.0e6       # J/m³/K
+    L::Float64        = 3.34e8      # J/m³ latent heat of fusion
+    moisture::Float64 = 0.35        # volumetric soil moisture (0–1)
+    T_init::Float64   = -5.0        # initial column temperature (°C) — used as uniform fallback
+    T_lower::Float64  = -5.0        # fixed bottom-of-column temperature (°C)
+    alt_min::Float64  = 0.0         # minimum reported ALT (m)
+    alt_max::Float64  = 10.0        # maximum reported ALT (m)
+    cfl_safety::Float64 = 0.4       # CFL safety factor for heat-equation sub-stepping
+    # Absolute elevation of the thermal column bottom (m). When finite,
+    # each node's column depth = zb[j] - z_bottom, giving variable nz per
+    # node so tall bluffs have deep columns while shallow nodes have short
+    # ones. The deep BC T_lower is applied at this elevation everywhere.
+    # Default -Inf = legacy mode: every column is nz × dz below the local
+    # bed surface (backward compatible).
+    z_bottom::Float64 = -Inf
+    # Optional depth-dependent initial temperature profile.
+    # Vector of (depth_m, T_degC) tuples ordered by increasing depth.
+    # When provided, each thermal column above the SWL is initialized by
+    # linearly interpolating this profile onto the column's cell centers.
+    # Submerged columns still get T_init (uniform).  If empty, T_init is
+    # used everywhere (backward-compatible default).
+    T_init_profile::Vector{Tuple{Float64,Float64}} = Tuple{Float64,Float64}[]
+    # --- NbS thermal intervention fields (optional, per-node) ---
+    # Surface thermal resistance from sod/moss insulation (m²·K/W).
+    # Length must equal the number of cross-shore nodes. Empty = no insulation.
+    # Populated by nbs_sod_insulation() preset.
+    R_insulation::Vector{Float64} = Float64[]
+    # Thermosyphon heat extraction rate (W/m²), Gaussian-blended from pipe
+    # locations. Empty = no thermosyphons. Populated by nbs_thermosyphon().
+    Q_thermosyphon::Vector{Float64} = Float64[]
+end
+
+"""
+    DiffusionConfig
+
+Hillslope diffusion parameters for non-wave gravity-driven mass wasting.
+
+The diffusivity D increases nonlinearly with slope:
+  D = D_base × [1 + (tan(S)/tan(S_c))^n × f_c]
+
+When `thermal_control=true`, diffusion is blocked where the active layer
+thickness (ALT) is below `thaw_threshold` — frozen permafrost acts as a
+rigid floor. Face fluxes use min(D_left, D_right) so frozen cells also
+block flux from adjacent thawed cells.
+"""
+Base.@kwdef struct DiffusionConfig
+    D_base::Float64          = 0.01     # base diffusivity for gentle slopes (m²/day)
+    critical_slope::Float64  = 0.7      # critical slope angle (rad, ~40°)
+    slope_exponent::Float64  = 2.0      # nonlinearity: 1=linear, 2=quadratic
+    critical_factor::Float64 = 10.0     # enhancement multiplier at critical slope
+    max_diffusivity::Float64 = 1000.0   # ceiling on D (m²/day) for CFL stability
+    thermal_control::Bool    = true     # block diffusion where frozen
+    thaw_threshold::Float64  = 0.01     # minimum ALT (m) to allow diffusion
+end
+
+"""
+    SnowConfig
+
+Simple snow insulation model. Snow accumulates when T_air < 0 and melts
+when T_air > 0 (degree-day model), capped at `max_depth`. The snow layer
+adds a thermal resistance `R = depth / k_snow` in series with the surface
+boundary condition, reducing winter heat loss and (slightly) slowing summer
+warming. Wave action in the swash zone removes snow via `pwet`.
+
+When a prescribed `snow_depth` time series is provided in the boundary
+forcing, it overrides the degree-day model entirely.
+"""
+Base.@kwdef struct SnowConfig
+    k_snow::Float64      = 0.15    # thermal conductivity (W/m/K), ~fresh snow
+    max_depth::Float64   = 0.3     # maximum snow depth cap (m)
+    accum_rate::Float64  = 0.002   # accumulation when T_air < 0 (m/hour)
+    melt_rate::Float64   = 0.005   # melt when T_air > 0 (m/hour per °C above 0)
+end
+
+"""
+    ThermalBoundaryTimeSeries
+
+Surface thermal forcing over time. `time` is in seconds since simulation
+start (same clock as `BoundaryTimeSeries.timebc`). `T_air` (°C) drives
+exposed nodes; `T_water` (°C) drives submerged nodes. Optional `snow_depth`
+(m) prescribes snow cover, overriding the degree-day model when provided.
+"""
+Base.@kwdef struct ThermalBoundaryTimeSeries
+    time::Vector{Float64}
+    T_air::Vector{Float64}
+    T_water::Vector{Float64}
+    snow_depth::Vector{Float64} = Float64[]   # optional prescribed snow depth (m)
+end
+
+"""
+    CshoreConfig
+
+Top-level immutable configuration. Constructed by `read_infile` from a FORTRAN
+`.infile`, or programmatically for tests.
+"""
+Base.@kwdef struct CshoreConfig
+    options::OptionFlags
+    grid::GridConfig
+    sediment::SedimentConfig
+    multifraction::MultifractionConfig = MultifractionConfig()
+    boundary::BoundaryTimeSeries
+    bathymetry::BathyInput
+    porous::Union{Nothing, PorousInput} = nothing
+    vegetation::Union{Nothing, VegetationInput} = nothing
+    overtopping::OvertoppingConfig = OvertoppingConfig()
+    thermal::Union{Nothing, ThermalConfig} = nothing
+    thermal_bc::Union{Nothing, ThermalBoundaryTimeSeries} = nothing
+    snow::Union{Nothing, SnowConfig} = nothing
+    diffusion::Union{Nothing, DiffusionConfig} = nothing
+    # Wave breaking / stability (FORTRAN /WBREAK/ + /CONSTA/ — mostly constants)
+    gamma::Float64 = 0.78         # breaker index
+    sismax::Float64 = 1.0
+    # Morphology stability (Julia-port-only; mirrors Python max_dzb_per_step)
+    max_dzb_per_step::Float64 = 0.1
+    morph_diffusion::Float64   = 0.0
+    min_depth_morph::Float64   = 0.05
+    # Convergence tolerances (FORTRAN DATA EPS1, EPS2, MAXITE/1.D-3, 1.D-6, 20/)
+    eps1::Float64 = 1e-3
+    eps2::Float64 = 1e-6
+    maxite::Int   = 20
+end
+
+function validate(c::CshoreConfig)
+    validate(c.multifraction)
+    c.grid.dx > 0 || throw(ArgumentError("dx must be > 0"))
+    c.options.iline == size(c.bathymetry.xbinp, 2) ||
+        throw(ArgumentError("iline mismatch with bathymetry.xbinp columns"))
+
+    # --- Phase 2 deferred features (subroutines not yet ported) ---
+    c.options.iover in (0, 1) || throw(ArgumentError(
+        "iover must be 0 or 1 (got $(c.options.iover))"))
+    if c.options.iover == 1
+        # Need a crest elevation to define overtopping
+        any(c.overtopping.rcrest .> -1e10) || @warn "IOVER=1 but no RCREST specified — crest will be auto-detected from bathymetry"
+    end
+    c.options.iperm == 1 && throw(ArgumentError(
+        "iperm=1 (porous layer) not yet supported — POFLOW is Phase 2 " *
+        "deferred work (FORTRAN lines 3872-3919)"))
+    c.options.iveg in (0, 1, 2, 3) || throw(ArgumentError(
+        "iveg must be 0, 1, 2, or 3 (got $(c.options.iveg))"))
+    if c.options.iveg > 0
+        c.vegetation !== nothing || throw(ArgumentError(
+            "iveg=$(c.options.iveg) requires a VegetationInput — pass vegetation= to build_config"))
+        c.options.iveg == 3 && c.options.idiss ∉ (0, 1) && throw(ArgumentError(
+            "iveg=3 currently supports idiss=1 only (Mendez-Losada); got idiss=$(c.options.idiss)"))
+    end
+    c.options.iwtran == 1 && throw(ArgumentError(
+        "iwtran=1 (landward transmission) not yet supported — Phase 2 deferred"))
+    c.options.iroll == 1 && throw(ArgumentError(
+        "iroll=1 (roller model) not yet supported — Phase 2 deferred"))
+    c.options.iwcint == 1 && throw(ArgumentError(
+        "iwcint=1 (wave-current interaction in dispersion) not yet supported " *
+        "— Phase 2 deferred"))
+
+    # --- Permanently out-of-scope features (user scoped out in Phase 1) ---
+    c.options.iprofl == 2 && throw(ArgumentError("iprofl=2 (dike erosion) not supported in this port"))
+    c.options.iclay  == 1 && throw(ArgumentError("iclay=1 (clay resistance) not supported"))
+    c.options.isedav == 2 && throw(ArgumentError("isedav=2 (wire mesh) not supported"))
+    c.options.ipond  == 1 && throw(ArgumentError("ipond=1 (ridge-runnel) not supported"))
+    c.options.itide  == 1 && throw(ArgumentError("itide=1 (tidal gradient) not supported"))
+    c.options.iweibull == 1 && throw(ArgumentError("iweibull=1 not supported"))
+    c.options.idiss  == 3 && throw(ArgumentError("idiss=3 (measured spectrum) not supported"))
+    c.options.iqydy == 1 && throw(ArgumentError(
+        "iqydy=1 (alongshore transport coupling) not supported in this port"))
+
+    return nothing
+end
+
+# Physical constants (mirrors /CONSTA/ line 157)
+const GRAV  = 9.81
+const SQR2  = sqrt(2.0)
+const SQR8  = sqrt(8.0)
+const PI2   = 2π
+const SQRG1 = sqrt(GRAV)
+const SQRG2 = GRAV * sqrt(GRAV)

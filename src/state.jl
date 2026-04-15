@@ -1,0 +1,432 @@
+#==============================================================================
+state.jl — Mutable simulation state.
+
+Each field maps to a FORTRAN COMMON block entry from CSHORE_USACE_hardbottom.f
+(lines 145-206). Field names follow FORTRAN conventions for traceability.
+Multi-fraction arrays (`bed_mass`, `ps`, `pb`, `qbx`, `qsx`, `concentration`)
+have a trailing fraction dimension `k` even in single-grain mode (nf=1).
+==============================================================================#
+
+"""
+    CshoreState
+
+Mutable simulation state. Allocated once by `initialize_state(config)` and
+mutated in-place by the time loop. Shape conventions:
+
+- 1D node arrays: `Vector{Float64}` of length `nn` (wave/hydro state, per
+  current line).
+- 2D (nx, nlines): per-line fields that persist across the L loop
+  (`zb`, `fb2`, `swldep`, `bslope`, `delzb`).
+- 2D (nx, nf): per-fraction transport-rate / concentration state.
+- 3D (nx, nlayers, nf): `bed_mass` — the multifraction bed composition.
+"""
+mutable struct CshoreState
+    # ----- /BPROFL/ discretized bathymetry (line 155-156) -----
+    xb::Vector{Float64}          # (nn,) x-coordinates (shared across lines)
+    zb::Matrix{Float64}          # (nn, nl) bed elevation — updated directly by
+                                 # update_bed_composition! (mass-is-primary, but
+                                 # zb is a concurrent tracker maintained to machine
+                                 # precision via `zb += dm / (ρs(1-n))` per sub-step).
+    fb2::Matrix{Float64}         # (nn, nl) friction factor
+    zb_hard::Matrix{Float64}     # (nn, nl) hardbottom elevation (erosion floor). Cells
+                                 # with `zb_hard = -Inf` sentinel are unconstrained.
+                                 # Used by apply_hardbottom_clamp! (ISEDAV≥1) and to
+                                 # drive state.hp = max(0, zb - zb_hard) for the
+                                 # per-fraction BRF supply limitation in transport.jl.
+    swldep::Matrix{Float64}      # (nn, nl) still water depth
+    bslope::Matrix{Float64}      # (nn, nl) bed slope dzb/dx
+    jmax::Vector{Int}            # (nl,) max wet node index per line
+    jswl::Vector{Int}            # (nl,) SWL intersection node
+
+    # ----- /PREDIC/ wave variables (line 152) -----
+    hrms::Vector{Float64}        # (nn,)
+    sigma::Vector{Float64}
+    h::Vector{Float64}           # total depth (swl + setup - zb)
+    wsetup::Vector{Float64}
+    sigsta::Vector{Float64}
+
+    # ----- /LINEAR/ linear wave (line 158-159) + /PERIOD/ WT(NN) (line 148) -----
+    wkp::Float64                 # offshore wavenumber (scalar)
+    cp::Vector{Float64}          # (nn,) phase speed
+    wn::Vector{Float64}          # (nn,) Cg/Cp
+    wt::Vector{Float64}          # (nn,) local wave period per node (usually = tp)
+    stheta::Vector{Float64}      # sin(theta)
+    ctheta::Vector{Float64}      # cos(theta)
+    wkpsin::Float64              # k*sin(theta) invariant for Snell
+    fsx::Float64; fsy::Float64; fe::Float64
+    qwx::Float64; qwy::Float64
+
+    # ----- /FRICTN/ friction (line 160) -----
+    gbx::Vector{Float64}
+    gby::Vector{Float64}
+    gf::Vector{Float64}
+
+    # ----- /WBREAK/ wave breaking (line 161) -----
+    qbreak::Vector{Float64}
+    dbsta::Vector{Float64}
+    abreak::Vector{Float64}
+
+    # ----- /CRSMOM/ + /LOGMOM/ + /ENERGY/ (163-165) -----
+    sxxsta::Vector{Float64}; tbxsta::Vector{Float64}
+    sxysta::Vector{Float64}; tbysta::Vector{Float64}
+    efsta::Vector{Float64};  dfsta::Vector{Float64}
+    dvegsta::Vector{Float64}  # /VEGDISS/ line 162
+
+    # ----- /VELOCY/ horizontal velocities (line 167-168) -----
+    umean::Vector{Float64}; ustd::Vector{Float64}; usta::Vector{Float64}
+    vmean::Vector{Float64}; vstd::Vector{Float64}; vsta::Vector{Float64}
+
+    # ----- /RUNUP/ (line 166) -----
+    xr::Float64; zr::Float64; ssp::Float64; jr::Int
+
+    # ----- /ROLLER/ (line 176) -----
+    rbzero::Float64
+    rbeta::Vector{Float64}; rq::Vector{Float64}
+    rx::Vector{Float64}; ry::Vector{Float64}; re::Vector{Float64}
+
+    # ----- /SEDOUT/ sediment output — PER-FRACTION (line 171-172) -----
+    ps::Matrix{Float64}          # (nn, nf) suspension probability
+    vs::Matrix{Float64}          # (nn, nf) suspended volume
+    pb::Matrix{Float64}          # (nn, nf) bedload probability
+    gslope::Vector{Float64}      # (nn,) bed slope correction (smoothed)
+    aslope::Vector{Float64}      # (nn,) suspended-load slope correction (smoothed)
+    qbx::Matrix{Float64}         # (nn, nf)
+    qby::Matrix{Float64}
+    qsx::Matrix{Float64}
+    qsy::Matrix{Float64}
+    q::Matrix{Float64}           # (nn, nf) per-fraction total transport (qbx+qsx)/sporo1
+    q_total::Vector{Float64}     # (nn,) summed over fractions, smoothed — feeds CHANGE
+
+    # ----- /SEDVOL/ cumulative volumes per line (line 173-174) -----
+    vbx::Matrix{Float64}         # (nn, nl)
+    vsx::Matrix{Float64}
+    vby::Matrix{Float64}
+    vsy::Matrix{Float64}
+    vy::Matrix{Float64}
+    dzx::Matrix{Float64}
+
+    # ----- /PROCOM/ morph bookkeeping (line 175) -----
+    delt::Float64
+    delzb::Matrix{Float64}       # (nn, nl)
+
+    # ----- /POROUS/ porous flow state (line 177-179) -----
+    zp::Matrix{Float64}          # (nn, nl)
+    hp::Matrix{Float64}
+    upmean::Vector{Float64}
+    upstd::Vector{Float64}
+    dpsta::Vector{Float64}
+    qp::Vector{Float64}
+    upmwd::Vector{Float64}
+
+    # ----- /OVERTF/ overtopping (line 180) -----
+    qo::Vector{Float64}          # (nl,) overtopping rate per line
+    qotf::Float64; sprate::Float64; slpot::Float64
+    jcrest::Vector{Int}          # (nl,) crest node per line
+
+    # ----- /SWASHY/ wet/dry swash (line 185-187) -----
+    pwet::Vector{Float64}
+    uswd::Vector{Float64}; hwd::Vector{Float64}; sigwd::Vector{Float64}
+    umeawd::Vector{Float64}; ustdwd::Vector{Float64}
+    vmeawd::Vector{Float64}; vstdwd::Vector{Float64}
+    hewd::Vector{Float64}; uewd::Vector{Float64}; qewd::Vector{Float64}
+    h1::Float64
+    jwd::Int; jdry::Int
+
+    # ----- Multifraction bed composition (NEW — not in FORTRAN) -----
+    bed_mass::Array{Float64,3}   # (nn, nlayers, nf) kg/m²
+    thlyr::Matrix{Float64}       # (nn, nlayers)
+    concentration::Matrix{Float64}  # (nn, nf)
+    pickup_fractions::Matrix{Float64}  # (nn, nf) per-fraction -dQ/dx, m/s — for grain sorting
+    active_frac::Matrix{Float64}  # (nn, nf) virtual adaptive active-layer fractions (Hrms-weighted blend of top layers)
+
+    # ----- Per-fraction scratch (grain-size-dependent coefficients) -----
+    ws_fractions::Vector{Float64}       # (nf,) fall velocity per fraction
+    gsd50s_fractions::Vector{Float64}   # (nf,) sqrt((s-1)*g*d_k)
+    tadapt_fractions::Vector{Float64}   # (nf,) adaptation time
+    theta_cr_fractions::Vector{Float64} # (nf,) critical Shields per fraction
+
+    # ----- /SERIES/ time-series accumulators (line 192) -----
+    tsqo::Vector{Float64}; tsqbx::Vector{Float64}; tsqsx::Vector{Float64}
+
+    # ----- Current step bookkeeping -----
+    time::Float64
+    itime::Int
+
+    # Assertion flag — enforces BUG FIX #24 (supply factor applied once per step)
+    supply_factor_applied::Bool
+
+    # ----- Thermal / permafrost submodel (optional) -----
+    # Populated by `initialize_state` when `config.thermal !== nothing`.
+    # Stored as `Any` here so state.jl can be included before thermal.jl;
+    # the true type is `Union{Nothing, ThermalState}` at use time.
+    thermal::Any
+end
+
+"""
+    initialize_state(config::CshoreConfig)
+
+Allocate all mutable arrays for a simulation. Zeros-out state; `run_simulation!`
+calls `apply_initial_conditions!` to populate bed_mass, zb, and fb2 from the
+input bathymetry.
+"""
+function initialize_state(config::CshoreConfig)
+    validate(config)
+    nn = config.grid.nn
+    nl = config.grid.nl
+    nf = nfractions(config.multifraction)
+    nlayers = config.multifraction.nlayers
+
+    zeros_nn() = zeros(Float64, nn)
+    zeros_nn_nl() = zeros(Float64, nn, nl)
+    zeros_nn_nf() = zeros(Float64, nn, nf)
+
+    state = CshoreState(
+        # BPROFL
+        zeros_nn(),                 # xb
+        zeros_nn_nl(),              # zb
+        zeros_nn_nl(),              # fb2
+        fill(-Inf, nn, nl),         # zb_hard — sentinel: no hardbottom constraint
+        zeros_nn_nl(),              # swldep
+        zeros_nn_nl(),              # bslope
+        zeros(Int, nl),             # jmax
+        zeros(Int, nl),             # jswl
+
+        # PREDIC
+        zeros_nn(), zeros_nn(), zeros_nn(), zeros_nn(), zeros_nn(),
+
+        # LINEAR + PERIOD
+        0.0, zeros_nn(), zeros_nn(), zeros_nn(),
+        zeros_nn(), zeros_nn(),
+        0.0, 0.0, 0.0, 0.0, 0.0, 0.0,
+
+        # FRICTN
+        zeros_nn(), zeros_nn(), zeros_nn(),
+
+        # WBREAK
+        zeros_nn(), zeros_nn(), zeros_nn(),
+
+        # CRSMOM/LOGMOM/ENERGY/VEGDISS
+        zeros_nn(), zeros_nn(), zeros_nn(), zeros_nn(),
+        zeros_nn(), zeros_nn(), zeros_nn(),
+
+        # VELOCY
+        zeros_nn(), zeros_nn(), zeros_nn(), zeros_nn(), zeros_nn(), zeros_nn(),
+
+        # RUNUP
+        0.0, 0.0, 0.0, 0,
+
+        # ROLLER
+        0.0, zeros_nn(), zeros_nn(), zeros_nn(), zeros_nn(), zeros_nn(),
+
+        # SEDOUT (per-fraction)
+        zeros_nn_nf(),              # ps
+        zeros_nn_nf(),              # vs
+        zeros_nn_nf(),              # pb
+        zeros_nn(),                 # gslope
+        zeros_nn(),                 # aslope
+        zeros_nn_nf(),              # qbx
+        zeros_nn_nf(),              # qby
+        zeros_nn_nf(),              # qsx
+        zeros_nn_nf(),              # qsy
+        zeros_nn_nf(),              # q
+        zeros_nn(),                 # q_total
+
+        # SEDVOL
+        zeros_nn_nl(), zeros_nn_nl(), zeros_nn_nl(),
+        zeros_nn_nl(), zeros_nn_nl(), zeros_nn_nl(),
+
+        # PROCOM
+        0.0, zeros_nn_nl(),
+
+        # POROUS
+        zeros_nn_nl(), zeros_nn_nl(),
+        zeros_nn(), zeros_nn(), zeros_nn(), zeros_nn(), zeros_nn(),
+
+        # OVERTF
+        zeros(Float64, nl), 0.0, 0.0, 0.0, zeros(Int, nl),
+
+        # SWASHY
+        zeros_nn(), zeros_nn(), zeros_nn(), zeros_nn(),
+        zeros_nn(), zeros_nn(), zeros_nn(), zeros_nn(),
+        zeros_nn(), zeros_nn(), zeros_nn(),
+        0.0, 0, 0,
+
+        # Multifraction
+        zeros(Float64, nn, nlayers, nf),
+        fill(config.multifraction.layer_thickness, nn, nlayers),
+        zeros_nn_nf(),
+        zeros_nn_nf(),     # pickup_fractions
+        zeros_nn_nf(),     # active_frac
+
+        # Per-fraction coefficients
+        zeros(Float64, nf), zeros(Float64, nf),
+        zeros(Float64, nf), zeros(Float64, nf),
+
+        # SERIES
+        zeros(Float64, nl), zeros(Float64, nl), zeros(Float64, nl),
+
+        # Bookkeeping
+        0.0, 0,
+
+        # Supply factor assertion flag
+        false,
+
+        # Thermal state (populated later if config.thermal !== nothing)
+        nothing,
+    )
+
+    # Precompute per-fraction grain quantities.
+    #
+    # `theta_cr_fractions[k]` — per-fraction critical Shields parameter.
+    # When `use_size_dependent_shields` is true (default, physically
+    # correct for graded beds), this uses the Soulsby (1997) curve which
+    # varies with d_k. When false, it falls back to the constant
+    # `config.sediment.shield` (FORTRAN single-grain behavior with
+    # SHIELD=0.05 for all fractions).
+    #
+    # `gsd50s_fractions[k]` — velocity² representing the critical shear
+    # stress for fraction k, per FORTRAN SUBROUTINE INPUT line 1736:
+    # `(s-1)*g*d_k*θ_cr_k`. For single-grain FORTRAN parity, the FORTRAN
+    # uses a CONSTANT 0.05; for multifraction physical correctness we
+    # use the per-fraction Soulsby value. SEDTRA uses `rb_k =
+    # sqrt(gsd50s_k/fb2)/ustd` as the grain-specific initiation parameter,
+    # so per-fraction `θ_cr_k` gives per-fraction threshold behavior —
+    # this is what produces the grain-size discrimination in the surf
+    # zone that the FORTRAN single-grain formula loses.
+    s = config.sediment.sg
+    for k in 1:nf
+        d_k = config.multifraction.grain_sizes[k]
+        state.ws_fractions[k]       = fall_velocity(d_k, config)
+        state.theta_cr_fractions[k] = critical_shields(d_k, config)
+        state.gsd50s_fractions[k]   = (s - 1) * GRAV * d_k * state.theta_cr_fractions[k]
+        state.tadapt_fractions[k]   = 1.0  # placeholder; recomputed in driver with mean h
+    end
+
+    return state
+end
+
+"""
+    apply_initial_bathymetry!(state, config)
+
+Populate `state.zb`, `state.xb`, `state.fb2` from `config.bathymetry` by
+interpolating raw input points onto the uniform grid. Mirrors FORTRAN
+SUBROUTINE BOTTOM (lines 2271-2559).
+
+NOTE: Current implementation is a simple linear interpolation. The FORTRAN
+version has special handling for sloped porous beds and hardbottom clamping
+that should be ported in Phase 1.4.
+"""
+function apply_initial_bathymetry!(state::CshoreState, config::CshoreConfig)
+    dx = config.grid.dx
+    nl = config.options.iline
+    bi = config.bathymetry
+
+    has_hardbottom = !isempty(bi.zhinp)
+    for l in 1:nl
+        np_l = bi.nbinp[l]
+        x_in = @view bi.xbinp[1:np_l, l]
+        z_in = @view bi.zbinp[1:np_l, l]
+        f_in = @view bi.fbinp[1:np_l, l]
+        zh_in = has_hardbottom ? (@view bi.zhinp[1:np_l, l]) : nothing
+
+        x0 = x_in[1]
+        xN = x_in[end]
+        nnodes = floor(Int, (xN - x0) / dx) + 1
+        nnodes ≤ config.grid.nn ||
+            error("Initial bathymetry requires $nnodes nodes but grid.nn=$(config.grid.nn)")
+
+        for j in 1:nnodes
+            xj = x0 + (j - 1) * dx
+            state.xb[j] = xj
+            state.zb[j, l] = interp1(x_in, z_in, xj)
+            state.fb2[j, l] = interp1(x_in, f_in, xj)
+            if has_hardbottom
+                zh = interp1(x_in, zh_in, xj)
+                # Semantics:
+                #   zh ≤ z0 → rock buried under a sand veneer of thickness (z0 - zh).
+                #             Initial zb stays at the sand surface; erosion thins
+                #             the veneer until hp → 0 and BRF shuts off transport.
+                #   zh > z0 → rock protrudes above the input bathymetry (e.g. an
+                #             exposed outcrop or submerged breakwater). The bed
+                #             surface IS the rock top in that region, so we
+                #             clamp zb up to zh. No sand is "created" — there was
+                #             no sand above the rock to begin with. The Aeolis
+                #             bed_mass stack is left at its default composition
+                #             (it's latent — BRF=0 there so nothing touches it
+                #             until deposition raises zb above zh).
+                if state.zb[j, l] < zh
+                    state.zb[j, l] = zh
+                end
+                state.zb_hard[j, l] = zh
+            end
+        end
+        state.jmax[l] = nnodes
+    end
+
+    # Initialize bed_mass from initial fractions
+    init_bed_mass!(state, config)
+    return state
+end
+
+"""
+    init_bed_mass!(state, config)
+
+Populate the (nn, nlayers, nf) bed_mass array from uniform initial fractions.
+mass[i,j,k] = ρ_s * (1 - porosity) * layer_thickness * initial_fraction[k]
+"""
+function init_bed_mass!(state::CshoreState, config::CshoreConfig)
+    mf = config.multifraction
+    ρs = config.sediment.sg * 1000.0   # kg/m³
+    nlayers = mf.nlayers
+    nf = nfractions(mf)
+    base_mass = ρs * (1 - mf.porosity) * mf.layer_thickness
+
+    has_spatial = size(mf.initial_fractions_spatial, 1) > 0
+
+    if has_spatial
+        # Spatial fractions: (n_bathy_nodes, nf) at raw bathymetry resolution.
+        # Interpolate onto the uniform grid via the bathymetry x-coordinates.
+        bi = config.bathymetry
+        for l in 1:config.options.iline
+            np_l = bi.nbinp[l]
+            x_in = @view bi.xbinp[1:np_l, l]
+            n_spatial = size(mf.initial_fractions_spatial, 1)
+            for j in 1:state.jmax[l]
+                xj = state.xb[j]
+                for ilay in 1:nlayers
+                    # Interpolate each fraction from raw nodes to grid node j
+                    frac_sum = 0.0
+                    for k in 1:nf
+                        fk = if n_spatial == np_l
+                            interp1(x_in, view(mf.initial_fractions_spatial, :, k), xj)
+                        else
+                            # Fallback: direct indexing if sizes match grid
+                            j ≤ n_spatial ? mf.initial_fractions_spatial[j, k] : mf.initial_fractions[k]
+                        end
+                        fk = max(fk, 0.0)
+                        state.bed_mass[j, ilay, k] = base_mass * fk
+                        frac_sum += fk
+                    end
+                    # Renormalize to ensure mass conservation
+                    if frac_sum > 0 && abs(frac_sum - 1.0) > 1e-10
+                        for k in 1:nf
+                            state.bed_mass[j, ilay, k] *= 1.0 / frac_sum
+                        end
+                    end
+                end
+            end
+        end
+    else
+        # Uniform fractions everywhere (original behavior)
+        for l in 1:config.options.iline
+            for j in 1:state.jmax[l]
+                for ilay in 1:nlayers
+                    for k in 1:nf
+                        state.bed_mass[j, ilay, k] = base_mass * mf.initial_fractions[k]
+                    end
+                end
+            end
+        end
+    end
+    return state
+end

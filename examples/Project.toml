@@ -1,0 +1,5 @@
+[deps]
+CSHORE = "a1c92f1e-4d5b-4a7e-9f8c-2b3c4d5e6f70"
+
+[sources]
+CSHORE = {path = "/Users/ncohn/Documents/GitHub/CSHORE.jl/examples/.."}

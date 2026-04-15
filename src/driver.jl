@@ -1,0 +1,730 @@
+#==============================================================================
+driver.jl — Top-level time-stepping orchestrator.
+
+Port target: FORTRAN MAIN PROGRAM body (line 216-1340). The nested loop
+structure is:
+
+    for ITIME in 1:NTIME          # boundary-condition time steps
+      for L in 1:ILINE            # cross-shore lines
+        for ITEQO in 1:ITEMAX     # overtopping iteration (IOVER=1 only)
+          # Landward march:
+          for J in 1:JMAX-1
+            for ITE in 1:MAXITE   # wave-solver convergence
+              call LWAVE, DBREAK, DVEG, POFLOW, GBXAGF, VSTGBY, ...
+            end
+          end
+          if IOVER==1: CALL QORATE
+        end
+        if IPROFL==1:
+          CALL SEDTRA; CALL CHANGE; CALL WETDRY
+        end
+        CALL OUTPUT
+      end
+    end
+
+## Current port scope (Phase 2)
+
+The `transform_waves!` function below ports the **simple case** of the
+landward march — the flags that need additional subroutines (WETDRY, QORATE,
+POFLOW, DVEG) are handled with explicit checks that error if set. The
+supported combination is:
+
+    IPROFL = 0 (fixed bed) or 1 (just wave transform, no sediment yet)
+    IANGLE = 0 (normal incidence) or 1 (oblique, Snell refraction)
+    IROLL  = 0 (no roller model)
+    IOVER  = 0 (no overtopping iteration — ITEMAX=1, QO(L)=0)
+    IPERM  = 0 (no porous layer)
+    IVEG   = 0 (no vegetation)
+    IWCINT = 0 (no wave-current interaction in dispersion)
+    ITIDE  = 0 (no tidal gradient)
+    IWTRAN = 0 (no landward transmission)
+    IPOND  = 0 (no ponded ridge-runnel)
+
+This covers the overwhelming majority of CSHORE use cases (open beach,
+fixed or morphodynamic bed, normal or oblique waves, no vegetation or
+porous revetment). Other combinations will error at runtime with a message
+pointing at the TODO subroutine.
+==============================================================================#
+
+"""
+    run_simulation!(config::CshoreConfig; outdir=".") -> CshoreState
+
+Entry point. Allocates state, applies initial bathymetry, and runs the full
+CSHORE time loop. Mirrors the FORTRAN main program body (lines 216-1340).
+
+**Status**: Phase 2 — wave transformation runs end-to-end. No sediment
+transport or morphology yet (that's Phase 3).
+"""
+function run_simulation!(config::CshoreConfig;
+                         outdir::AbstractString=".",
+                         outfile::Union{Nothing,AbstractString}=nothing,
+                         output_interval_s::Real=0.0)
+    state = initialize_state(config)
+    apply_initial_bathymetry!(state, config)
+    compute_derived_constants!(state, config)
+
+    # Bed slope per line (needed by DBREAK's steep-slope factor)
+    for l in 1:config.options.iline
+        compute_bed_slope!(state, config, l)
+    end
+
+    # Optional thermal / permafrost submodel. When configured, we allocate
+    # the thermal state, seed the initial ALT (zero — winter start), and
+    # prime `state.zb_hard` from `zb - ALT` so the very first wave sub-step
+    # already sees a consistent hardbottom. The per-BC thermal advance
+    # happens inside `step_bc_window!` below.
+    if config.thermal !== nothing
+        state.thermal = initialize_thermal_state(config.thermal, state)
+        for l in 1:config.options.iline
+            jmax = state.jmax[l]
+            @inbounds for j in 1:jmax
+                state.zb_hard[j, l] = state.zb[j, l] - state.thermal.ALT[j]
+            end
+        end
+    end
+
+    # Optional NetCDF recorder (opt-in via `outfile` kwarg)
+    writer = outfile === nothing ? nothing :
+             open_netcdf(joinpath(outdir, outfile), config, state;
+                         output_interval_s=output_interval_s)
+
+    try
+        # Record the initial state at t=0 (before any BC window advances)
+        if writer !== nothing
+            write_step!(writer, state, state.time)
+        end
+
+        ntimes = ntime(config.boundary)
+        for itime in 1:max(1, ntimes - 1)
+            step_bc_window!(state, config, itime)
+            if writer !== nothing
+                maybe_write_step!(writer, state, state.time)
+            end
+        end
+    finally
+        writer !== nothing && close_netcdf!(writer)
+    end
+
+    return state
+end
+
+"""
+    step_bc_window!(state, config, itime) -> Nothing
+
+Advance the simulation by one boundary-condition window — from
+`config.boundary.timebc[itime]` to `config.boundary.timebc[itime+1]`. All
+cross-shore lines are advanced. On return `state.time == timebc[itime+1]`
+(modulo floating-point) and `state.itime == itime`.
+
+This is the natural "one step" unit for the Basic Model Interface
+(`BMI.update`). It's also the inner unit that `run_simulation!` calls
+in a loop.
+"""
+function step_bc_window!(state::CshoreState, config::CshoreConfig, itime::Int)
+    state.itime = itime
+    state.time  = config.boundary.timebc[itime]
+    wave = _current_wave_params(config, itime)
+    ntimes = ntime(config.boundary)
+    t_window_end = ntimes ≥ itime + 1 ? config.boundary.timebc[itime + 1] :
+                                         state.time + 3600.0
+
+    # Advance the thermal submodel BEFORE the wave / sediment sub-steps so
+    # the hardbottom (state.zb_hard) reflects the latest active-layer
+    # thickness for this BC window. We use the mean `(T_air, T_water)` over
+    # the BC window as a simple time-average forcing.
+    if config.thermal !== nothing && config.thermal_bc !== nothing
+        dt_bc = t_window_end - state.time
+        if dt_bc > 0
+            Ta = _interp_thermal(config.thermal_bc.T_air,
+                                 config.thermal_bc.time, state.time, t_window_end)
+            Tw = _interp_thermal(config.thermal_bc.T_water,
+                                 config.thermal_bc.time, state.time, t_window_end)
+            # Snow insulation: update snow depth and R_insulation before
+            # the thermal solve so the heat equation sees current snow cover.
+            if config.snow !== nothing
+                prescribed = if !isempty(config.thermal_bc.snow_depth)
+                    _interp_thermal(config.thermal_bc.snow_depth,
+                                    config.thermal_bc.time, state.time, t_window_end)
+                else
+                    NaN   # use degree-day model
+                end
+                for l in 1:config.options.iline
+                    update_snow!(state.thermal, config.snow, state, config,
+                                 Ta, dt_bc, l; prescribed_depth=prescribed)
+                end
+            end
+            for l in 1:config.options.iline
+                update_thermal!(state, config, config.thermal, state.thermal,
+                                Ta, Tw, dt_bc, l)
+            end
+        end
+    end
+
+    for l in 1:config.options.iline
+        _run_line_step!(state, config, wave, itime, l, t_window_end)
+    end
+
+    # Hillslope diffusion: applied AFTER wave/morphodynamic sub-steps so that
+    # wave-oversteepened slopes get relaxed before the next BC window. Runs
+    # once per BC window (same cadence as the thermal update).
+    if config.diffusion !== nothing
+        dt_bc = t_window_end - config.boundary.timebc[itime]
+        if dt_bc > 0
+            for l in 1:config.options.iline
+                apply_hillslope_diffusion!(state, config, l, dt_bc)
+            end
+        end
+    end
+
+    return nothing
+end
+
+"""
+    _interp_thermal(values, times, t0, t1) -> Float64
+
+Trapezoid-averaged value of a piecewise-linear time series `(times, values)`
+over the interval `[t0, t1]`. Used to get a mean air or water temperature
+for a BC window. Falls back to the nearest endpoint for out-of-range t0/t1.
+"""
+function _interp_thermal(values::Vector{Float64}, times::Vector{Float64},
+                         t0::Float64, t1::Float64)
+    n = length(times)
+    n == 0 && return 0.0
+    if t1 ≤ times[1];  return values[1];   end
+    if t0 ≥ times[n];  return values[n];   end
+    # Linear interpolation at the two endpoints, then average.
+    @inline function vat(t)
+        if t ≤ times[1]; return values[1]; end
+        if t ≥ times[n]; return values[n]; end
+        i = searchsortedlast(times, t)
+        i = clamp(i, 1, n - 1)
+        w = (t - times[i]) / (times[i + 1] - times[i])
+        return (1 - w) * values[i] + w * values[i + 1]
+    end
+    return 0.5 * (vat(t0) + vat(t1))
+end
+
+"""
+    _current_wave_params(config, itime) -> WaveParams
+
+Read the offshore boundary conditions at time index `itime` and pack into a
+`WaveParams` struct. Handles the fact that `wangbc` is stored in degrees in
+the input file but used internally as the raw angle value (LWAVE converts
+to radians via its own degree-based Snell math).
+"""
+function _current_wave_params(config::CshoreConfig, itime::Int)
+    bc = config.boundary
+    tp    = bc.tpbc[itime]
+    hrms0 = bc.hrmsbc[itime]
+    angle = bc.wangbc[itime]
+    swl   = bc.swlbc[itime]
+    wkpo  = (PI2 / tp)^2 / GRAV
+    return WaveParams(; tp=tp, hrms0=hrms0, angle=angle, swl=swl, wkpo=wkpo)
+end
+
+"""
+    _run_line_step!(state, config, wave, itime, l, t_window_end)
+
+One (itime, l) cell of the nested time loop. Ports FORTRAN main program
+lines 307-1300 (the `888` sub-step loop):
+
+1. Initialize SWL depth and JSWL shoreline node.
+2. Sub-step loop until `state.time` reaches `t_window_end`:
+   a. Solve the wave field via `transform_waves!`.
+   b. If `iprofl == 0` (fixed bed), set `delt = t_window_end - time` and
+      break (FORTRAN lines 1192-1195).
+   c. If `iprofl == 1`, run `sedtra!` + `exner_step!` + `apply_bed_update!`,
+      advance `state.time += delt`, and repeat unless `iend == true`.
+3. Recompute bed slope after bed updates so the next wave solve sees the
+   current bathymetry (FORTRAN main program handles this implicitly via
+   the COMMON BSLOPE array being recomputed in BOTTOM between time steps).
+"""
+function _run_line_step!(state::CshoreState, config::CshoreConfig,
+                         wave::WaveParams, itime::Int, l::Int,
+                         t_window_end::Float64)
+    _reject_out_of_scope_flags(config)
+
+    # Seaward boundary conditions (set once per BC window).
+    state.wsetup[1] = 0.0
+    state.hrms[1]   = wave.hrms0
+    state.qo[l]     = 0.0
+
+    iover = config.options.iover
+
+    # Determine crest node for overtopping (highest point on the profile)
+    if iover == 1
+        jmax_l = state.jmax[l]
+        # If rcrest is specified, find the node closest to that elevation
+        if !isempty(config.overtopping.rcrest) && config.overtopping.rcrest[min(l, length(config.overtopping.rcrest))] > -1e10
+            rc = config.overtopping.rcrest[min(l, length(config.overtopping.rcrest))]
+            state.jcrest[l] = 1
+            for j in 1:jmax_l
+                if state.zb[j, l] ≥ rc
+                    state.jcrest[l] = j
+                    break
+                end
+            end
+        else
+            # Auto-detect: highest point
+            zmax = -Inf
+            state.jcrest[l] = jmax_l
+            for j in 1:jmax_l
+                if state.zb[j, l] > zmax
+                    zmax = state.zb[j, l]
+                    state.jcrest[l] = j
+                end
+            end
+        end
+    end
+
+    max_substeps = 100_000
+    for _substep in 1:max_substeps
+        # Recompute swldep / jswl against current zb (FORTRAN lines 314-324)
+        swl = wave.swl
+        jmax_l = state.jmax[l]
+        ichk = false
+        state.jswl[l] = jmax_l
+        @inbounds for j in 1:jmax_l
+            d = swl - state.zb[j, l]
+            state.swldep[j, l] = d
+            if !ichk && d < 0.0
+                state.jswl[l] = j
+                ichk = true
+            end
+        end
+        # Bed slope (recomputed each sub-step since zb evolves)
+        compute_bed_slope!(state, config, l)
+
+        # Reset wsetup at boundary each sub-step
+        state.wsetup[1] = 0.0
+
+        # ---- Wave transform + overtopping convergence loop ----
+        if iover == 1
+            itemax = config.options.iprofl ≥ 1 ? 4 : 20
+            for iteqo in 1:itemax
+                transform_waves!(state, config, wave, l)
+                converged = overtopping_rate!(state, config, itime, l, iteqo)
+                if converged; break; end
+            end
+            # Connect wave field (1:jr) with swash field (jwd:jdry)
+            jr = state.jr
+            jwd = state.jwd
+            jdry = state.jdry
+            if jdry > jr
+                tranwd!(state.h,      jr, state.hwd,     jwd, jdry)
+                tranwd!(state.sigma,   jr, state.sigwd,   jwd, jdry)
+                tranwd!(state.umean,   jr, state.umeawd,  jwd, jdry)
+                tranwd!(state.ustd,    jr, state.ustdwd,   jwd, jdry)
+            end
+            # Set pwet = 1 seaward of jwd
+            @inbounds for j in 1:min(jwd, jmax_l)
+                state.pwet[j] = 1.0
+            end
+        else
+            transform_waves!(state, config, wave, l)
+        end
+
+        if config.options.iprofl == 0
+            # Fixed bed: no sub-stepping, one wave solve covers the whole BC window.
+            state.delt = t_window_end - state.time
+            state.time = t_window_end
+            return state
+        end
+
+        # --- Morphodynamic sub-step (Aeolis-style per-fraction update) ---
+        # Compute the virtual adaptive active-layer composition that
+        # sedtra! will read via state.active_frac. This is a Hirano-
+        # Ribberink style fractional blend of the top storage layers
+        # weighted by facDOD × Hrms. Then smooth the composition field
+        # to kill short-wavelength noise before it couples into the flux
+        # divergence. Replaces the earlier mix_top_layer! (which
+        # physically rewrote storage mass) and the per-fraction flux
+        # smoothing in sedtra! (Option A).
+        active_layer_fractions!(state, config, l)
+        smooth_active_composition!(state, config, l)
+
+        # Refresh the sand-thickness-above-hardbottom tracker that drives
+        # the per-fraction BRF supply limitation inside sedtra!'s kernel.
+        # Cells without a hardbottom constraint have `zb_hard = -Inf`, so
+        # `hp = +Inf` and BRF stays at 1 (no effect).
+        _update_hp_from_hardbottom!(state, l)
+
+        sedtra!(state, config, l)
+
+        # BUG FIX #24: apply the supply factor (hardbottom / permafrost
+        # availability limit) EXACTLY ONCE, to the transport fluxes, just
+        # before the bed update. For current scope with no hardbottom
+        # tracking, `fac_supply = 1.0` everywhere. Set the flag that
+        # `compute_timestep!` asserts on entry.
+        _apply_supply_factor!(state, config, l)
+        state.supply_factor_applied = true
+
+        # 1. Compute adaptive dt + per-fraction pickup divergence
+        result = compute_timestep!(state, config, l, t_window_end)
+
+        # 2. Apply per-fraction mass balance + Hirano active-layer
+        #    rebalance + zb-from-mass recompute. This is the ONLY function
+        #    that mutates bed_mass / zb / delzb on a morphodynamic step.
+        update_bed_composition!(state, config, l, result.delt)
+
+        # 3. Optional hardbottom clamp (Phase 3.5 placeholder, no-op for now)
+        apply_hardbottom_clamp!(state, config, l)
+
+        state.time += result.delt
+        if result.iend
+            return state
+        end
+    end
+    error("_run_line_step!: exceeded $max_substeps sub-steps in BC window " *
+          "($(t_window_end - state.time) s remaining) — check CFL / adaptive dt")
+end
+
+"""
+    _apply_supply_factor!(state, config, l)
+
+Multiply the per-fraction transport fluxes `state.qbx`, `state.qsx` by a
+node-dependent supply factor `fac_supply(j) ∈ [0, 1]` that represents
+hardbottom or permafrost sand-availability limitation. **BUG FIX #24**
+from the Python port: this must be done exactly once per sub-step, and
+`state.supply_factor_applied` is asserted by `exner_step!`.
+
+Phase 4 stub: returns identity (`fac_supply = 1.0`). Will be filled in
+Phase 3.5 (hardbottom HP tracking) or Phase 5 (permafrost coupling).
+"""
+function _apply_supply_factor!(state::CshoreState, config::CshoreConfig, l::Int)
+    # Per-fraction BRF supply limitation is applied inside
+    # `_transport_kernel` when `abs(isedav) ≥ 1`, using the
+    # `state.hp[j, l]` tracker that `_update_hp_from_hardbottom!` just
+    # refreshed. This function is kept as the BUG FIX #24 enforcement
+    # point (supply_factor_applied flag) so adding additional global
+    # limiters later (e.g. permafrost thaw rate) stays localized here.
+    return state
+end
+
+"""
+    _update_hp_from_hardbottom!(state, l)
+
+Refresh `state.hp[j, l] = max(0, state.zb[j, l] - state.zb_hard[j, l])`
+for every active node on line `l`. Cells with `zb_hard = -Inf` (the
+sentinel for "no hardbottom") get `hp = +Inf`, which makes the BRF
+formula in `_transport_kernel` collapse to 1.0 (no reduction).
+
+This must run BEFORE `sedtra!` so the transport kernel sees the current
+sand-thickness-over-hardbottom when computing the per-fraction BRF.
+"""
+function _update_hp_from_hardbottom!(state::CshoreState, l::Int)
+    jmax_l = state.jmax[l]
+    @inbounds for j in 1:jmax_l
+        zh = state.zb_hard[j, l]
+        if zh == -Inf
+            state.hp[j, l] = Inf
+        else
+            d = state.zb[j, l] - zh
+            state.hp[j, l] = d > 0 ? d : 0.0
+        end
+    end
+    return state
+end
+
+"""
+    _reject_out_of_scope_flags(config)
+
+Guard against Phase 2 limitations. Flags not yet supported will error with a
+clear message pointing at the TODO subroutine.
+"""
+function _reject_out_of_scope_flags(config::CshoreConfig)
+    opt = config.options
+    # IOVER=0,1 now supported (wave overtopping via WETDRY + QORATE)
+    opt.iperm == 0  || error("IPERM=1 not supported yet — POFLOW TODO Phase 2")
+    # IVEG=1,2,3 now supported (vegetation dissipation + friction enhancement)
+    opt.iwcint == 0 || error("IWCINT=1 not supported yet — WCINT TODO Phase 2")
+    opt.iroll  == 0 || error("IROLL=1 not supported yet — roller-equation iteration TODO Phase 2")
+    opt.iwtran == 0 || error("IWTRAN=1 not supported")
+    return nothing
+end
+
+"""
+    transform_waves!(state, config, wave, l)
+
+Port of the landward-marching wave solver from the FORTRAN main program
+(lines 402-1013), restricted to the Phase 2 flag combination.
+
+Solves, node by node from J=1 to J=JMAX-1, the coupled:
+- wave-action (energy-flux) equation for σ²
+- cross-shore momentum equation for setup η̄
+
+via a **predictor-corrector** iteration (outer loop is the J march; inner
+loop is the MAXITE convergence sweep that uses trapezoidal averaging).
+
+Boundary condition: at J=1, `HRMS = hrms0`, `WSETUP = 0`.
+Termination: either J reaches JMAX-1 or the water depth drops below EPS1.
+"""
+function transform_waves!(state::CshoreState, config::CshoreConfig,
+                          wave::WaveParams, l::Int)
+    eps1   = config.eps1
+    maxite = config.maxite
+    dx     = config.grid.dx
+    dxd2   = 0.5 * dx
+    iangle = config.options.iangle
+    iveg   = config.options.iveg
+
+    # ---- J = 1: seaward boundary setup (lines 422-498) ----------------
+    state.sigma[1]  = state.hrms[1] / SQR8
+    state.h[1]      = state.wsetup[1] + state.swldep[1, l]
+    state.sigsta[1] = state.sigma[1] / state.h[1]
+    state.qwx = 0.0; state.qwy = 0.0
+
+    lwave!(state, config, 1, l, state.h[1], wave)
+
+    # Friction terms at J=1 (lines 467-489)
+    sigma2 = state.sigma[1]^2
+    state.sxxsta[1] = sigma2 * state.fsx
+    state.efsta[1]  = sigma2 * state.fe
+    if iangle == 1
+        state.sxysta[1] = sigma2 * state.fsy
+    end
+
+    if state.fb2[1, l] > 0.0
+        usigt = -state.sigsta[1] * GRAV * state.h[1] / state.cp[1]^2
+        if iangle == 1
+            usigt *= state.ctheta[1]
+        end
+        dum = state.sigsta[1] * state.cp[1]   # = sigt
+        gbx, gf = friction_coefficients(state.ctheta[1], usigt, state.stheta[1], 0.0, iangle)
+        state.gbx[1] = gbx
+        state.gf[1]  = gf
+        state.tbxsta[1] = state.fb2[1, l] * gbx * dum^2 / GRAV
+        state.dfsta[1]  = state.fb2[1, l] * gf  * dum^3 / GRAV
+        # Vegetation friction enhancement (IVEG=1,2) — FORTRAN lines 479-484
+        if iveg in (1, 2)
+            apply_veg_friction!(state, config, 1, l)
+        end
+    else
+        state.tbxsta[1] = 0.0
+        state.dfsta[1]  = 0.0
+    end
+
+    dbreak!(state, config, 1, l, state.hrms[1], state.h[1], state.wt[1])
+    # Vegetation dissipation (IVEG=3, IDISS=1 Mendez-Losada) — FORTRAN lines 495-498
+    if iveg == 3
+        veg_dissipation!(state, config, 1, l)
+    end
+
+    # ---- Landward march J = 1, 2, ... -----------------------------------
+    jdum = state.jmax[l]
+    jp1 = 1
+    march_aborted = false
+    for j in 1:(state.jmax[l] - 1)
+        jp1 = j + 1
+
+        # --- Predictor: explicit Euler across node j (lines 504-532) ---
+        diss_j = state.dfsta[j] + state.dbsta[j]
+        if iveg == 3; diss_j += state.dvegsta[j]; end
+        dum = diss_j * state.wt[j]
+        dum = (state.efsta[j] - dx * dum) / state.fe
+        if dum ≤ 0.0
+            jp1 = j   # "accept up to node j" — FORTRAN line 524
+            march_aborted = true
+            break
+        end
+        sigite = sqrt(dum)
+
+        state.sxxsta[jp1] = state.fsx * sigite^2
+        # Momentum equation (line 540-541): WSETUP at JP1
+        state.wsetup[jp1] = state.wsetup[j] -
+            (state.sxxsta[jp1] - state.sxxsta[j] + state.tbxsta[j] * dx) / state.h[j]
+        hite = state.wsetup[jp1] + state.swldep[jp1, l]
+
+        if hite < eps1
+            jp1 = j
+            march_aborted = true
+            break
+        end
+
+        lwave!(state, config, jp1, l, hite, wave)
+
+        # --- Corrector iteration (lines 623-832) ---
+        converged = false
+        ite_aborted = false
+        for ite in 1:maxite
+            hrmite = sigite * SQR8
+            dbreak!(state, config, jp1, l, hrmite, hite, state.wt[jp1])
+            state.sigsta[jp1] = sigite / hite
+            if state.sigsta[jp1] > config.sismax
+                state.sigsta[jp1] = config.sismax
+            end
+            sigt = state.cp[jp1] * state.sigsta[jp1]
+
+            if state.fb2[jp1, l] > 0.0
+                dum2 = GRAV * hite / state.cp[jp1]^2
+                usigt = -state.ctheta[jp1] * state.sigsta[jp1] * dum2
+                gbx, gf = friction_coefficients(state.ctheta[jp1], usigt,
+                                                state.stheta[jp1], 0.0, iangle)
+                state.gbx[jp1] = gbx
+                state.gf[jp1]  = gf
+                state.tbxsta[jp1] = state.fb2[jp1, l] * gbx * sigt^2 / GRAV
+                state.dfsta[jp1]  = state.fb2[jp1, l] * gf  * sigt^3 / GRAV
+                # Vegetation friction enhancement (IVEG=1,2) — FORTRAN lines 671-676
+                if iveg in (1, 2)
+                    apply_veg_friction!(state, config, jp1, l)
+                end
+            else
+                state.tbxsta[jp1] = 0.0
+                state.dfsta[jp1]  = 0.0
+            end
+
+            # Vegetation dissipation (IVEG=3) — FORTRAN lines 684
+            if iveg == 3
+                veg_dissipation!(state, config, jp1, l)
+            end
+
+            # Trapezoidal energy flux (lines 685-702)
+            # IVEG=3: add vegetation dissipation to total — FORTRAN lines 685-689
+            dumd = state.dfsta[jp1] + state.dfsta[j] + state.dbsta[jp1] + state.dbsta[j]
+            if iveg == 3
+                dumd += state.dvegsta[jp1] + state.dvegsta[j]
+            end
+            dumd *= 0.5 * (state.wt[j] + state.wt[jp1])
+            dum  = (state.efsta[j] - dxd2 * dumd) / state.fe
+            if dum ≤ 0.0
+                jp1 = j
+                ite_aborted = true
+                break
+            end
+            state.sigma[jp1] = sqrt(dum)
+
+            # Stream stress + momentum equation
+            state.sxxsta[jp1] = state.fsx * state.sigma[jp1]^2
+            if iveg == 3
+                # IVEG=3: vegetation-enhanced momentum — FORTRAN lines 717-738
+                # Stream stress includes vegetation dissipation (IFV=1)
+                stream_stress = state.fsx * (state.dfsta[jp1] + state.dfsta[j] +
+                                             state.dvegsta[jp1] + state.dvegsta[j]) /
+                                (state.wn[jp1] * state.cp[jp1] + state.wn[j] * state.cp[j])
+                # Veg-modified bottom stress: (1 + vegcdm/vegcd * min(vegh,h) * vegfb) * tbxsta
+                tb_jp1 = veg_momentum_multiplier(state, config, jp1, l) * state.tbxsta[jp1]
+                tb_j   = veg_momentum_multiplier(state, config, j, l)   * state.tbxsta[j]
+                state.wsetup[jp1] = state.wsetup[j] -
+                    (2.0 * (state.sxxsta[jp1] - state.sxxsta[j]) +
+                     dx * (tb_jp1 + tb_j + 2.0 * stream_stress)) /
+                    (hite + state.h[j])
+            else
+                # Standard (IVEG=0,1,2) momentum — FORTRAN lines 708-715
+                stream_stress = state.fsx * (state.dfsta[jp1] + state.dfsta[j]) /
+                                (state.wn[jp1] * state.cp[jp1] + state.wn[j] * state.cp[j])
+                state.wsetup[jp1] = state.wsetup[j] -
+                    (2.0 * (state.sxxsta[jp1] - state.sxxsta[j]) +
+                     dx * (state.tbxsta[jp1] + state.tbxsta[j] + 2.0 * stream_stress)) /
+                    (hite + state.h[j])
+            end
+
+            state.h[jp1] = state.wsetup[jp1] + state.swldep[jp1, l]
+            state.sigsta[jp1] = state.sigma[jp1] / state.h[jp1]
+            if state.sigsta[jp1] > config.sismax
+                state.sigsta[jp1] = config.sismax
+            end
+            if state.h[jp1] ≤ eps1
+                jp1 = j
+                ite_aborted = true
+                break
+            end
+
+            lwave!(state, config, jp1, l, state.h[jp1], wave)
+
+            # Convergence (lines 807-824)
+            esigma = abs(state.sigma[jp1] - sigite)
+            eh     = abs(state.h[jp1] - hite)
+            if esigma < eps1 && eh < eps1
+                converged = true
+                break
+            end
+            # Average to accelerate (line 827-828)
+            sigite = 0.5 * (state.sigma[jp1] + sigite)
+            hite   = 0.5 * (state.h[jp1] + hite)
+        end
+        # Non-convergence: adopt last-iteration values (FORTRAN lines 837-842).
+        if ite_aborted
+            # Mirrors FORTRAN "GOTO 400" — accept results up to node jp1=j
+            # and terminate the entire landward march.
+            march_aborted = true
+            break
+        end
+
+        state.hrms[jp1]  = SQR8 * state.sigma[jp1]
+        state.wsetup[jp1] = state.h[jp1] - state.swldep[jp1, l]
+
+        # Final LWAVE + DBREAK at the converged state (lines 862-863)
+        lwave!(state, config, jp1, l, state.h[jp1], wave)
+        dbreak!(state, config, jp1, l, state.hrms[jp1], state.h[jp1], state.wt[jp1])
+        # Final vegetation dissipation (IVEG=3) at the converged state
+        if iveg == 3
+            veg_dissipation!(state, config, jp1, l)
+        end
+        state.sigsta[jp1] = state.sigma[jp1] / state.h[jp1]
+        if state.sigsta[jp1] > config.sismax
+            state.sigsta[jp1] = config.sismax
+        end
+        sigt = state.sigsta[jp1] * state.cp[jp1]
+
+        # Re-store radiation-stress / energy-flux arrays at jp1 from final state
+        # (FORTRAN lines 889-917)
+        sigma2 = state.sigma[jp1]^2
+        state.sxxsta[jp1] = sigma2 * state.fsx
+        state.efsta[jp1]  = sigma2 * state.fe
+        if state.fb2[jp1, l] > 0.0
+            usigt = -state.ctheta[jp1] * state.sigsta[jp1] * state.h[jp1] /
+                    (state.cp[jp1]^2 / GRAV)
+            gbx, gf = friction_coefficients(state.ctheta[jp1], usigt,
+                                            state.stheta[jp1], 0.0, iangle)
+            state.gbx[jp1] = gbx
+            state.gf[jp1]  = gf
+            state.tbxsta[jp1] = state.fb2[jp1, l] * gbx * sigt^2 / GRAV
+            state.dfsta[jp1]  = state.fb2[jp1, l] * gf  * sigt^3 / GRAV
+            # Vegetation friction enhancement (IVEG=1,2) — FORTRAN lines 907-912
+            if iveg in (1, 2)
+                apply_veg_friction!(state, config, jp1, l)
+            end
+        else
+            state.tbxsta[jp1] = 0.0
+            state.dfsta[jp1]  = 0.0
+        end
+
+        if state.h[jp1] < eps1 || jp1 == jdum
+            break
+        end
+    end
+
+    # Runup limit
+    state.jr = jp1
+    state.xr = state.xb[jp1]
+    state.zr = state.zb[jp1, l]
+
+    # Velocity moments (FORTRAN lines 993-1013) — normal incidence only here
+    @inbounds for i in 1:jp1
+        sigt = state.cp[i] * state.sigsta[i]
+        state.ustd[i]  = sigt * state.ctheta[i]
+        state.umean[i] = -state.ustd[i] * state.sigsta[i] * GRAV * state.h[i] /
+                         state.cp[i]^2
+        state.usta[i]  = sigt > 1e-10 ? min(state.umean[i] / sigt, 1.0) : 0.0
+        if iangle == 1
+            state.vstd[i] = sigt * abs(state.stheta[i])
+            state.vsta[i] = state.vmean[i] / sigt
+        end
+    end
+
+    # Smooth h, sigma, ustd, umean, usta, dfsta, dbsta (FORTRAN lines 1040-1067)
+    if config.options.ismooth == 1 && jp1 ≥ 3
+        smooth_tridiagonal!(view(state.h,      1:jp1))
+        smooth_tridiagonal!(view(state.sigma,  1:jp1))
+        smooth_tridiagonal!(view(state.ustd,   1:jp1))
+        smooth_tridiagonal!(view(state.umean,  1:jp1))
+        smooth_tridiagonal!(view(state.usta,   1:jp1))
+        smooth_tridiagonal!(view(state.dfsta,  1:jp1))
+        smooth_tridiagonal!(view(state.dbsta,  1:jp1))
+        if iveg == 3
+            smooth_tridiagonal!(view(state.dvegsta, 1:jp1))
+        end
+    end
+
+    return state
+end

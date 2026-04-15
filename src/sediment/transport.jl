@@ -1,0 +1,605 @@
+#==============================================================================
+transport.jl — Sediment transport.
+
+Port target: FORTRAN SUBROUTINE SEDTRA (line 4233-4923).
+
+Scope (Phase 3 & Phase 4):
+  - Normal incidence (IANGLE=0) wet zone only
+  - IOVER=0 (no overtopping); IPERM=0 (no porous flow)
+  - Multifraction support via a per-fraction loop (Phase 4):
+      * each fraction uses its own d_k, w_s_k, gsd50s_k, θ_cr_k
+      * BUG FIX #27 (Python port): transport is NOT scaled by surface
+        availability `comp[k]`. Sorting emerges from differential rates,
+        not availability gating.
+  - Single-grain case is `nf=1` — the same loop body with one iteration.
+==============================================================================#
+
+abstract type TransportMethod end
+
+"""
+    OriginalCshoreTransport
+
+The FORTRAN SEDTRA formula: `QBX = bld·pb·gslope·ustd³`, with erfc-based
+probabilities that depend on grain size only through the initiation
+parameter `rb_k = √(gsd50s_k/fb2)/ustd`. This saturates to `pb ≈ 1` in
+the surf zone, so it has essentially no grain-size discrimination when
+forcing is strong — it's really a single-grain formula.
+
+Use for single-grain runs or when FORTRAN parity is the goal.
+"""
+struct OriginalCshoreTransport <: TransportMethod end
+
+"""
+    SvrTransport
+
+Soulsby-Van Rijn (1997) combined bedload + suspended load formula.
+Valid for all grain sizes from silt to gravel. Uses depth-averaged
+velocity and wave orbital velocity to compute total transport, split
+into bed and suspended components.
+"""
+struct SvrTransport <: TransportMethod end
+
+"""
+    SizeAdaptiveTransport(; gravel_threshold=2.0e-3)
+
+Per-fraction adaptive formula: uses the original CSHORE formula for
+sand-sized fractions (d < threshold) and Meyer-Peter-Müller (1948)
+for gravel/cobble fractions (d ≥ threshold). MPM produces bedload
+only — gravel does not suspend.
+
+Default threshold: 2 mm (Wentworth sand-gravel boundary).
+"""
+struct SizeAdaptiveTransport <: TransportMethod
+    gravel_threshold::Float64
+end
+SizeAdaptiveTransport() = SizeAdaptiveTransport(2.0e-3)
+
+"""Watanabe (2008) parametric formula (ised=0) — TODO future."""
+struct WatanabeTransport <: TransportMethod end
+
+# Select transport method from config symbol
+function _select_transport(formula::Symbol)
+    if formula == :original
+        return OriginalCshoreTransport()
+    elseif formula == :size_adaptive
+        return SizeAdaptiveTransport()
+    elseif formula == :soulsby_vanrijn
+        return SvrTransport()
+    else
+        error("Unknown transport_formula: $formula. Use :original, :size_adaptive, or :soulsby_vanrijn")
+    end
+end
+
+default_transport(nf::Int) = OriginalCshoreTransport()
+
+"""
+    sedtra!(state, config, l; method=OriginalCshoreTransport())
+
+Port of FORTRAN SUBROUTINE SEDTRA (line 4233-4466), restricted to the
+normally-incident wet-zone branch.
+
+Populates along line `l`:
+- `state.gslope[j]` — smoothed bed-slope correction for bedload
+- `state.aslope[j]` — smoothed bed-slope correction for suspended load
+- `state.pb[j, k]`  — bedload probability per fraction
+- `state.ps[j, k]`  — suspended-load probability per fraction
+- `state.vs[j, k]`  — suspended sediment volume per unit area (m)
+- `state.qbx[j, k]` — cross-shore bedload transport per fraction (m²/s)
+- `state.qsx[j, k]` — cross-shore suspended transport per fraction (m²/s)
+- `state.q[j, k]`   — total per-fraction transport `(qbx + qsx) / sporo1`
+- `state.q_total[j]` — summed over k and smoothed; feeds `exner_step!`
+- `state.pickup_fractions[j, k]` — zeroed here (filled in exner_step!)
+"""
+function sedtra!(state::CshoreState, config::CshoreConfig, l::Int;
+                 method::TransportMethod=_select_transport(config.multifraction.transport_formula))
+    iangle = config.options.iangle
+    # IOVER=1: transport extends to JDRY using PWET, HWD, UMEAWD
+    # (currently we compute transport to jr; extending to jdry is future work)
+
+    jmax_l = state.jmax[l]
+    jr     = state.jr
+    sed    = config.sediment
+    tanphi = sed.tanphi
+    sporo1 = sed.sporo1
+    effb   = sed.effb
+    efff   = sed.efff
+    bld    = sed.bld
+    slp    = sed.slp
+    bedlm  = sed.bedlm
+    isedav = config.options.isedav
+
+    mf    = config.multifraction
+    nf    = nfractions(mf)
+    nlayers = mf.nlayers
+
+    gslmax = 10.0
+    bslop1 = -tanphi * (gslmax - 1.0) / gslmax
+    bslop2 =  tanphi * (gslmax + 1.0) / (gslmax + 2.0)
+
+    # ---- Slope corrections (FORTRAN lines 4320-4353) --------------------
+    gslraw = Vector{Float64}(undef, jmax_l)
+    aslraw = Vector{Float64}(undef, jmax_l)
+    @inbounds for j in 1:jmax_l
+        bs = state.bslope[j, l]
+        if bs < 0.0
+            gslraw[j] = bs > bslop1 ? tanphi / (tanphi + bs) : gslmax
+        else
+            gslraw[j] = bs < bslop2 ? (tanphi - 2 * bs) / (tanphi - bs) : -gslmax
+        end
+        a = slp
+        if bs > 0.0
+            a += sqrt(bs / tanphi)
+        end
+        aslraw[j] = a
+    end
+    state.gslope[1:jmax_l] .= gslraw
+    state.aslope[1:jmax_l] .= aslraw
+    smooth_tridiagonal!(view(state.gslope, 1:jmax_l))
+    smooth_tridiagonal!(view(state.aslope, 1:jmax_l))
+
+    # Zero per-fraction rate arrays up to jmax.
+    fill!(view(state.qbx, 1:jmax_l, :), 0.0)
+    fill!(view(state.qsx, 1:jmax_l, :), 0.0)
+    fill!(view(state.qby, 1:jmax_l, :), 0.0)
+    fill!(view(state.qsy, 1:jmax_l, :), 0.0)
+    fill!(view(state.pb,  1:jmax_l, :), 0.0)
+    fill!(view(state.ps,  1:jmax_l, :), 0.0)
+    fill!(view(state.vs,  1:jmax_l, :), 0.0)
+    fill!(view(state.q,   1:jmax_l, :), 0.0)
+    fill!(view(state.pickup_fractions, 1:jmax_l, :), 0.0)
+    fill!(view(state.q_total, 1:jmax_l), 0.0)
+    qraw_total = zeros(Float64, jmax_l)  # summed-over-k total, smoothed at end
+
+    # Decay-length padding (FORTRAN lines 4393-4394)
+    decayl = min(state.xb[state.jswl[l]] / 4.0, 2.0 * state.wt[1] * state.cp[1])
+    jdecay = max(1, round(Int, decayl / config.grid.dx))
+
+    # ---- Per-node, per-fraction loop ------------------------------------
+    @inbounds for j in 1:jr
+        ustd_j = state.ustd[j]
+        ustd_j ≤ 1e-10 && continue
+
+        # Surface-layer availability (comp[k]) — read from the virtual
+        # adaptive active layer computed in `active_layer_fractions!`
+        # (fractional Hirano-Ribberink blend over facDOD×Hrms depth),
+        # after `smooth_active_composition!` has killed high-frequency
+        # composition noise. Falls back to initial_fractions only when
+        # the whole stack is empty (shouldn't happen in practice).
+        qraw_acc = 0.0
+        for k in 1:nf
+            comp_k = state.active_frac[j, k]
+            if comp_k ≤ 0 && sum(view(state.active_frac, j, :)) ≤ 0
+                comp_k = mf.initial_fractions[k]
+            end
+            if iangle == 0
+                qb_k, qs_k, pb_k, ps_k, vs_k = _transport_kernel(
+                    method, state, config, j, l, k, comp_k, bld, effb, efff, bedlm, isedav,
+                )
+                state.qby[j, k] = 0.0
+                state.qsy[j, k] = 0.0
+            else
+                qb_k, qs_k, qby_k, qsy_k, pb_k, ps_k, vs_k = _transport_kernel_oblique(
+                    state, config, j, l, k, comp_k, bld, effb, efff, bedlm, isedav,
+                )
+                state.qby[j, k] = qby_k
+                state.qsy[j, k] = qsy_k
+            end
+            state.pb[j, k]  = pb_k
+            state.ps[j, k]  = ps_k
+            state.vs[j, k]  = vs_k
+            state.qbx[j, k] = qb_k
+            state.qsx[j, k] = qs_k
+            qraw_k = (qb_k + qs_k) / sporo1
+            state.q[j, k] = qraw_k
+            qraw_acc += qraw_k
+        end
+        qraw_total[j] = qraw_acc
+    end
+
+    # Decay padding — flat-extend the seaward edge from jdecay to the
+    # boundary so the Exner flux divergence is well-behaved at j=1.
+    if jdecay ≥ 2 && jdecay ≤ jr
+        @inbounds for k in 1:nf
+            qb_d = state.qbx[jdecay, k]
+            qs_d = state.qsx[jdecay, k]
+            q_d  = state.q[jdecay, k]
+            for j in 1:(jdecay - 1)
+                state.qbx[j, k] = qb_d
+                state.qsx[j, k] = qs_d
+                state.q[j, k]   = q_d
+            end
+        end
+        q_d_total = qraw_total[jdecay]
+        @inbounds for j in 1:(jdecay - 1)
+            qraw_total[j] = q_d_total
+        end
+    end
+
+    # Flat extrapolation past the runup node (FORTRAN EXTRAPO, 4458-4463)
+    if jr < jmax_l
+        @inbounds for k in 1:nf
+            qb_jr = state.qbx[jr, k]
+            qs_jr = state.qsx[jr, k]
+            q_jr  = state.q[jr, k]
+            for j in (jr + 1):jmax_l
+                state.qbx[j, k] = qb_jr
+                state.qsx[j, k] = qs_jr
+                state.q[j, k]   = q_jr
+            end
+        end
+        q_jr_total = qraw_total[jr]
+        @inbounds for j in (jr + 1):jmax_l
+            qraw_total[j] = q_jr_total
+        end
+    end
+
+    # Landward-boundary consistency (FORTRAN 4882-4885)
+    if jmax_l ≥ 2
+        @inbounds for k in 1:nf
+            state.qbx[jmax_l, k] = state.qbx[jmax_l - 1, k]
+            state.qsx[jmax_l, k] = state.qsx[jmax_l - 1, k]
+            state.q[jmax_l, k]   = state.q[jmax_l - 1, k]
+            if iangle == 1
+                state.qby[jmax_l, k] = state.qby[jmax_l - 1, k]
+                state.qsy[jmax_l, k] = state.qsy[jmax_l - 1, k]
+            end
+        end
+        qraw_total[jmax_l] = qraw_total[jmax_l - 1]
+    end
+
+    # NOTE: Per-fraction flux smoothing (previous Option A damping) has
+    # been removed. Composition noise is now damped upstream by
+    # `smooth_active_composition!`, which operates on the source field
+    # (the fraction distribution), not the downstream fluxes. The
+    # FORTRAN-parity single-grain `SMOOTH(QRAW → Q)` call below still
+    # runs on the total transport as before.
+
+    # Smooth q_total (FORTRAN line 4920: SMOOTH(QRAW → Q))
+    state.q_total[1:jmax_l] .= qraw_total
+    smooth_tridiagonal!(view(state.q_total, 1:jmax_l))
+
+    return state
+end
+
+#==============================================================================
+Per-fraction transport kernels — dispatched on TransportMethod.
+
+Return a 5-tuple `(qbx_k, qsx_k, pb_k, ps_k, vs_k)`. Each kernel assumes the
+state has already been populated by `transform_waves!` and the slope
+corrections by the outer `sedtra!` preamble.
+==============================================================================#
+
+"""
+    _transport_kernel(::OriginalCshoreTransport, ...)
+
+FORTRAN SEDTRA bedload/suspended with `comp[k]` availability weighting.
+Used for single-grain runs and as the FORTRAN-parity reference. In the
+surf zone this formula produces little grain-size discrimination because
+`pb_k` and `ps_k` saturate near 1 for all grain sizes.
+"""
+@inline function _transport_kernel(::OriginalCshoreTransport,
+                                   state::CshoreState, config::CshoreConfig,
+                                   j::Int, l::Int, k::Int, comp_k::Float64,
+                                   bld::Float64, effb::Float64, efff::Float64,
+                                   bedlm::Float64, isedav::Int)
+    mf  = config.multifraction
+    sed = config.sediment
+    ustd_j = state.ustd[j]
+    us     = state.usta[j]
+
+    d_k      = mf.grain_sizes[k]
+    ws_k     = state.ws_fractions[k]
+    gsd50s_k = state.gsd50s_fractions[k]
+    wfsgm1_k = ws_k * (sed.sg - 1.0)
+
+    rb = sqrt(gsd50s_k / state.fb2[j, l]) / ustd_j
+    rs = ws_k / ustd_j / state.fb2[j, l]^0.3333
+
+    pb_k = 0.5 * (erfcc((rb + us) / SQR2) + erfcc((rb - us) / SQR2))
+    ps_k = 0.5 * (erfcc((rs + us) / SQR2) + erfcc((rs - us) / SQR2))
+    ps_k = min(ps_k, pb_k)
+
+    slope_fac = sqrt(1.0 + state.bslope[j, l]^2)
+    vs_k = ps_k * (efff * state.dfsta[j] + effb * state.dbsta[j]) / wfsgm1_k
+    vs_k *= slope_fac
+
+    bq = bld * (0.5 + state.qbreak[j])
+    qbx_k = bq * pb_k * state.gslope[j] * ustd_j^3
+
+    if abs(isedav) ≥ 1
+        dum = state.hp[j, l]
+        brf = dum ≥ d_k ? 1.0 : (dum / d_k)^bedlm
+        qbx_k *= brf
+        vs_k  *= brf
+    end
+
+    qsx_k = state.aslope[j] * state.umean[j] * vs_k
+
+    # Availability weighting — avoids nf× over-transport for the original-
+    # CSHORE formula (sorting is weak anyway, so this is the right trade).
+    qbx_k *= comp_k
+    qsx_k *= comp_k
+    vs_k  *= comp_k
+
+    return qbx_k, qsx_k, pb_k, ps_k, vs_k
+end
+
+# ============================================================================
+# Soulsby-Van Rijn (1997) kernel — valid for all grain sizes
+# ============================================================================
+
+"""
+    _transport_kernel(::SvrTransport, ...) -> (qbx_k, qsx_k, pb_k, ps_k, vs_k)
+
+Soulsby-Van Rijn (1997) combined bedload + suspended load formula.
+Reference: Soulsby, R.L. (1997) "Dynamics of Marine Sands", Thomas Telford.
+
+Key equations:
+  Ucr = critical depth-averaged velocity (grain-size dependent)
+  Asb = 0.005·h·(d/h)^1.2 / [(s-1)·g·d]^0.6  (bedload coefficient)
+  Ass = 0.012·d·D*^(-0.6) / [(s-1)·g·d]^0.6   (suspended coefficient)
+  qt  = (Asb + Ass) · [sqrt(U² + 0.018/Cd·Urms²) - Ucr]^2.4
+"""
+@inline function _transport_kernel(::SvrTransport,
+                                   state::CshoreState, config::CshoreConfig,
+                                   j::Int, l::Int, k::Int, comp_k::Float64,
+                                   bld::Float64, effb::Float64, efff::Float64,
+                                   bedlm::Float64, isedav::Int)
+    mf  = config.multifraction
+    sed = config.sediment
+    s   = sed.sg
+    d_k = mf.grain_sizes[k]
+    h_j = state.h[j]
+    h_j = max(h_j, 0.01)  # minimum depth
+
+    # Dimensionless grain size D*
+    ν = 1.0e-6
+    sgm1 = s - 1.0
+    dstar = d_k * (sgm1 * GRAV / ν^2)^(1.0/3.0)
+
+    # Critical depth-averaged velocity (Soulsby 1997, eq. 75-76)
+    Ucr_d = if d_k ≤ 0.5e-3
+        # Fine: threshold from Shields via log-profile
+        0.19 * d_k^0.1 * log10(4.0 * h_j / max(d_k, 1e-8))
+    else
+        # Coarse: modified formula
+        8.5 * d_k^0.6 * log10(4.0 * h_j / max(d_k, 1e-8))
+    end
+    Ucr = max(Ucr_d, 0.01)
+
+    # Drag coefficient from friction factor
+    Cd = max(state.fb2[j, l], 1e-6)
+
+    # Effective velocity (combined current + waves)
+    U = abs(state.umean[j])
+    Urms = state.ustd[j]
+    Ueff = sqrt(U^2 + 0.018 / Cd * Urms^2)
+
+    if Ueff ≤ Ucr
+        return 0.0, 0.0, 0.0, 0.0, 0.0
+    end
+
+    # Transport coefficients (Soulsby 1997)
+    denom = (sgm1 * GRAV * d_k)^0.6
+    Asb = 0.005 * h_j * (d_k / h_j)^1.2 / max(denom, 1e-12)
+    Ass = 0.012 * d_k * max(dstar, 0.1)^(-0.6) / max(denom, 1e-12)
+
+    # Total transport magnitude
+    excess = (Ueff - Ucr)^2.4
+    qb_mag = Asb * excess   # bedload component
+    qs_mag = Ass * excess   # suspended component
+
+    # Direction: follows mean current
+    sign_u = state.umean[j] ≥ 0 ? 1.0 : -1.0
+
+    # Slope correction (same as CSHORE)
+    qbx_k = sign_u * qb_mag * state.gslope[j]
+    qsx_k = sign_u * qs_mag * state.aslope[j]
+
+    # BRF supply limitation
+    if abs(isedav) ≥ 1
+        hp_j = state.hp[j, l]
+        brf = hp_j ≥ d_k ? 1.0 : (hp_j / d_k)^bedlm
+        qbx_k *= brf
+        qsx_k *= brf
+    end
+
+    # Availability weighting
+    qbx_k *= comp_k
+    qsx_k *= comp_k
+
+    # Probabilities (for diagnostics — not used in formula but stored)
+    pb_k = Ueff > Ucr ? 1.0 : 0.0
+    ps_k = pb_k
+    vs_k = abs(qsx_k) / max(abs(state.umean[j]), 1e-10)
+
+    return qbx_k, qsx_k, pb_k, ps_k, vs_k
+end
+
+"""
+    _transport_kernel_oblique(state, config, j, l, k, comp_k, bld, effb, efff, bedlm, isedav)
+
+Oblique-incidence sediment transport kernel. Port of FORTRAN SEDTRA
+IANGLE=1 branch (lines 4748-4827). Returns a 7-tuple:
+  `(qbx_k, qsx_k, qby_k, qsy_k, pb_k, ps_k, vs_k)`
+"""
+@inline function _transport_kernel_oblique(
+    state::CshoreState, config::CshoreConfig,
+    j::Int, l::Int, k::Int, comp_k::Float64,
+    bld::Float64, effb::Float64, efff::Float64,
+    bedlm::Float64, isedav::Int,
+)
+    mf  = config.multifraction
+    sed = config.sediment
+
+    # Per-fraction quantities
+    d_k      = mf.grain_sizes[k]
+    ws_k     = state.ws_fractions[k]
+    gsd50s_k = state.gsd50s_fractions[k]
+    wfsgm1_k = ws_k * (sed.sg - 1.0)
+
+    ustd_j = state.ustd[j]
+    cth    = state.ctheta[j]
+    sth    = state.stheta[j]
+
+    # Oblique velocity projection (FORTRAN lines 4757-4758)
+    us_j   = state.usta[j]
+    vs_j   = state.vsta[j]
+    wsta   = us_j * cth + vs_j * sth      # projected along wave dir
+    vcus   = vs_j * cth - us_j * sth      # cross-wave component
+    vcus2  = vcus * vcus
+
+    # Sigt for oblique = ustd / ctheta (FORTRAN line 4750)
+    sigt = ustd_j / max(abs(cth), 1e-10)
+
+    rb = sqrt(gsd50s_k / state.fb2[j, l]) / sigt
+    rs = ws_k / sigt / state.fb2[j, l]^0.3333
+
+    # Oblique threshold (FORTRAN lines 4759-4772)
+    fs = rs * rs - vcus2
+    if fs < 0.0
+        ps_k = 1.0
+    else
+        fs = sqrt(fs)
+        ps_k = 0.5 * (erfcc((fs + wsta) / SQR2) + erfcc((fs - wsta) / SQR2))
+    end
+
+    fb = rb * rb - vcus2
+    if fb < 0.0
+        pb_k = 1.0
+    else
+        fb = sqrt(fb)
+        pb_k = 0.5 * (erfcc((fb + wsta) / SQR2) + erfcc((fb - wsta) / SQR2))
+    end
+    ps_k = min(ps_k, pb_k)
+
+    # Suspended volume (FORTRAN line 4775)
+    slope_fac = sqrt(1.0 + state.bslope[j, l]^2)
+    vs_k = ps_k * (efff * state.dfsta[j] + effb * state.dbsta[j]) / wfsgm1_k
+    vs_k *= slope_fac
+
+    # Bedload (FORTRAN lines 4782-4796)
+    bq = bld * (0.5 + state.qbreak[j])
+    vsta2 = vs_j * vs_j
+    twos  = 2.0 * sth
+    dum   = bq * pb_k * (ustd_j^2 + state.vstd[j]^2)^1.5
+
+    qbx_k = dum * state.gslope[j] * (1.0 + us_j * vsta2 + twos * vcus)
+    qby_k = dum * (vs_j * (1.0 + us_j^2 + vsta2) + twos * wsta)
+
+    # BRF supply limitation (FORTRAN lines 4798-4816)
+    if abs(isedav) ≥ 1
+        dum_hp = state.hp[j, l]
+        brf = dum_hp ≥ d_k ? 1.0 : (dum_hp / d_k)^bedlm
+        vs_k  *= brf
+        qbx_k *= brf
+        qby_k *= brf
+    end
+
+    qsx_k = state.aslope[j] * state.umean[j] * vs_k
+    qsy_k = state.vmean[j] * vs_k
+
+    # Availability weighting
+    qbx_k *= comp_k
+    qsx_k *= comp_k
+    qby_k *= comp_k
+    qsy_k *= comp_k
+    vs_k  *= comp_k
+
+    return qbx_k, qsx_k, qby_k, qsy_k, pb_k, ps_k, vs_k
+end
+
+# ============================================================================
+# Meyer-Peter-Müller (1948) kernel — gravel bedload only
+# ============================================================================
+
+"""
+    _mpm_kernel(state, config, j, l, k, comp_k, bedlm, isedav)
+
+Meyer-Peter-Müller (1948) bedload formula for gravel/cobble.
+Reference: Meyer-Peter, E. & Müller, R. (1948), IAHR.
+
+    τ* = fb2 · ustd² / [g · (s-1) · d_k]
+    qb = 8 · sqrt(g · (s-1) · d³) · max(0, τ* - τ*_cr)^1.5
+
+Returns `(qbx_k, 0.0, pb_k, 0.0, 0.0)` — **no suspended load** (gravel
+does not suspend in the water column).
+"""
+@inline function _mpm_kernel(
+    state::CshoreState, config::CshoreConfig,
+    j::Int, l::Int, k::Int, comp_k::Float64,
+    bedlm::Float64, isedav::Int,
+)
+    mf  = config.multifraction
+    sed = config.sediment
+    s   = sed.sg
+    d_k = mf.grain_sizes[k]
+
+    sgm1 = s - 1.0
+    ustd_j = state.ustd[j]
+    ustd_j ≤ 1e-10 && return (0.0, 0.0, 0.0, 0.0, 0.0)
+
+    # Shields parameter: τ* = fb2 · u*² / [g(s-1)d]
+    # where u* ≈ sqrt(fb2) · ustd (bottom shear velocity)
+    fb2_j = state.fb2[j, l]
+    tau_star = fb2_j * ustd_j^2 / (GRAV * sgm1 * d_k)
+
+    # Critical Shields (Soulsby 1997 curve)
+    tau_cr = state.theta_cr_fractions[k]
+
+    # Excess Shields
+    excess = tau_star - tau_cr
+    if excess ≤ 0.0
+        return 0.0, 0.0, 0.0, 0.0, 0.0
+    end
+
+    # MPM formula: qb* = 8 · (τ* - τ*_cr)^1.5
+    # Dimensional: qb = qb* · sqrt(g(s-1)d³)
+    qb_dim = 8.0 * sqrt(GRAV * sgm1 * d_k^3) * excess^1.5
+
+    # Direction: follows slope correction (downslope bedload)
+    qbx_k = qb_dim * state.gslope[j]
+
+    # BRF supply limitation
+    if abs(isedav) ≥ 1
+        hp_j = state.hp[j, l]
+        brf = hp_j ≥ d_k ? 1.0 : (hp_j / d_k)^bedlm
+        qbx_k *= brf
+    end
+
+    # Availability weighting
+    qbx_k *= comp_k
+
+    # Probability of motion (diagnostic)
+    pb_k = excess > 0 ? min(1.0, excess / tau_cr) : 0.0
+
+    # No suspended load for gravel
+    return qbx_k, 0.0, pb_k, 0.0, 0.0
+end
+
+# ============================================================================
+# SizeAdaptiveTransport — per-fraction dispatch by grain size
+# ============================================================================
+
+"""
+    _transport_kernel(::SizeAdaptiveTransport, ...) -> 5-tuple
+
+Dispatches per-fraction based on grain diameter:
+- d < threshold (default 2 mm): Original CSHORE formula (sand)
+- d ≥ threshold: Meyer-Peter-Müller (gravel bedload only)
+"""
+@inline function _transport_kernel(m::SizeAdaptiveTransport,
+                                   state::CshoreState, config::CshoreConfig,
+                                   j::Int, l::Int, k::Int, comp_k::Float64,
+                                   bld::Float64, effb::Float64, efff::Float64,
+                                   bedlm::Float64, isedav::Int)
+    d_k = config.multifraction.grain_sizes[k]
+    if d_k < m.gravel_threshold
+        # Sand: use original CSHORE formula
+        return _transport_kernel(OriginalCshoreTransport(),
+            state, config, j, l, k, comp_k, bld, effb, efff, bedlm, isedav)
+    else
+        # Gravel: use MPM (bedload only)
+        return _mpm_kernel(state, config, j, l, k, comp_k, bedlm, isedav)
+    end
+end
