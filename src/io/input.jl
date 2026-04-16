@@ -484,7 +484,9 @@ function build_config(; dx::Float64, bathymetry_x::Vector{Float64},
                        windcd::Union{Nothing,Vector{Float64}}=nothing,
                        gamma::Float64=0.78,
                        max_dzb_per_step::Float64=0.1,
-                       min_depth_wcint::Float64=0.10)
+                       min_depth_wcint::Float64=0.10,
+                       facSK::Float64=1.0,
+                       facAS::Float64=0.0)
     np = length(bathymetry_x)
     np == length(bathymetry_z) || throw(DimensionMismatch("bathymetry_x and bathymetry_z must match"))
 
@@ -637,5 +639,6 @@ function build_config(; dx::Float64, bathymetry_x::Vector{Float64},
                          thermal=thermal, thermal_bc=thermal_bc,
                          snow=snow,
                          max_dzb_per_step=max_dzb_per_step,
-                         min_depth_wcint=min_depth_wcint)
+                         min_depth_wcint=min_depth_wcint,
+                         facSK=facSK, facAS=facAS)
 end

@@ -313,13 +313,55 @@ function longshore_vstgby(ctheta::Float64, usigt::Float64, stheta::Float64, gby:
     end
 end
 
-#--- STUB: FINDHV2HTOMEME (line 6545-6698) -----------------------------------
-"""
-    nonlinear_wave_map(ursell) — TODO Phase 2
+#==============================================================================
+Wave nonlinearity — Ruessink et al. (2012) parameterization
 
-Maps Ursell number to H²/H ratio for nonlinear wave statistics.
-FORTRAN reference: CSHORE_USACE_hardbottom.f lines 6545-6698.
+Ruessink, B.G., G. Ramaekers, and L.C. van Rijn (2012), "On the parameteri-
+zation of the free-stream non-linear wave orbital motion in nearshore
+morphodynamic models", Coastal Engineering, 65, 56-63.
+
+The parameterization estimates the velocity skewness (Sk) and asymmetry (As)
+of shoaling nonlinear waves from the Ursell number alone. Widely used in
+XBeach, Delft3D, and other process-based coastal models.
+==============================================================================#
+
 """
-function nonlinear_wave_map(ursell::Float64)
-    error("nonlinear_wave_map not yet implemented — see FORTRAN lines 6545-6698")
+    ursell_number(hrms, wn, h) -> Float64
+
+Ursell number Ur = (3/8) · Hs · k / (k·h)³  with Hs = √2·Hrms (Hm0).
+Ur → 0 in deep water (linear waves); Ur → O(100) in the surf zone
+(highly nonlinear, skewed/asymmetric waves).
+"""
+@inline function ursell_number(hrms::Float64, wn::Float64, h::Float64)
+    h <= 0.0 && return 0.0
+    kh = wn * h
+    kh <= 0.0 && return 0.0
+    hs = sqrt(2.0) * hrms   # Hm0 ≈ √2 Hrms
+    return 0.375 * hs * wn / kh^3
+end
+
+"""
+    ruessink_skewness_asymmetry(ursell) -> (Sk, As)
+
+Compute velocity skewness `Sk` (crest amplification) and asymmetry `As`
+(sawtooth shape) from the Ursell number via the Ruessink 2012 Boltzmann
+sigmoid. Returns `(0.0, 0.0)` for `ursell <= 0`.
+
+Parameters (Ruessink et al. 2012, Table 2):
+  p1=0.0, p2=0.857, p3=-0.471, p4=0.297, p5=0.815, p6=0.672
+
+Sk is positive for shoaling waves (crest > trough); As is negative (front-
+leaning sawtooth) before breaking. Both approach ~0.6 in the surf zone.
+"""
+@inline function ruessink_skewness_asymmetry(ursell::Float64)
+    ursell <= 0.0 && return (0.0, 0.0)
+    p1, p2, p3, p4, p5, p6 = 0.0, 0.857, -0.471, 0.297, 0.815, 0.672
+    # Amplitude envelope B(Ur) — approaches p2 ≈ 0.86 for large Ur
+    log_ur = log(ursell)
+    B = p1 + (p2 - p1) / (1.0 + exp((p3 - log_ur) / p4))
+    # Phase ψ(Ur) — rotates from π/2 (pure asymmetry) to 0 (pure skewness)
+    psi = -π / 2.0 * (1.0 - tanh(p5 / ursell^p6))
+    Sk = B * cos(psi)
+    As = B * sin(psi)
+    return (Sk, As)
 end

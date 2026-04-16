@@ -842,6 +842,13 @@ function transform_waves!(state::CshoreState, config::CshoreConfig,
             state.umean[i] *= (1.0 + (state.cp[i] / GRAV) * state.rq[i] / state.sigma[i]^2)
         end
         state.usta[i]  = sigt > 1e-10 ? min(state.umean[i] / sigt, 1.0) : 0.0
+
+        # Wave nonlinearity (Ruessink et al. 2012). Always computed for
+        # diagnostics; transport coupling gated by options.iasym.
+        state.ursell[i] = ursell_number(state.hrms[i], state.wn[i], state.h[i])
+        sk, as_ = ruessink_skewness_asymmetry(state.ursell[i])
+        state.skewness[i]  = sk
+        state.asymmetry[i] = as_
         if iangle == 1
             state.vstd[i] = sigt * abs(state.stheta[i])
             # Longshore velocity from Sxy gradient and bottom friction

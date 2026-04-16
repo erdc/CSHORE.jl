@@ -517,6 +517,18 @@ surf zone this formula produces little grain-size discrimination because
     bq = bld * (0.5 + state.qbreak[j])
     qbx_k = bq * pb_k * state.gslope[j] * ustd_j^3
 
+    # Nonlinear wave asymmetry/skewness (Ruessink et al. 2012).
+    # Adds an onshore-biased bedload term proportional to velocity
+    # skewness Sk (captures crest-trough asymmetry) and asymmetry As
+    # (acceleration skewness, sawtooth wave shape).
+    # Sk drives steady onshore transport in the shoaling zone;
+    # As captures the "boundary-layer streaming" acceleration effect.
+    if config.options.iasym == 1
+        qbx_k += bq * pb_k * state.gslope[j] * ustd_j^3 *
+                 (config.facSK * state.skewness[j] +
+                  config.facAS * state.asymmetry[j])
+    end
+
     if abs(isedav) ≥ 1
         dum = state.hp[j, l]
         brf = dum ≥ d_k ? 1.0 : (dum / d_k)^bedlm
@@ -606,6 +618,14 @@ Key equations:
     # Slope correction (same as CSHORE)
     qbx_k = sign_u * qb_mag * state.gslope[j]
     qsx_k = sign_u * qs_mag * state.aslope[j]
+
+    # Nonlinear wave asymmetry (Ruessink 2012): positive Sk biases bedload
+    # onshore; applied as an additive term scaled by bedload magnitude.
+    if config.options.iasym == 1
+        qbx_k += qb_mag * state.gslope[j] *
+                 (config.facSK * state.skewness[j] +
+                  config.facAS * state.asymmetry[j])
+    end
 
     # BRF supply limitation
     if abs(isedav) ≥ 1
@@ -699,6 +719,14 @@ IANGLE=1 branch (lines 4748-4827). Returns a 7-tuple:
 
     qbx_k = dum * state.gslope[j] * (1.0 + us_j * vsta2 + twos * vcus)
     qby_k = dum * (vs_j * (1.0 + us_j^2 + vsta2) + twos * wsta)
+
+    # Nonlinear wave asymmetry (Ruessink 2012): onshore-biased bedload
+    # from velocity skewness and acceleration asymmetry.
+    if config.options.iasym == 1
+        qbx_k += dum * state.gslope[j] *
+                 (config.facSK * state.skewness[j] +
+                  config.facAS * state.asymmetry[j])
+    end
 
     # BRF supply limitation (FORTRAN lines 4798-4816)
     if abs(isedav) ≥ 1

@@ -36,6 +36,8 @@ Base.@kwdef struct OptionFlags
     idiss::Int  = 0         # dissipation formulation (0=default, 3=measured spectrum OUT-OF-SCOPE)
     ifv::Int    = 0         # flow velocity option
     iweibull::Int = 0       # Weibull wave stats (OUT-OF-SCOPE)
+    iasym::Int  = 0         # 0=linear waves, 1=Ruessink 2012 skewness/asymmetry
+                            # parameterization for bedload transport
 end
 
 """
@@ -470,6 +472,13 @@ Base.@kwdef struct CshoreConfig
     # Below this depth, qdisp is zeroed to prevent spurious WCI
     # amplification in very shallow water.
     min_depth_wcint::Float64   = 0.10
+    # Wave asymmetry / skewness scaling (IASYM=1). The bedload gains an
+    # additional term proportional to skewness × ustd³. facSK=1.0 applies
+    # the Ruessink 2012 parameterization at full strength; lower values
+    # scale the effect down. facAS scales the asymmetry (acceleration-
+    # driven) contribution similarly.
+    facSK::Float64 = 1.0           # skewness coupling strength [0-1]
+    facAS::Float64 = 0.0           # asymmetry coupling strength [0-1] (default off)
     # Convergence tolerances (FORTRAN DATA EPS1, EPS2, MAXITE/1.D-3, 1.D-6, 20/)
     eps1::Float64 = 1e-3
     eps2::Float64 = 1e-6
@@ -513,6 +522,8 @@ function validate(c::CshoreConfig)
         "iwcint must be 0 or 1 (got $(c.options.iwcint))"))
     c.options.iwind in (0, 1) || throw(ArgumentError(
         "iwind must be 0 or 1 (got $(c.options.iwind))"))
+    c.options.iasym in (0, 1) || throw(ArgumentError(
+        "iasym must be 0 or 1 (got $(c.options.iasym))"))
     if c.options.iwind == 1
         !isempty(c.boundary.w10) || throw(ArgumentError(
             "iwind=1 requires non-empty w10 wind speed array"))

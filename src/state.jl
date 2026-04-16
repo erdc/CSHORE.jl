@@ -66,6 +66,14 @@ mutable struct CshoreState
     dbsta::Vector{Float64}
     abreak::Vector{Float64}
 
+    # ----- Wave nonlinearity (Ruessink et al. 2012 parameterization) -----
+    # Ursell number Ur = (3/8) Hs k / (kh)^3 quantifies shallow-water
+    # nonlinearity. Skewness (crest>trough) drives onshore bedload;
+    # asymmetry (sawtooth shape) drives acceleration-skewness transport.
+    ursell::Vector{Float64}     # (nn,) dimensionless
+    skewness::Vector{Float64}   # (nn,) Sk in [-0.86, 0.86]
+    asymmetry::Vector{Float64}  # (nn,) As in [-0.86, 0.86]
+
     # ----- /CRSMOM/ + /LOGMOM/ + /ENERGY/ (163-165) -----
     sxxsta::Vector{Float64}; tbxsta::Vector{Float64}
     sxysta::Vector{Float64}; tbysta::Vector{Float64}
@@ -206,6 +214,9 @@ function initialize_state(config::CshoreConfig)
         zeros_nn(), zeros_nn(), zeros_nn(),
 
         # WBREAK
+        zeros_nn(), zeros_nn(), zeros_nn(),
+
+        # Wave nonlinearity (Ursell, skewness, asymmetry)
         zeros_nn(), zeros_nn(), zeros_nn(),
 
         # CRSMOM/LOGMOM/ENERGY/VEGDISS
