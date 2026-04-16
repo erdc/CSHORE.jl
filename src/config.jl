@@ -36,8 +36,10 @@ Base.@kwdef struct OptionFlags
     idiss::Int  = 0         # dissipation formulation (0=default, 3=measured spectrum OUT-OF-SCOPE)
     ifv::Int    = 0         # flow velocity option
     iweibull::Int = 0       # Weibull wave stats (OUT-OF-SCOPE)
-    iasym::Int  = 0         # 0=linear waves, 1=Ruessink 2012 skewness/asymmetry
-                            # parameterization for bedload transport
+    iasym::Int  = 0         # Wave nonlinearity correction for bedload:
+                            # 0 = linear waves (no correction)
+                            # 1 = Ruessink 2012 (empirical, calibrated)
+                            # 2 = Stokes 2nd-order (zero-calibration)
 end
 
 """
@@ -522,8 +524,8 @@ function validate(c::CshoreConfig)
         "iwcint must be 0 or 1 (got $(c.options.iwcint))"))
     c.options.iwind in (0, 1) || throw(ArgumentError(
         "iwind must be 0 or 1 (got $(c.options.iwind))"))
-    c.options.iasym in (0, 1) || throw(ArgumentError(
-        "iasym must be 0 or 1 (got $(c.options.iasym))"))
+    c.options.iasym in (0, 1, 2) || throw(ArgumentError(
+        "iasym must be 0, 1 (Ruessink 2012), or 2 (Stokes 2nd-order); got $(c.options.iasym)"))
     if c.options.iwind == 1
         !isempty(c.boundary.w10) || throw(ArgumentError(
             "iwind=1 requires non-empty w10 wind speed array"))

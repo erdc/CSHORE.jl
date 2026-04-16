@@ -843,10 +843,16 @@ function transform_waves!(state::CshoreState, config::CshoreConfig,
         end
         state.usta[i]  = sigt > 1e-10 ? min(state.umean[i] / sigt, 1.0) : 0.0
 
-        # Wave nonlinearity (Ruessink et al. 2012). Always computed for
-        # diagnostics; transport coupling gated by options.iasym.
+        # Wave nonlinearity: always store Ursell; compute Sk/As by chosen
+        # method (1=Ruessink empirical, 2=Stokes 2nd-order zero-calibration).
+        # Transport coupling is gated by options.iasym in sedtra!.
         state.ursell[i] = ursell_number(state.hrms[i], state.wn[i], state.h[i])
-        sk, as_ = ruessink_skewness_asymmetry(state.ursell[i])
+        sk, as_ = if config.options.iasym == 2
+            stokes2_skewness(state.wn[i], state.h[i], state.hrms[i])
+        else
+            # Default (iasym=0 diagnostic OR iasym=1 transport): Ruessink
+            ruessink_skewness_asymmetry(state.ursell[i])
+        end
         state.skewness[i]  = sk
         state.asymmetry[i] = as_
         if iangle == 1

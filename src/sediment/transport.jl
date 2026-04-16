@@ -523,7 +523,7 @@ surf zone this formula produces little grain-size discrimination because
     # (acceleration skewness, sawtooth wave shape).
     # Sk drives steady onshore transport in the shoaling zone;
     # As captures the "boundary-layer streaming" acceleration effect.
-    if config.options.iasym == 1
+    if config.options.iasym > 0
         qbx_k += bq * pb_k * state.gslope[j] * ustd_j^3 *
                  (config.facSK * state.skewness[j] +
                   config.facAS * state.asymmetry[j])
@@ -621,7 +621,7 @@ Key equations:
 
     # Nonlinear wave asymmetry (Ruessink 2012): positive Sk biases bedload
     # onshore; applied as an additive term scaled by bedload magnitude.
-    if config.options.iasym == 1
+    if config.options.iasym > 0
         qbx_k += qb_mag * state.gslope[j] *
                  (config.facSK * state.skewness[j] +
                   config.facAS * state.asymmetry[j])
@@ -722,7 +722,7 @@ IANGLE=1 branch (lines 4748-4827). Returns a 7-tuple:
 
     # Nonlinear wave asymmetry (Ruessink 2012): onshore-biased bedload
     # from velocity skewness and acceleration asymmetry.
-    if config.options.iasym == 1
+    if config.options.iasym > 0
         qbx_k += dum * state.gslope[j] *
                  (config.facSK * state.skewness[j] +
                   config.facAS * state.asymmetry[j])

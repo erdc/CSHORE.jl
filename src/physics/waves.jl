@@ -365,3 +365,62 @@ leaning sawtooth) before breaking. Both approach ~0.6 in the surf zone.
     As = B * sin(psi)
     return (Sk, As)
 end
+
+"""
+    stokes2_skewness(wn, h) -> Sk
+
+Zero-calibration 2nd-order Stokes skewness for a regular wave of
+wavenumber `wn` in depth `h`.  Derived from the 2nd-order velocity
+amplitude ratio u₂/u₁ = 3/(4·sinh³(kh)) (Dean & Dalrymple 1991, Eq. 4.23
+for infinite depth; full form below).
+
+For a 2nd-order Stokes wave u(t) = u₁cos(ωt) + u₂cos(2ωt), the normalised
+velocity skewness Sk = <u³> / σ_u³ has the closed-form expression
+
+    Sk = 3 · (u₂/u₁) / (1 + (u₂/u₁)²)^(3/2)
+
+which saturates at ≈0.7 as kh → 0 and → 0 as kh → ∞. No fitted coefficients.
+
+2nd-order Stokes produces symmetric crest-trough skewness but no sawtooth
+asymmetry (that requires 3rd-order + boundary-layer streaming); so this
+function returns `As = 0`.
+
+Validity: kh ≳ 0.3 (otherwise the 2nd-order expansion breaks down and
+Ursell becomes large). For highly nonlinear waves in very shallow water,
+Ruessink is a better option.
+
+Returns `(Sk, As) = (0, 0)` for unphysical inputs.
+"""
+@inline function stokes2_skewness(wn::Float64, h::Float64, hrms::Float64=0.0)
+    (wn <= 0.0 || h <= 0.0) && return (0.0, 0.0)
+    kh = wn * h
+    sinh_kh = sinh(kh)
+    sinh_kh < 1e-6 && return (0.0, 0.0)
+
+    # Bed velocity amplitude ratio u₂/u₁ for 2nd-order Stokes
+    # (Dean & Dalrymple 1991, eq. 4.43; see also Isobe & Horikawa 1982).
+    # u₁ = a·ω / sinh(kh)
+    # u₂ = (3/4) · a² · ω · k / sinh⁴(kh)
+    # Ratio: u₂/u₁ = (3/4) · a · k / sinh³(kh) = (3/8) · H · k / sinh³(kh)
+    # Use Hrms if provided (phase-averaged), else assume a=H/2 with H=Hm0≈√2·Hrms
+    # which gives the "representative" wave amplitude in a random sea.
+    a = hrms > 0.0 ? sqrt(2.0) * hrms / 2.0 : 0.0
+    a > 0.0 || return (0.0, 0.0)
+    r = 0.75 * a * wn / sinh_kh^3
+
+    # Cap in deep water: as kh → ∞ the ratio → 0 naturally; in very shallow
+    # water the expansion breaks down (Stokes invalid for Ur >> 1).
+    r = min(r, 0.5)
+
+    # Skewness of u(t) = u₁cos(ωt) + u₂cos(2ωt):
+    #   <u²>  = (u₁² + u₂²)/2
+    #   <u³>  = (3/4) u₁² u₂
+    #   Sk    = <u³> / <u²>^(3/2)
+    #         = (3/4) u₂ / ((1 + r²)/2)^(3/2) · (u₁² scales out after norm)
+    #         = (3/4) r / ((1 + r²)/2)^(3/2)
+    # Let u₁ = 1; then u₂ = r.
+    mean_u2 = 0.5 * (1.0 + r * r)
+    mean_u3 = 0.75 * r
+    Sk = mean_u3 / mean_u2^1.5
+    return (Sk, 0.0)
+end
