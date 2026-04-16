@@ -30,8 +30,11 @@ function veg_dissipation!(state::CshoreState, config::CshoreConfig, j::Int, l::I
         return nothing
     end
 
-    # Effective vegetation height (submerged: full height; emergent: capped at depth)
-    effvegh = min(veg.vegd[j, l], d)
+    # Effective vegetation height (submerged: full height; emergent: capped at depth).
+    # Use dynamic vegh from state when uprooting is tracked (IVEG=1,3 + IPROFL=1);
+    # otherwise fall back to the static config height.
+    vh = size(state.vegh, 1) > 0 ? state.vegh[j, l] : veg.vegd[j, l]
+    effvegh = min(vh, d)
     if effvegh <= 0.0
         state.dvegsta[j] = 0.0
         return nothing
@@ -96,7 +99,9 @@ function apply_veg_friction!(state::CshoreState, config::CshoreConfig, j::Int, l
     if veg.vegn[j, l] <= 0.0
         return nothing
     end
-    dumh = min(veg.vegh[j, l], state.h[j])
+    # Use dynamic vegh from state when uprooting is tracked, else config.
+    vh = size(state.vegh, 1) > 0 ? state.vegh[j, l] : veg.vegh[j, l]
+    dumh = min(vh, state.h[j])
     if dumh <= 0.0
         return nothing
     end
@@ -120,6 +125,92 @@ function veg_momentum_multiplier(state::CshoreState, config::CshoreConfig, j::In
     if veg.vegn[j, l] <= 0.0
         return 1.0
     end
-    dumh = min(veg.vegh[j, l], state.h[j])
+    # Use dynamic vegh from state when uprooting is tracked; else fallback to config.
+    vh = size(state.vegh, 1) > 0 ? state.vegh[j, l] : veg.vegh[j, l]
+    dumh = min(vh, state.h[j])
     return 1.0 + (veg.vegcdm / veg.vegcd) * dumh * veg.vegfb[j, l]
+end
+
+"""
+    initialize_vegetation_bounds!(state, config)
+
+Port of FORTRAN lines 2407-2411, 2541-2544 and 2467-2471.
+
+Sets the fixed elevation bounds for vegetation at the start of a simulation.
+The bounds do not change even as the bed evolves — they anchor the window in
+which the vegetation can remain active. The dynamic canopy height `state.vegh`
+is initialized from the config input and then updated by
+`check_vegetation_uprooting!` after every morphodynamic sub-step.
+
+Bounds:
+- `vegzd = zb0 + vegh0` — upper elevation (top of canopy)
+- `vegzr = zb0 - vegrh` — lower elevation (bottom of root zone)
+- `uproot = 1.0` if vegetation present (vegfb > 0), else 0.0
+
+Called once from `run_simulation!` / `step_bc_window!` initialization.
+Only active when `iveg ∈ {1, 3}` and `iprofl == 1`.
+"""
+function initialize_vegetation_bounds!(state::CshoreState, config::CshoreConfig)
+    iveg = config.options.iveg
+    iprofl = config.options.iprofl
+    (iveg in (1, 3) && iprofl == 1) || return nothing
+    config.vegetation === nothing && return nothing
+
+    veg = config.vegetation::VegetationInput
+    nl = config.options.iline
+    @inbounds for l in 1:nl
+        jmax_l = state.jmax[l]
+        for j in 1:jmax_l
+            vegh0 = veg.vegh[j, l]
+            vegrh = veg.vegrh[j, l]
+            zb0 = state.zb[j, l]
+            state.vegh[j, l]  = vegh0          # dynamic height starts equal to static
+            state.vegzd[j, l] = zb0 + vegh0    # top of canopy
+            state.vegzr[j, l] = zb0 - vegrh    # bottom of roots
+            state.uproot[j, l] = veg.vegfb[j, l] > 0.0 ? 1.0 : 0.0
+        end
+    end
+    return nothing
+end
+
+"""
+    check_vegetation_uprooting!(state, config, l)
+
+Port of FORTRAN lines 1200-1220.
+
+After each morphodynamic sub-step, recompute the effective vegetation
+height `state.vegh[j, l]` based on the current bed elevation `state.zb[j, l]`
+relative to the fixed bounds `vegzd` and `vegzr`. Two failure modes:
+
+1. **Burial**: `zb > vegzd` — sand has buried the canopy. `vegh` is clamped
+   to 0 but `uproot` stays 1 (vegetation could re-emerge if erosion exposes it).
+
+2. **Uprooting**: `zb < vegzr` — erosion has reached the root zone. Both
+   `vegh` is zeroed AND `uproot` is set to 0.0 permanently — once uprooted,
+   vegetation does not recover.
+
+Nodes with `uproot == 0` are skipped (no active vegetation to check).
+Only active when `iveg ∈ {1, 3}` and `iprofl == 1`.
+"""
+function check_vegetation_uprooting!(state::CshoreState, config::CshoreConfig, l::Int)
+    iveg = config.options.iveg
+    iprofl = config.options.iprofl
+    (iveg in (1, 3) && iprofl == 1) || return nothing
+    size(state.uproot, 1) == 0 && return nothing
+
+    jmax_l = state.jmax[l]
+    @inbounds for j in 1:jmax_l
+        if state.uproot[j, l] == 1.0
+            # Burial check: bed has risen above canopy → clamp height
+            vh = state.vegzd[j, l] - state.zb[j, l]
+            if vh < 0.0; vh = 0.0; end
+            state.vegh[j, l] = vh
+            # Uprooting check: erosion into the root zone
+            if state.vegzr[j, l] >= state.zb[j, l]
+                state.uproot[j, l] = 0.0
+                state.vegh[j, l] = 0.0
+            end
+        end
+    end
+    return nothing
 end

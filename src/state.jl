@@ -153,6 +153,15 @@ mutable struct CshoreState
     fclay::Matrix{Float64}       # (nn, nl) effective sand fraction from clay
     eroson_initialized::Bool     # flag: time-invariant constants computed
 
+    # ----- Vegetation uprooting state (IVEG=1,3 and IPROFL=1) -----
+    # Dynamic canopy height that evolves with bed change. Initially copied
+    # from VegetationInput.vegh; shrinks when bed buries vegetation,
+    # zeroed when roots are exposed. FORTRAN /VEGETA/ VEGH, UPROOT.
+    vegh::Matrix{Float64}        # (nn, nl) effective canopy height above current bed
+    vegzd::Matrix{Float64}       # (nn, nl) fixed upper elevation (zb0 + vegh_initial)
+    vegzr::Matrix{Float64}       # (nn, nl) fixed lower elevation (zb0 - vegrh/vegrd)
+    uproot::Matrix{Float64}      # (nn, nl) 1.0=active vegetation, 0.0=uprooted/none
+
     # ----- /OVERTF/ overtopping (line 180) -----
     qo::Vector{Float64}          # (nl,) overtopping rate per line
     qotf::Float64; sprate::Float64; slpot::Float64
@@ -302,6 +311,12 @@ function initialize_state(config::CshoreConfig)
         zeros_nn_nl(),             # rclay
         zeros_nn_nl(),             # fclay
         false,                     # eroson_initialized
+
+        # Vegetation uprooting state
+        zeros_nn_nl(),             # vegh
+        zeros_nn_nl(),             # vegzd
+        zeros_nn_nl(),             # vegzr
+        zeros_nn_nl(),             # uproot
 
         # OVERTF
         zeros(Float64, nl), 0.0, 0.0, 0.0, zeros(Int, nl),

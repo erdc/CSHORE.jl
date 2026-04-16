@@ -68,6 +68,11 @@ function run_simulation!(config::CshoreConfig;
         compute_bed_slope!(state, config, l)
     end
 
+    # Vegetation uprooting: initialize fixed elevation bounds (vegzd, vegzr)
+    # and the uproot flag. `state.vegh` starts equal to the config canopy
+    # height and then evolves with the bed via `check_vegetation_uprooting!`.
+    initialize_vegetation_bounds!(state, config)
+
     # Optional thermal / permafrost submodel. When configured, we allocate
     # the thermal state, seed the initial ALT (zero — winter start), and
     # prime `state.zb_hard` from `zb - ALT` so the very first wave sub-step
@@ -426,6 +431,13 @@ function _run_line_step!(state::CshoreState, config::CshoreConfig,
         # Uses the DELT just computed by the Exner solver.
         if config.options.iclay == 1
             eroson!(state, config, l; t_window_end=t_window_end)
+        end
+
+        # 5. Vegetation uprooting check (IVEG=1 or 3, IPROFL=1)
+        # FORTRAN lines 1200-1220. Update vegh from new bed elevation; flag
+        # burial (vegh=0, uproot=1) or uprooting (vegh=0, uproot=0).
+        if config.options.iveg in (1, 3) && config.options.iprofl == 1
+            check_vegetation_uprooting!(state, config, l)
         end
 
         state.time += result.delt
