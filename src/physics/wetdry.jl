@@ -5,8 +5,10 @@ Port of FORTRAN SUBROUTINE WETDRY (lines 5285-5865) and helper functions.
 Computes swash zone hydrodynamics: probability of wet (PWET), swash depth
 (HWD), swash velocity (USWD/UMEAWD), and overtopping flux (QOTF).
 
-Current scope: impermeable bed (IPERM=0), no ponding (IPOND=0),
-no infiltration (INFILT=0), no landward transmission (IWTRAN=0).
+Current scope: IPERM=0,1; INFILT=0,1 (mutually exclusive); no ponding
+(IPOND=0); no landward transmission (IWTRAN=0).  INFILT=1 models
+infiltration of overtopping water into a sand bed landward of the
+dune crest, reducing swash momentum and cumulative water flux.
 ==============================================================================#
 
 """
@@ -134,7 +136,27 @@ function wetdry!(state::CshoreState, config::CshoreConfig, itime::Int, l::Int, i
     bwd  = (2.0 - 9.0 * π / 16.0) * awd^2 + 1.0
     agwd = awd^2
     auwd = 0.5 * sqrt(π) * awd
-    wpm  = oc.wpm > 0 ? oc.wpm : 0.0
+    # Maximum seepage velocity (WPM) for infiltration / porous flow.
+    # When INFILT=1 we compute it from sand properties (d50, porosity);
+    # when IPERM=1 the PorousInput controls it; otherwise fall back to any
+    # value that may already be on the OvertoppingConfig.
+    wpm = if config.options.infilt == 1
+        # Forchheimer coefficients for sand (FORTRAN PARAM lines 2612-2628)
+        d50_sand = config.sediment.d50
+        poro = 1.0 - config.sediment.sporo1   # sand porosity (sporo1 = 1-n)
+        C_s  = 1.0 - poro
+        wnu  = 1.0e-6
+        α  = 1000.0 * wnu * C_s^2 / (poro * d50_sand)^2
+        β1 = 5.0 * C_s / poro^3 / d50_sand
+        alsta  = α  / GRAV
+        besta1 = β1 / GRAV
+        alsta2 = alsta * alsta
+        be2    = 2.0 * besta1
+        be4    = 2.0 * be2
+        (sqrt(alsta2 + be4) - alsta) / be2
+    else
+        oc.wpm > 0 ? oc.wpm : 0.0
+    end
 
     jcrest = state.jcrest[l]
     hwdmin = 0.001  # minimum swash depth (m)
@@ -172,6 +194,10 @@ function wetdry!(state::CshoreState, config::CshoreConfig, itime::Int, l::Int, i
 
     state.pwet[jwd] = 1.0
     qwx = state.qo[l]  # IPERM=0 → no QP subtraction
+    # INFILT=1: QP starts accumulating past the crest; zero at/before jwd
+    if config.options.infilt == 1
+        state.qp[jwd] = 0.0
+    end
 
     qs = qwx - aqwd * h1 * sqrt(GRAV * h1)
     if qs > 0.0; qs = 0.0; end
@@ -325,7 +351,19 @@ function wetdry!(state::CshoreState, config::CshoreConfig, itime::Int, l::Int, i
             end
 
             dzb = state.zb[jc_peak, l] - state.zb[jp1, l]
-            dgjp1 = dg_arr[j]
+
+            # Initial WPGH for infiltration (FORTRAN lines 5603-5617).
+            # INFILT=1, IPERM=0: infiltration reduces swash momentum via a
+            # water-pressure gradient term WPGH added to dgjp1. Inside the
+            # iteration loop, WPGH is recomputed with the latest HWD.
+            infilt_active = (config.options.infilt == 1) &&
+                            (config.options.iperm == 0) && (wpm > 0.0)
+            wpgh_infilt = 0.0
+            if infilt_active
+                wpgh_infilt = pmg1 * wpm * state.pwet[j] * dx /
+                              sqrt(max(state.hwd[j], hwdmin))
+            end
+            dgjp1 = dg_arr[j] + wpgh_infilt
 
             converged_ds = false
             for _iteh in 1:20
@@ -374,6 +412,23 @@ function wetdry!(state::CshoreState, config::CshoreConfig, itime::Int, l::Int, i
                 end
 
                 qwave = aqwd * state.hwd[jp1] * sqrt(GRAV * state.hwd[jp1] / max(state.pwet[jp1], 1e-12))
+                # INFILT=1, IPERM=0: recompute WPGH and accumulate QP with
+                # the latest HWD(JP1). FORTRAN lines 5691-5703.
+                if infilt_active
+                    if jp1 > jcrest
+                        state.qp[jp1] = state.qp[j] +
+                                        0.5 * dx * wpm * (state.pwet[j] + state.pwet[jp1])
+                        h_face = max(0.5 * (state.hwd[j] + state.hwd[jp1]), hwdmin)
+                        dum_infilt = wpm * dx * 0.5 * (state.pwet[j] + state.pwet[jp1])
+                        wpgh_infilt = pmg1 * dum_infilt / sqrt(h_face)
+                        qwx = state.qo[l] - state.qp[jp1]
+                        a_val = qwx^2 / bgh3   # update Froude-like parameter
+                    else
+                        state.qp[jp1] = 0.0
+                        wpgh_infilt = 0.0
+                    end
+                end
+
                 qs_ds = qwx - qwave
                 # On landward slope (past crest), qs must be ≥ 0
                 if j ≥ jcrest && qs_ds < 0.0; qs_ds = 0.0; end
@@ -384,7 +439,9 @@ function wetdry!(state::CshoreState, config::CshoreConfig, itime::Int, l::Int, i
                 r = abs(dum_qds) < 1e-3 ? 0.0 : cwd * qs_ds / dum_qds
                 dg_arr[jp1] = agwd * dx * state.fb2[jp1, l] * gbwd(r)
 
-                dum_iter = 0.5 * (dg_arr[j] + dg_arr[jp1])
+                # Trapezoidal average of friction gradient + WPGH
+                # (FORTRAN line 5725: DUM = 0.5*(DG(J)+DG(JP1)) + WPGH)
+                dum_iter = 0.5 * (dg_arr[j] + dg_arr[jp1]) + wpgh_infilt
                 if abs(dum_iter - dgjp1) ≤ 1e-5
                     g_arr[jp1] = g_arr[j] + dum_iter
                     # Check if slope reverses (back to upslope before crest)

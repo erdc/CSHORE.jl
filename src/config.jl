@@ -526,6 +526,16 @@ function validate(c::CshoreConfig)
         "iwind must be 0 or 1 (got $(c.options.iwind))"))
     c.options.iasym in (0, 1, 2) || throw(ArgumentError(
         "iasym must be 0, 1 (Ruessink 2012), or 2 (Stokes 2nd-order); got $(c.options.iasym)"))
+    c.options.infilt in (0, 1) || throw(ArgumentError(
+        "infilt must be 0 or 1 (got $(c.options.infilt))"))
+    if c.options.infilt == 1
+        c.options.iperm == 0 || throw(ArgumentError(
+            "infilt=1 requires iperm=0 (infiltration and porous layer are mutually exclusive)"))
+        c.options.iover == 1 || throw(ArgumentError(
+            "infilt=1 requires iover=1 (overtopping drives landward infiltration)"))
+        c.options.iprofl == 1 || throw(ArgumentError(
+            "infilt=1 requires iprofl=1 (morphodynamic mode)"))
+    end
     if c.options.iwind == 1
         !isempty(c.boundary.w10) || throw(ArgumentError(
             "iwind=1 requires non-empty w10 wind speed array"))
