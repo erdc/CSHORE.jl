@@ -129,6 +129,30 @@ mutable struct CshoreState
     qp::Vector{Float64}
     upmwd::Vector{Float64}
 
+    # ----- /DIKERO/ + /SOCLAY/ — EROSON state (IPROFL=2 or ICLAY=1) -----
+    # Only allocated/used when iprofl=2 or iclay=1; otherwise zeros.
+    edike::Matrix{Float64}       # (nn, nl) dike erosion depth (m)
+    zb0::Matrix{Float64}         # (nn, nl) initial bed elevation
+    dsta::Vector{Float64}        # (nn,) erosion forcing
+    dsum::Vector{Float64}        # (nn,) cumulative forcing (IPROFL=2)
+    bsf::Vector{Float64}         # (nn,) bed-slope amplification factor
+    dfswd::Vector{Float64}       # (nn,) swash-zone dike forcing
+    grsd::Matrix{Float64}        # (nn, nl) grass-layer thickness
+    grsr::Matrix{Float64}        # (nn, nl) undamaged grass resistance
+    grsrd::Matrix{Float64}       # (nn, nl) grass resistance at base
+    grs1::Matrix{Float64}        # (nn, nl) derived dike constants
+    grs2::Matrix{Float64}
+    grs3::Matrix{Float64}
+    grs4::Matrix{Float64}
+    grs5::Matrix{Float64}
+    fba3::Matrix{Float64}        # (nn, nl) friction constant (√g · AWD³ · fb2)
+    # ICLAY=1:
+    epclay::Matrix{Float64}      # (nn, nl) cumulative clay erosion depth
+    zp0_clay::Matrix{Float64}    # (nn, nl) initial clay surface
+    rclay::Matrix{Float64}       # (nn, nl) clay erosion rate coefficient
+    fclay::Matrix{Float64}       # (nn, nl) effective sand fraction from clay
+    eroson_initialized::Bool     # flag: time-invariant constants computed
+
     # ----- /OVERTF/ overtopping (line 180) -----
     qo::Vector{Float64}          # (nl,) overtopping rate per line
     qotf::Float64; sprate::Float64; slpot::Float64
@@ -257,6 +281,28 @@ function initialize_state(config::CshoreConfig)
         zeros_nn_nl(), zeros_nn_nl(),
         zeros_nn(), zeros_nn(), zeros_nn(), zeros_nn(), zeros_nn(),
 
+        # DIKERO / SOCLAY — EROSON state
+        zeros_nn_nl(),             # edike
+        zeros_nn_nl(),             # zb0
+        zeros_nn(),                # dsta
+        zeros_nn(),                # dsum
+        zeros_nn(),                # bsf
+        zeros_nn(),                # dfswd
+        zeros_nn_nl(),             # grsd
+        zeros_nn_nl(),             # grsr
+        zeros_nn_nl(),             # grsrd
+        zeros_nn_nl(),             # grs1
+        zeros_nn_nl(),             # grs2
+        zeros_nn_nl(),             # grs3
+        zeros_nn_nl(),             # grs4
+        zeros_nn_nl(),             # grs5
+        zeros_nn_nl(),             # fba3
+        zeros_nn_nl(),             # epclay
+        zeros_nn_nl(),             # zp0_clay
+        zeros_nn_nl(),             # rclay
+        zeros_nn_nl(),             # fclay
+        false,                     # eroson_initialized
+
         # OVERTF
         zeros(Float64, nl), 0.0, 0.0, 0.0, zeros(Int, nl),
 
@@ -380,6 +426,67 @@ function apply_initial_bathymetry!(state::CshoreState, config::CshoreConfig)
 
     # Initialize bed_mass from initial fractions
     init_bed_mass!(state, config)
+
+    # EROSON initialization (IPROFL=2 or ICLAY=1)
+    # ZB0: initial bed surface (used by IPROFL=2 to compute cumulative erosion)
+    if config.options.iprofl >= 1
+        @inbounds for l in 1:config.options.iline, j in 1:state.jmax[l]
+            state.zb0[j, l] = state.zb[j, l]
+        end
+    end
+    # ZP0_CLAY + RCLAY + FCLAY (ICLAY=1): interpolate from ClayInput onto grid
+    if config.options.iclay == 1 && config.clay !== nothing
+        bi = config.bathymetry
+        ci = config.clay
+        sporo1 = config.sediment.sporo1
+        for l in 1:config.options.iline
+            np_l = bi.nbinp[l]
+            x_in = @view bi.xbinp[1:np_l, l]
+            # Porous (clay surface) bathymetry
+            has_por = config.porous !== nothing && size(config.porous.zpinp, 1) > 0
+            if has_por
+                np_por = config.porous.npinp[l]
+                xp_in = @view config.porous.xpinp[1:np_por, l]
+                zp_in = @view config.porous.zpinp[1:np_por, l]
+            end
+            np_ci = size(ci.rcinp, 1)
+            rc_in = @view ci.rcinp[1:np_ci, l]
+            fc_in = @view ci.fcinp[1:np_ci, l]
+            for j in 1:state.jmax[l]
+                xj = state.xb[j]
+                # Initial clay surface: from porous input if provided, else zb_hard
+                zp_j = has_por ? interp1(xp_in, zp_in, xj) : state.zb_hard[j, l]
+                state.zp0_clay[j, l] = zp_j
+                state.zp[j, l] = zp_j
+                # Clay resistance: FORTRAN computes RCLAY = g / RCINP
+                rcinp_j = interp1(x_in, rc_in, xj)
+                state.rclay[j, l] = rcinp_j > 0.0 ? GRAV / rcinp_j : 0.0
+                # Sand-fraction-in-clay effective factor (FCLAY = 1 - FCINP/(1-n))
+                fcinp_j = interp1(x_in, fc_in, xj)
+                state.fclay[j, l] = 1.0 - fcinp_j / max(sporo1, 1e-6)
+            end
+        end
+    end
+    # GRSD/GRSR/GRSRD (IPROFL=2): interpolate DikeErosionInput onto grid
+    if config.options.iprofl == 2 && config.dike !== nothing
+        bi = config.bathymetry
+        di = config.dike
+        for l in 1:config.options.iline
+            np_l = bi.nbinp[l]
+            x_in = @view bi.xbinp[1:np_l, l]
+            np_di = size(di.gdinp, 1)
+            gd_in = @view di.gdinp[1:np_di, l]
+            gr_in = @view di.grinp[1:np_di, l]
+            grd_in = @view di.grdinp[1:np_di, l]
+            for j in 1:state.jmax[l]
+                xj = state.xb[j]
+                state.grsd[j, l]  = interp1(x_in, gd_in, xj)
+                state.grsr[j, l]  = interp1(x_in, gr_in, xj)
+                state.grsrd[j, l] = interp1(x_in, grd_in, xj)
+            end
+        end
+    end
+
     return state
 end
 

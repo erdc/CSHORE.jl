@@ -294,6 +294,51 @@ function PorousInput(x::Vector{Float64}, zp::Vector{Float64};
 end
 
 """
+    DikeErosionInput
+
+Grassed-dike erosion parameters (IPROFL=2). Mirrors FORTRAN /DIKERO/ and
+the GDINP/GRINP/GRDINP input fields. `gdinp`, `grinp`, `grdinp` are
+spatial input arrays (np_raw, nl) that get interpolated onto the uniform
+grid by `build_config`. After initialization these become `grsd`, `grsr`,
+`grsrd` per-node state fields.
+
+- `deeb`: wave-breaking dissipation efficiency → dike erosion (default 0.005)
+- `deef`: bed-friction dissipation efficiency → dike erosion (default 0.005)
+- `gdinp`: grass layer thickness profile (m)
+- `grinp`: undamaged grass resistance (J/m²)
+- `grdinp`: damaged grass resistance at layer base (J/m²)
+"""
+Base.@kwdef struct DikeErosionInput
+    deeb::Float64 = 0.005
+    deef::Float64 = 0.005
+    gdinp::Matrix{Float64}  = zeros(0, 0)
+    grinp::Matrix{Float64}  = zeros(0, 0)
+    grdinp::Matrix{Float64} = zeros(0, 0)
+end
+
+"""
+    ClayInput
+
+Sand-over-clay erosion parameters (ICLAY=1). When the sand layer is
+thinner than `d50` at a given node, the underlying clay is exposed and
+erodes at rate `rclay · dsta`, where `rclay` is derived from the input
+erosion rate `rcinp` as `rclay = g / rcinp`.
+
+- `deeb`: wave-breaking dissipation efficiency → clay erosion (default 0.005)
+- `deef`: bed-friction dissipation efficiency → clay erosion (default 0.005)
+- `rcinp`: clay erosion-rate input (W·s/m³ equivalent); raw input (np_raw, nl)
+- `fcinp`: volumetric sand fraction in clay; raw input (np_raw, nl)
+  (FCLAY = 1 - FCINP/(1-n) applied inside build_config to give the fraction
+   of sand liberated per unit clay erosion; must satisfy 0 ≤ fcinp ≤ 1-n)
+"""
+Base.@kwdef struct ClayInput
+    deeb::Float64 = 0.005
+    deef::Float64 = 0.005
+    rcinp::Matrix{Float64} = zeros(0, 0)
+    fcinp::Matrix{Float64} = zeros(0, 0)
+end
+
+"""
     VegetationInput
 
 Mirrors FORTRAN COMMON /VEGETA/ (line 193-195). Present only when
@@ -458,6 +503,8 @@ Base.@kwdef struct CshoreConfig
     bathymetry::BathyInput
     porous::Union{Nothing, PorousInput} = nothing
     vegetation::Union{Nothing, VegetationInput} = nothing
+    dike::Union{Nothing, DikeErosionInput} = nothing
+    clay::Union{Nothing, ClayInput} = nothing
     overtopping::OvertoppingConfig = OvertoppingConfig()
     thermal::Union{Nothing, ThermalConfig} = nothing
     thermal_bc::Union{Nothing, ThermalBoundaryTimeSeries} = nothing
@@ -542,8 +589,28 @@ function validate(c::CshoreConfig)
     end
 
     # --- Permanently out-of-scope features (user scoped out in Phase 1) ---
-    c.options.iprofl == 2 && throw(ArgumentError("iprofl=2 (dike erosion) not supported in this port"))
-    c.options.iclay  == 1 && throw(ArgumentError("iclay=1 (clay resistance) not supported"))
+    # IPROFL=2 (grassed dike erosion / EROSON): supported with DikeErosionInput
+    c.options.iprofl in (0, 1, 2) || throw(ArgumentError(
+        "iprofl must be 0, 1, or 2 (got $(c.options.iprofl))"))
+    if c.options.iprofl == 2
+        c.dike !== nothing || throw(ArgumentError(
+            "iprofl=2 (dike erosion) requires a DikeErosionInput — pass dike= to build_config"))
+        c.options.iclay == 0 || throw(ArgumentError(
+            "iprofl=2 is incompatible with iclay=1"))
+    end
+    # ICLAY=1 (sand over clay / EROSON clay branch)
+    c.options.iclay in (0, 1) || throw(ArgumentError(
+        "iclay must be 0 or 1 (got $(c.options.iclay))"))
+    if c.options.iclay == 1
+        c.clay !== nothing || throw(ArgumentError(
+            "iclay=1 requires a ClayInput — pass clay= to build_config"))
+        c.options.iperm == 0 || throw(ArgumentError(
+            "iclay=1 requires iperm=0 (cannot combine with porous layer)"))
+        c.options.iprofl == 1 || throw(ArgumentError(
+            "iclay=1 requires iprofl=1 (morphodynamic sand bed)"))
+        abs(c.options.isedav) == 1 || throw(ArgumentError(
+            "iclay=1 requires isedav=±1 (sand-over-hardbottom framework)"))
+    end
     c.options.isedav == 2 && throw(ArgumentError("isedav=2 (wire mesh) not supported"))
     c.options.ipond  == 1 && throw(ArgumentError("ipond=1 (ridge-runnel) not supported"))
     c.options.itide  == 1 && throw(ArgumentError("itide=1 (tidal gradient) not supported"))

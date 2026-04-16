@@ -47,6 +47,7 @@ include("physics/wetdry.jl")          # WETDRY, TRANWD, PROBWD, GBWD, GDWD
 include("physics/porous.jl")          # POFLOW
 include("physics/vegetation.jl")      # DVEG, PHASEAVEFV
 include("physics/overtopping.jl")     # QORATE, WTRANS, runup
+include("physics/erosion.jl")         # EROSON — grassed dike + sand-over-clay
 include("physics/diffusion.jl")      # Hillslope diffusion (non-wave mass wasting)
 
 # Sediment + morphology
@@ -83,6 +84,7 @@ export CshoreConfig, CshoreState
 export OptionFlags, GridConfig, SedimentConfig, MultifractionConfig
 export BoundaryTimeSeries, BathyInput
 export VegetationInput, OvertoppingConfig, DiffusionConfig
+export DikeErosionInput, ClayInput
 export ThermalConfig, ThermalBoundaryTimeSeries, ThermalState, SnowConfig
 export read_infile, write_outputs, make_sediment, build_config
 export run_simulation!, initialize_state, step_bc_window!

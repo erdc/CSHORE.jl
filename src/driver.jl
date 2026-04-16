@@ -364,6 +364,25 @@ function _run_line_step!(state::CshoreState, config::CshoreConfig,
             return state
         end
 
+        # IPROFL=2: grassed-dike erosion entirely replaces the sediment
+        # transport + Exner chain. EROSON computes its own DELT from the
+        # DELEM/DMAX stability criterion and updates ZB directly from the
+        # piecewise-grass erosion integral.
+        if config.options.iprofl == 2
+            # EROSON needs ZB0 (initial profile); capture on first call.
+            if !state.eroson_initialized
+                @inbounds for j in 1:state.jmax[l]
+                    state.zb0[j, l] = state.zb[j, l]
+                end
+            end
+            iend, dt_used = eroson!(state, config, l; t_window_end=t_window_end)
+            state.time += dt_used
+            if iend || state.time >= t_window_end
+                return state
+            end
+            continue
+        end
+
         # --- Morphodynamic sub-step (Aeolis-style per-fraction update) ---
         # Compute the virtual adaptive active-layer composition that
         # sedtra! will read via state.active_frac. This is a Hirano-
@@ -402,6 +421,12 @@ function _run_line_step!(state::CshoreState, config::CshoreConfig,
 
         # 3. Optional hardbottom clamp (Phase 3.5 placeholder, no-op for now)
         apply_hardbottom_clamp!(state, config, l)
+
+        # 4. ICLAY=1: additive clay erosion below the sand layer when HP<D50.
+        # Uses the DELT just computed by the Exner solver.
+        if config.options.iclay == 1
+            eroson!(state, config, l; t_window_end=t_window_end)
+        end
 
         state.time += result.delt
         if result.iend
