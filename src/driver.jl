@@ -181,6 +181,39 @@ function step_bc_window!(state::CshoreState, config::CshoreConfig, itime::Int)
         state.twysta = tau_norm * sin(ang_rad)
     end
 
+    # Tidal forcing (ITIDE=1): interpolate alongshore water-surface gradient
+    # DETADY and (for ILAB=0) SWL rate of change DSWLDT at current time, then
+    # build the per-node cross-shore tidal volume flux QTIDE from the
+    # instantaneous tidal prism geometry. FORTRAN lines 325-343, 2208-2251.
+    if config.options.itide == 1 && config.tidal !== nothing
+        ti = config.tidal
+        state.detady_now = _interp_at(ti.detady, ti.time, state.time)
+        if config.options.ilab == 0
+            state.dswldt_now = if !isempty(ti.dswldt)
+                _interp_at(ti.dswldt, ti.time, state.time)
+            else
+                _dswldt_from_swlbc(config.boundary, state.time)
+            end
+            # Build QTIDE[j] = (xb[jswl] - xb[j]) * dswldt for j < jswl
+            fill!(state.qtide, 0.0)
+            for l_i in 1:config.options.iline
+                jswl = state.jswl[l_i]
+                jmax = state.jmax[l_i]
+                if jswl > 0 && jswl <= jmax
+                    xswl = state.xb[jswl]
+                    @inbounds for j in 1:jswl
+                        state.qtide[j] = (xswl - state.xb[j]) * state.dswldt_now
+                    end
+                end
+            end
+        else
+            state.dswldt_now = 0.0
+        end
+    else
+        state.detady_now = 0.0
+        state.dswldt_now = 0.0
+    end
+
     for l in 1:config.options.iline
         _run_line_step!(state, config, wave, itime, l, t_window_end)
     end
@@ -215,6 +248,26 @@ function _interp_at(values::Vector{Float64}, times::Vector{Float64}, t::Float64)
     i = clamp(i, 1, n - 1)
     w = (t - times[i]) / (times[i + 1] - times[i])
     return (1 - w) * values[i] + w * values[i + 1]
+end
+
+"""
+    _dswldt_from_swlbc(boundary, t) -> Float64
+
+Finite-difference rate of change of SWL at time `t`, computed from the
+piecewise-linear `boundary.swlbc` time series. Returns 0 at the endpoints
+or when only one time point exists. Used for ITIDE=1 + ILAB=0 to derive
+DSWLDT when it isn't explicitly supplied.
+"""
+function _dswldt_from_swlbc(boundary, t::Float64)
+    tb = boundary.timebc
+    sb = boundary.swlbc
+    n = length(tb)
+    (n < 2) && return 0.0
+    t ≤ tb[1] && return (sb[2] - sb[1]) / (tb[2] - tb[1])
+    t ≥ tb[n] && return (sb[n] - sb[n - 1]) / (tb[n] - tb[n - 1])
+    i = searchsortedlast(tb, t)
+    i = clamp(i, 1, n - 1)
+    return (sb[i + 1] - sb[i]) / (tb[i + 1] - tb[i])
 end
 
 """
@@ -605,6 +658,10 @@ function transform_waves!(state::CshoreState, config::CshoreConfig,
         else
             state.qwx = 0.0
         end
+        # ITIDE=1 + ILAB=0: add tidal cross-shore flux (FORTRAN line 439)
+        if config.options.itide == 1 && config.options.ilab == 0
+            state.qwx += state.qtide[1]
+        end
     end
 
     # ---- Landward march J = 1, 2, ... -----------------------------------
@@ -702,6 +759,10 @@ function transform_waves!(state::CshoreState, config::CshoreConfig,
             # Disable in very shallow water to prevent spurious WCI amplification.
             if iwcint == 1
                 state.qwx = hite > config.min_depth_wcint ? usigt * sigt * hite : 0.0
+                # ITIDE=1 + ILAB=0: add tidal cross-shore flux (FORTRAN line 656)
+                if config.options.itide == 1 && config.options.ilab == 0
+                    state.qwx += state.qtide[jp1]
+                end
             end
 
             # Vegetation dissipation (IVEG=3) — FORTRAN lines 684
@@ -894,14 +955,33 @@ function transform_waves!(state::CshoreState, config::CshoreConfig,
         state.asymmetry[i] = as_
         if iangle == 1
             state.vstd[i] = sigt * abs(state.stheta[i])
-            # Longshore velocity from Sxy gradient and bottom friction
-            # (FORTRAN VSTGBY closure). gby = dSxy/dx / (fb2 * sigt^2/g)
+            # Longshore momentum balance (FORTRAN lines 586-602):
+            #   tbysta = -dSxy/dx + twysta - h*detady  (+ veg attenuation)
+            #   gby    = tbysta / (fb2 * cp^2/g * sigsta^2)
+            # The refraction correction clamps dSxy to 0 where it would
+            # oppose the incoming wave direction (FORTRAN 588-591).
             if i > 1 && state.fb2[i, l] > 0.0 && sigt > 1e-10
-                dsxy_dx = (state.sxysta[i] - state.sxysta[i - 1]) / dx
-                denom = state.fb2[i, l] * sigt^2 / GRAV
-                state.gby[i] = dsxy_dx / denom
+                dsxy = state.sxysta[i] - state.sxysta[i - 1]
+                if state.stheta[i] * dsxy > 0.0; dsxy = 0.0; end
+                tbysta_i = -dsxy / dx + state.twysta
+                if config.options.itide == 1
+                    tbysta_i -= state.h[i] * state.detady_now
+                end
+                dum3 = state.cp[i]^2 / GRAV
+                gby_raw = tbysta_i / (state.fb2[i, l] * dum3 * state.sigsta[i]^2)
+                # Vegetation attenuation of longshore friction (FORTRAN 597-602)
+                if config.options.iveg >= 1 && config.vegetation !== nothing
+                    veg = config.vegetation
+                    vh = size(state.vegh, 1) > 0 ? state.vegh[i, l] : veg.vegh[i, l]
+                    dumh = min(vh, state.h[i])
+                    vegcv = 1.0 + dumh * veg.vegfb[i, l]
+                    gby_raw /= vegcv
+                end
+                state.gby[i] = gby_raw
+                state.tbysta[i] = tbysta_i
             else
                 state.gby[i] = 0.0
+                state.tbysta[i] = 0.0
             end
             usigt = state.usta[i]
             vsigt = longshore_vstgby(state.ctheta[i], usigt, state.stheta[i], state.gby[i])

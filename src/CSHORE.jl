@@ -84,7 +84,7 @@ export CshoreConfig, CshoreState
 export OptionFlags, GridConfig, SedimentConfig, MultifractionConfig
 export BoundaryTimeSeries, BathyInput
 export VegetationInput, OvertoppingConfig, DiffusionConfig
-export DikeErosionInput, ClayInput
+export DikeErosionInput, ClayInput, TidalInput
 export ThermalConfig, ThermalBoundaryTimeSeries, ThermalState, SnowConfig
 export read_infile, write_outputs, make_sediment, build_config
 export run_simulation!, initialize_state, step_bc_window!

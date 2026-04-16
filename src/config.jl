@@ -27,7 +27,7 @@ Base.@kwdef struct OptionFlags
     ilab::Int   = 0         # lab vs field flag
     infilt::Int = 0         # infiltration
     ipond::Int  = 0         # ridge-runnel ponded water (OUT-OF-SCOPE)
-    itide::Int  = 0         # tidal gradient (OUT-OF-SCOPE)
+    itide::Int  = 0         # 0=no tide, 1=tidal alongshore gradient + cross-shore SWL rate
     iline::Int  = 1         # number of cross-shore lines (NL)
     iqydy::Int  = 0         # alongshore gradient coupling
     iveg::Int   = 0         # 0=none, 1=phase-averaged drag, 2=phase-resolved, 3=full (DVEG)
@@ -489,6 +489,27 @@ Base.@kwdef struct ThermalBoundaryTimeSeries
 end
 
 """
+    TidalInput
+
+Tidal forcing time series for ITIDE=1 (FORTRAN /TIDALC/). Applied to the
+longshore momentum equation (via the `DETADY` alongshore water-surface
+gradient) and, when `ILAB=0`, to the cross-shore volume flux via `DSWLDT`
+(rate of SWL change → `QTIDE` flux across each column).
+
+- `time` (s): time grid (must span the wave BC time range)
+- `detady` (dimensionless): alongshore water surface gradient `∂η/∂y`,
+  drives longshore currents independent of wave action
+- `dswldt` (m/s): rate of change of still-water level. Optional — if empty
+  and `ILAB=0`, it's auto-computed from the SWL time series via finite
+  difference. Only used when `ILAB=0` (lab experiments have no real tide).
+"""
+Base.@kwdef struct TidalInput
+    time::Vector{Float64}
+    detady::Vector{Float64}
+    dswldt::Vector{Float64} = Float64[]
+end
+
+"""
     CshoreConfig
 
 Top-level immutable configuration. Constructed by `read_infile` from a FORTRAN
@@ -505,6 +526,7 @@ Base.@kwdef struct CshoreConfig
     vegetation::Union{Nothing, VegetationInput} = nothing
     dike::Union{Nothing, DikeErosionInput} = nothing
     clay::Union{Nothing, ClayInput} = nothing
+    tidal::Union{Nothing, TidalInput} = nothing
     overtopping::OvertoppingConfig = OvertoppingConfig()
     thermal::Union{Nothing, ThermalConfig} = nothing
     thermal_bc::Union{Nothing, ThermalBoundaryTimeSeries} = nothing
@@ -613,7 +635,18 @@ function validate(c::CshoreConfig)
     end
     c.options.isedav == 2 && throw(ArgumentError("isedav=2 (wire mesh) not supported"))
     c.options.ipond  == 1 && throw(ArgumentError("ipond=1 (ridge-runnel) not supported"))
-    c.options.itide  == 1 && throw(ArgumentError("itide=1 (tidal gradient) not supported"))
+    c.options.itide in (0, 1) || throw(ArgumentError(
+        "itide must be 0 or 1 (got $(c.options.itide))"))
+    if c.options.itide == 1
+        c.tidal !== nothing || throw(ArgumentError(
+            "itide=1 requires a TidalInput — pass tidal= to build_config"))
+        c.options.iangle == 1 || @warn(
+            "itide=1 has no longshore effect with iangle=0 (normal incidence)")
+        c.options.ilab == 1 && @warn(
+            "itide=1 with ilab=1 (lab mode) skips the QTIDE cross-shore term")
+    end
+    c.options.itide  == 1 && c.tidal === nothing && throw(ArgumentError(
+        "itide=1 requires tidal=TidalInput(...)"))
     c.options.iweibull == 1 && throw(ArgumentError("iweibull=1 not supported"))
     c.options.idiss  == 3 && throw(ArgumentError("idiss=3 (measured spectrum) not supported"))
     c.options.iqydy == 1 && throw(ArgumentError(

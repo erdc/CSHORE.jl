@@ -151,9 +151,12 @@ function sedtra!(state::CshoreState, config::CshoreConfig, l::Int;
     fill!(view(state.q_total, 1:jmax_l), 0.0)
     qraw_total = zeros(Float64, jmax_l)  # summed-over-k total, smoothed at end
 
-    # Decay-length padding (FORTRAN lines 4393-4394)
+    # Decay-length padding (FORTRAN lines 4393-4394).
+    # Guard against NaN/Inf in cp[1] (can arise at near-zero depth on fine
+    # grids) by falling back to a physical 2 m decay length so that the
+    # Int conversion never overflows.
     decayl = min(state.xb[state.jswl[l]] / 4.0, 2.0 * state.wt[1] * state.cp[1])
-    jdecay = max(1, round(Int, decayl / config.grid.dx))
+    jdecay = max(1, round(Int, (isfinite(decayl) ? decayl : 2.0) / config.grid.dx))
 
     # ---- Per-node, per-fraction loop ------------------------------------
     @inbounds for j in 1:jr

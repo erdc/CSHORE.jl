@@ -179,7 +179,8 @@ function compute_timestep!(state::CshoreState, config::CshoreConfig, l::Int,
         # cells' q values.
         decayl_m = min(state.xb[state.jswl[l]] / 4.0,
                         2.0 * state.wt[1] * state.cp[1])
-        jdecay = max(1, round(Int, decayl_m / dx))
+        # Guard against NaN/Inf in cp[1] on fine grids (see transport.jl).
+        jdecay = max(1, round(Int, (isfinite(decayl_m) ? decayl_m : 2.0) / dx))
         jr_l = state.jr
 
         # Step 1a: Compute face fluxes from the wave-active zone through the

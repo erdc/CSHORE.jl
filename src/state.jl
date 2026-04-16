@@ -162,6 +162,15 @@ mutable struct CshoreState
     vegzr::Matrix{Float64}       # (nn, nl) fixed lower elevation (zb0 - vegrh/vegrd)
     uproot::Matrix{Float64}      # (nn, nl) 1.0=active vegetation, 0.0=uprooted/none
 
+    # ----- /TIDALC/ tidal forcing (ITIDE=1) -----
+    # DETADY (dimensionless alongshore SWL gradient) and DSWLDT (m/s rate of
+    # SWL change) are interpolated per BC window from the TidalInput time
+    # series. QTIDE is the per-node cross-shore tidal volume flux used when
+    # ILAB=0 to augment QWX = QO + QTIDE.
+    detady_now::Float64          # alongshore SWL gradient at current time
+    dswldt_now::Float64          # SWL rate of change at current time (m/s)
+    qtide::Vector{Float64}       # (nn,) cross-shore tidal flux per node (m²/s)
+
     # ----- /OVERTF/ overtopping (line 180) -----
     qo::Vector{Float64}          # (nl,) overtopping rate per line
     qotf::Float64; sprate::Float64; slpot::Float64
@@ -317,6 +326,11 @@ function initialize_state(config::CshoreConfig)
         zeros_nn_nl(),             # vegzd
         zeros_nn_nl(),             # vegzr
         zeros_nn_nl(),             # uproot
+
+        # TIDALC — tidal gradient forcing
+        0.0,                       # detady_now
+        0.0,                       # dswldt_now
+        zeros_nn(),                # qtide
 
         # OVERTF
         zeros(Float64, nl), 0.0, 0.0, 0.0, zeros(Int, nl),
