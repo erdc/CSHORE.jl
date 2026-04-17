@@ -167,7 +167,9 @@ function prevent_negative_mass!(
                 mx += m[j, 1, k]
             end
             if mx > 0
-                n_full = floor(Int, dm[j] / mx)
+                # Clamp before Int conversion: dm[j]/mx can be a large finite
+                # number when mx is near-zero, causing floor(Int,...) overflow.
+                n_full = floor(Int, clamp(dm[j] / mx, 0.0, Float64(nlayers)))
                 if n_full > 0
                     # Fresh-deposit distribution (from the depositional part of pickup)
                     pk_sum = 0.0
@@ -586,7 +588,7 @@ function active_layer_fractions!(state::CshoreState, config::CshoreConfig, l::In
             continue
         end
 
-        n_full = floor(Int, DOD / layer_h)
+        n_full = isfinite(DOD) ? floor(Int, DOD / layer_h) : 0
         frac = (DOD - n_full * layer_h) / layer_h   # ∈ [0,1)
         # Clamp into storage.
         if n_full ≥ nlayers
@@ -699,7 +701,7 @@ function mix_top_layer!(state::CshoreState, config::CshoreConfig, l::Int)
         # of the n_mix-th layer is partially within the mixed zone.
         # Convention: layer 1 is active (top), layer nlayers is deepest.
         # Layer `il` spans depth [(il-1)*layer_h, il*layer_h] below surface.
-        n_full = floor(Int, DOD / layer_h)
+        n_full = isfinite(DOD) ? floor(Int, DOD / layer_h) : 0
         if n_full == 0
             n_full = 1   # Aeolis: "at least mix the top layer"
         end

@@ -126,7 +126,7 @@ function initialize_thermal_state(thconfig::ThermalConfig, state::CshoreState)
     if isfinite(thconfig.z_bottom)
         @inbounds for j in 1:nn
             col_depth = state.zb[j, 1] - thconfig.z_bottom
-            nz_node[j] = max(1, ceil(Int, col_depth / dz))
+            nz_node[j] = max(1, isfinite(col_depth) ? ceil(Int, col_depth / dz) : thconfig.nz)
         end
     else
         fill!(nz_node, thconfig.nz)
@@ -538,7 +538,7 @@ function update_thermal!(state::CshoreState, config::CshoreConfig,
         zb_now = state.zb[j, l]
         dz_eroded = thstate.z_top_last[j] - zb_now
         if dz_eroded > 0.0
-            n_shift = floor(Int, dz_eroded / dz)
+            n_shift = isfinite(dz_eroded) ? floor(Int, dz_eroded / dz) : 0
             if n_shift > 0
                 nz_j = thstate.nz_node[j]
                 _shift_column_up!(view(thstate.T, :, j),

@@ -115,7 +115,7 @@ function apply_hillslope_diffusion!(state::CshoreState, config::CshoreConfig,
     D_max ≤ 0.0 && return nothing  # nothing to diffuse
 
     dt_stable = dx^2 / (2.0 * D_max)  # CFL limit (days)
-    n_sub = max(1, ceil(Int, dt_days / dt_stable))
+    n_sub = max(1, isfinite(dt_stable) && dt_stable > 0 ? ceil(Int, dt_days / dt_stable) : 1)
     dt_sub = dt_days / n_sub
 
     # ── 4. Explicit diffusion sub-steps ────────────────────────────────────
