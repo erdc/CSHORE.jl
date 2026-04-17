@@ -37,13 +37,25 @@ pre-existing bar (from the end of 1B) onshore.
   is the mechanism that reproduces bar migration in accretive cases
 - Mass conservation (total volume should not drift)
 
-**Note on initial profile:** This script uses a synthesized barred
-profile that approximates the LIP-1B final state, NOT the actual
-digitised dataset. For rigorous LIP 11D validation, digitise the
-initial profile from Roelvink & Reniers (1995) Figure 3.2 and
-substitute. The synthetic profile captures the essential geometry
-(bar crest depth, location, surrounding slopes) needed to exercise
-the bar-migration physics.
+**Data provenance:** The initial bathymetry (`h_1C.dep`) and JONSWAP
+boundary file (`jonswap.inp`) in `data/DeltaflumeLIP11D_1C/` are pulled
+directly from the XBeach public skillbed repository:
+
+    https://svn.oss.deltares.nl/repos/xbeach/skillbed/input/DeltaflumeLIP11D/1C/
+
+The `params_original.txt` file is the original XBeach parameter file
+shipped with the skillbed case (for reference; CSHORE.jl does not read
+XBeach param files — the Julia script translates the relevant inputs
+directly).
+
+**Expected observation (from skillbed outputs):** Bar migrates onshore
+~5–10 m over 13 hours. The Julia benchmark reports a centroid-based
+bar-migration metric that should fall within this range.
+
+## Related benchmarks
+
+See `../field/egmond_1998_storm.jl` for a field-scale storm case
+using XBeach skillbed data from the Egmond aan Zee Oct 1998 campaign.
 
 ## Planned additions
 
