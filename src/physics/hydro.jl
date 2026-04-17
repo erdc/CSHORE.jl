@@ -117,6 +117,11 @@ function compute_derived_constants!(state::CshoreState, config::CshoreConfig)
         bwd = (2.0 - 9.0 * π / 16.0) * agwd + 1.0
         merge!(dc_kwargs, Dict(:awd=>awd, :ewd=>ewd, :cwd=>cwd, :aqwd=>aqwd,
                                 :agwd=>agwd, :auwd=>auwd, :bwd=>bwd))
+        # Wire slpot from sediment config into state — this is the overtopping-
+        # driven onshore suspended transport coefficient (FORTRAN SLPOT, read in
+        # the sediment block when IOVER=1). Was previously always 0.0 when using
+        # build_config programmatically.
+        state.slpot = config.sediment.slpot
     end
 
     return DerivedConstants(; dc_kwargs...)

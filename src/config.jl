@@ -82,6 +82,7 @@ Base.@kwdef struct SedimentConfig
     shield::Float64  = 0.05        # critical Shields parameter
     blp::Float64     = 2e-3        # bedload parameter (FORTRAN default)
     slp::Float64     = 0.2         # suspended load parameter
+    slpot::Float64   = 0.1         # overtopping-driven onshore suspended transport coefficient (iover=1 only)
     bedlm::Float64   = 1.0         # hardbottom reduction mode (1=standard, 0=special)
     cstabn::Float64  = 0.4         # stability constant
     # Derived (follow FORTRAN SUBROUTINE INPUT lines 1730-1739) --------
@@ -105,7 +106,7 @@ function make_sediment(; d50::Float64=0.3e-3, sg::Float64=2.65,
                          sporo::Float64=0.4, shield::Float64=0.05,
                          blp::Float64=2e-3, tanphi::Float64=0.63,
                          effb::Float64=0.005, efff::Float64=0.005,
-                         slp::Float64=0.2, bedlm::Float64=1.0,
+                         slp::Float64=0.2, slpot::Float64=0.1, bedlm::Float64=1.0,
                          cstabn::Float64=0.4, wf::Union{Nothing,Float64}=nothing)
     gsgm1 = GRAV * (sg - 1.0)
     # Derive wf via Soulsby if not given. Avoid circular dep by inlining.
@@ -126,7 +127,7 @@ function make_sediment(; d50::Float64=0.3e-3, sg::Float64=2.65,
     return SedimentConfig(
         wf=wf_val, sg=sg, sporo1=1.0 - sporo, tanphi=tanphi,
         effb=effb, efff=efff, d50=d50, shield=shield,
-        blp=blp, slp=slp, bedlm=bedlm, cstabn=cstabn,
+        blp=blp, slp=slp, slpot=slpot, bedlm=bedlm, cstabn=cstabn,
         wfsgm1=wf_val * (sg - 1.0),
         gsgm1=gsgm1,
         gsd50s=gsgm1 * d50 * shield,   # FORTRAN line 1736

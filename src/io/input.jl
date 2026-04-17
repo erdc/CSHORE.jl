@@ -423,6 +423,7 @@ function read_infile(path::AbstractString)
         effb=effb,
         efff=efff,
         slp=slp,
+        slpot=slpot,
     )
     bc = BoundaryTimeSeries(
         timebc=timebc, tpbc=tpbc, hrmsbc=hrmsbc,
