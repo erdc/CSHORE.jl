@@ -201,16 +201,31 @@ function compute_timestep!(state::CshoreState, config::CshoreConfig, l::Int,
             end
         end
 
-        # Step 1b: Seaward open BC — extend q_face[jdecay] leftward to
-        # fill the decay-padding region with the constant active-edge
-        # flux.
+        # Step 1b: Seaward boundary condition.
+        #
+        #   FIELD (ilab=0): open BC — extend q_face[jdecay] leftward
+        #   through the decay-padding region so the flat-extrapolated
+        #   zone has zero divergence and there is no artificial step at
+        #   the active-zone edge. Physically: unlimited offshore sand
+        #   reservoir (appropriate for field simulations where sediment
+        #   may exchange with the inner shelf).
+        #
+        #   LAB (ilab=1): closed BC — seaward face fluxes stay at zero.
+        #   A laboratory flume is a closed system; no sediment crosses
+        #   the offshore boundary. Using the open-field BC in lab mode
+        #   leaks sediment out of (or into) the domain, violating mass
+        #   conservation and biasing profiles offshore.
         if f_lo > 1 && f_lo <= n_faces
-            @inbounds for k in 1:nf
-                q_edge = q_face[f_lo, k]
-                for f in 1:(f_lo - 1)
-                    q_face[f, k] = q_edge
+            if config.options.ilab == 0
+                # Field: open seaward BC
+                @inbounds for k in 1:nf
+                    q_edge = q_face[f_lo, k]
+                    for f in 1:(f_lo - 1)
+                        q_face[f, k] = q_edge
+                    end
                 end
             end
+            # Lab (ilab=1): faces 1..f_lo-1 remain zero — closed BC.
         end
 
         # Step 1c: Landward closed BC — faces past the runup node
