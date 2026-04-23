@@ -35,6 +35,10 @@ Fields:
 - `last_write_time`     — absolute simulation time of the last slice written
 - `output_interval_s`   — minimum dt between slices; `0.0` writes every call
 - `has_multifraction`   — whether the file has `bed_mass` / `d50_surface` vars
+- `write_composition`   — write `bed_mass`, `d50_surface`, `d50_bulk` (default true)
+- `write_T_profile`     — write full `T_profile(x, depth, time)` (default true;
+                           set false to save ~5 GB/run; ALT and zb_hard still written)
+- `write_transport`     — write per-fraction `qbx` / `qsx` arrays (default true)
 """
 mutable struct NetcdfWriter
     ds::NCDataset
@@ -43,6 +47,10 @@ mutable struct NetcdfWriter
     output_interval_s::Float64
     has_multifraction::Bool
     has_thermal::Bool
+    write_composition::Bool
+    write_T_profile::Bool
+    write_transport::Bool
+    has_provenance::Bool
 end
 
 function _attrs(units::String, longname::String, standard::String="")
@@ -64,7 +72,12 @@ return a writer handle. The file stays open until `close_netcdf!` is called.
 any positive value enforces a minimum dt between slices.
 """
 function open_netcdf(path::AbstractString, config::CshoreConfig, state::CshoreState;
-                     output_interval_s::Real=0.0)
+                     output_interval_s::Real=0.0,
+                     write_composition::Bool=true,
+                     write_T_profile::Bool=true,
+                     write_transport::Bool=true,
+                     provenance::Union{ProvenanceConfig,Nothing}=nothing,
+                     prov_state::Union{ProvenanceState,Nothing}=nothing)
     ds = NCDataset(path, "c"; format=:netcdf4)
     nn = state.jmax[1]
     nf = nfractions(config.multifraction)
@@ -148,13 +161,15 @@ function open_netcdf(path::AbstractString, config::CshoreConfig, state::CshoreSt
     defVar(ds, "q_total", Float64, ("x", "time"); attrib =
         _attrs("m2 s-1", "total cross-shore sediment transport (summed over fractions)"))
 
-    defVar(ds, "qbx", Float64, ("x", "fraction", "time"); attrib =
-        _attrs("m2 s-1", "per-fraction cross-shore bedload transport rate"))
-    defVar(ds, "qsx", Float64, ("x", "fraction", "time"); attrib =
-        _attrs("m2 s-1", "per-fraction cross-shore suspended transport rate"))
+    if write_transport
+        defVar(ds, "qbx", Float64, ("x", "fraction", "time"); attrib =
+            _attrs("m2 s-1", "per-fraction cross-shore bedload transport rate"))
+        defVar(ds, "qsx", Float64, ("x", "fraction", "time"); attrib =
+            _attrs("m2 s-1", "per-fraction cross-shore suspended transport rate"))
+    end
 
     has_mf = nf > 1
-    if has_mf
+    if has_mf && write_composition
         # bed_mass: stores the FULL (x, layer, fraction, time) — the
         # active layer (layer=1) is the top, deeper layers are buried
         # stratigraphy. Size: nn × nlayers × nf × nt.
@@ -174,15 +189,6 @@ function open_netcdf(path::AbstractString, config::CshoreConfig, state::CshoreSt
         nz_therm = config.thermal.nz
         dz_therm = config.thermal.dz
 
-        # Thermal depth coordinate: distance below local bed surface
-        defDim(ds, "thermal_depth", nz_therm)
-        tdv = defVar(ds, "thermal_depth", Float64, ("thermal_depth",); attrib = [
-            "units"     => "m",
-            "long_name" => "depth below local bed surface (positive downward)",
-            "positive"  => "down",
-        ])
-        tdv[:] = collect(Float64, range(dz_therm / 2, step=dz_therm, length=nz_therm))
-
         defVar(ds, "ALT", Float64, ("x", "time"); attrib =
             _attrs("m", "active layer thickness (depth to permafrost)"))
         defVar(ds, "zb_hard", Float64, ("x", "time"); attrib =
@@ -190,17 +196,54 @@ function open_netcdf(path::AbstractString, config::CshoreConfig, state::CshoreSt
         defVar(ds, "T_surface", Float64, ("x", "time"); attrib =
             _attrs("degC", "surface temperature (top thermal cell)"))
 
-        # Full thermal profile: T(x, thermal_depth, time)
-        defVar(ds, "T_profile", Float64, ("x", "thermal_depth", "time"); attrib =
-            _attrs("degC", "subsurface temperature profile (cell-centered, " *
-                   "depth below local bed surface)"))
+        if write_T_profile
+            # Full thermal profile: T(x, thermal_depth, time) — large output,
+            # disable with write_T_profile=false for faster calibration runs.
+            defDim(ds, "thermal_depth", nz_therm)
+            tdv = defVar(ds, "thermal_depth", Float64, ("thermal_depth",); attrib = [
+                "units"     => "m",
+                "long_name" => "depth below local bed surface (positive downward)",
+                "positive"  => "down",
+            ])
+            tdv[:] = collect(Float64, range(dz_therm / 2, step=dz_therm, length=nz_therm))
+
+            defVar(ds, "T_profile", Float64, ("x", "thermal_depth", "time"); attrib =
+                _attrs("degC", "subsurface temperature profile (cell-centered, " *
+                       "depth below local bed surface)"))
+        end
 
         ds.attrib["thermal_nz"]     = nz_therm
         ds.attrib["thermal_dz_m"]   = dz_therm
         ds.attrib["thermal_depth_m"] = nz_therm * dz_therm
     end
 
-    return NetcdfWriter(ds, 0, -Inf, Float64(output_interval_s), has_mf, has_therm)
+    # --- Provenance variables ---
+    # Written only when ProvenanceConfig is provided.  Dimensions: (x, fraction,
+    # source, time).  The "source" dimension records one slot per named source.
+    # Only the surface layer (layer 1) is tracked.
+    has_prov = provenance !== nothing && prov_state !== nothing
+    if has_prov
+        ns = provenance.n_sources
+        defDim(ds, "source", ns)
+        srcv = defVar(ds, "source", String, ("source",); attrib = [
+            "long_name" => "sediment source region label",
+        ])
+        for s in 1:ns
+            srcv[s] = provenance.source_labels[s]
+        end
+        defVar(ds, "bed_mass_source", Float64,
+               ("x", "fraction", "source", "time");
+               attrib = _attrs("kg m-2",
+                               "surface-layer bed mass by source region " *
+                               "(layer 1 only; sum over source = bed_mass[:,1,:,it])"))
+        ds.attrib["provenance_n_sources"]    = ns
+        ds.attrib["provenance_source_labels"] = join(provenance.source_labels, ",")
+    end
+
+    return NetcdfWriter(ds, 0, -Inf, Float64(output_interval_s),
+                        has_mf, has_therm,
+                        write_composition, write_T_profile, write_transport,
+                        has_prov)
 end
 
 """
@@ -210,9 +253,10 @@ Write a slice only if the interval since the last write is ≥
 `writer.output_interval_s`. When `output_interval_s == 0` this is
 equivalent to `write_step!`.
 """
-function maybe_write_step!(w::NetcdfWriter, state::CshoreState, t::Float64)
+function maybe_write_step!(w::NetcdfWriter, state::CshoreState, t::Float64;
+                           prov_state::Union{ProvenanceState,Nothing}=nothing)
     if t - w.last_write_time >= w.output_interval_s - 1e-9
-        write_step!(w, state, t)
+        write_step!(w, state, t; prov_state=prov_state)
     end
     return nothing
 end
@@ -226,7 +270,8 @@ Unconditionally append one time slice at simulation time `t`. Increments
 Called once at `t = 0` for the initial state, then at the end of each BC
 window (if `output_interval_s == 0`) or at the configured interval.
 """
-function write_step!(w::NetcdfWriter, state::CshoreState, t::Float64)
+function write_step!(w::NetcdfWriter, state::CshoreState, t::Float64;
+                     prov_state::Union{ProvenanceState,Nothing}=nothing)
     w.it += 1
     it = w.it
     nn = Int(w.ds.dim["x"])
@@ -242,10 +287,12 @@ function write_step!(w::NetcdfWriter, state::CshoreState, t::Float64)
     w.ds["qbreak"][:, it]  = view(state.qbreak,  1:nn)
     w.ds["q_total"][:, it] = view(state.q_total, 1:nn)
 
-    w.ds["qbx"][:, :, it] = view(state.qbx, 1:nn, :)
-    w.ds["qsx"][:, :, it] = view(state.qsx, 1:nn, :)
+    if w.write_transport
+        w.ds["qbx"][:, :, it] = view(state.qbx, 1:nn, :)
+        w.ds["qsx"][:, :, it] = view(state.qsx, 1:nn, :)
+    end
 
-    if w.has_multifraction
+    if w.has_multifraction && w.write_composition
         # Write the FULL (x, layer, fraction) slab
         nf = size(state.bed_mass, 3)
         nlayers = size(state.bed_mass, 2)
@@ -276,20 +323,29 @@ function write_step!(w::NetcdfWriter, state::CshoreState, t::Float64)
         w.ds["d50_bulk"][:, it]    = d50_bulk
     end
 
-    # Thermal fields: ALT, zb_hard, surface temperature, full profile
+    # Thermal fields: ALT, zb_hard, surface temperature (always); full profile optional
     if w.has_thermal && state.thermal !== nothing
         thstate = state.thermal
         w.ds["ALT"][:, it]     = view(thstate.ALT, 1:nn)
         w.ds["zb_hard"][:, it] = view(state.zb_hard, 1:nn, 1)
-        # Surface temperature = top cell of each thermal column
         T_surf = Vector{Float64}(undef, nn)
         @inbounds for j in 1:nn
             T_surf[j] = thstate.T[1, j]  # T is (nz, nn)
         end
         w.ds["T_surface"][:, it] = T_surf
-        # Full thermal profile: T(x, thermal_depth, time)
-        nz = size(thstate.T, 1)
-        w.ds["T_profile"][:, :, it] = permutedims(view(thstate.T, 1:nz, 1:nn), (2, 1))
+        if w.write_T_profile
+            nz = size(thstate.T, 1)
+            w.ds["T_profile"][:, :, it] = permutedims(view(thstate.T, 1:nz, 1:nn), (2, 1))
+        end
+    end
+
+    # Provenance: bed_mass_source(x, fraction, source, time)
+    if w.has_provenance && prov_state !== nothing
+        nf_prov = size(prov_state.bed_mass_src, 2)
+        ns_prov = size(prov_state.bed_mass_src, 3)
+        # Write the (nn, nf, ns) slab for the current time slice
+        w.ds["bed_mass_source"][:, :, :, it] =
+            view(prov_state.bed_mass_src, 1:nn, :, :)
     end
 
     w.last_write_time = t

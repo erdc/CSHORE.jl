@@ -12,7 +12,9 @@ using CSHORE: lwave_dispersion, trapz_integrate, smooth_tridiagonal!,
               OptionFlags, MultifractionConfig, VegetationInput, surface_d50,
               prevent_negative_mass!,
               veg_dissipation!, apply_veg_friction!,
-              DiffusionConfig, apply_hillslope_diffusion!
+              DiffusionConfig, apply_hillslope_diffusion!,
+              ProvenanceConfig, ProvenanceState,
+              init_provenance, step_provenance!, provenance_fractions
 
 @testset "CSHORE.jl" begin
 
@@ -1517,4 +1519,7 @@ using CSHORE: lwave_dispersion, trapz_integrate, smooth_tridiagonal!,
     include("test_netcdf.jl")
     include("test_bmi.jl")
     include("test_infile_parser.jl")
+
+    # Provenance tracking
+    include("test_provenance.jl")
 end

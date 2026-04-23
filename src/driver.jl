@@ -58,7 +58,11 @@ transport or morphology yet (that's Phase 3).
 function run_simulation!(config::CshoreConfig;
                          outdir::AbstractString=".",
                          outfile::Union{Nothing,AbstractString}=nothing,
-                         output_interval_s::Real=0.0)
+                         output_interval_s::Real=0.0,
+                         write_composition::Bool=true,
+                         write_T_profile::Bool=true,
+                         write_transport::Bool=true,
+                         provenance::Union{ProvenanceConfig,Nothing}=nothing)
     state = initialize_state(config)
     apply_initial_bathymetry!(state, config)
     compute_derived_constants!(state, config)
@@ -88,22 +92,32 @@ function run_simulation!(config::CshoreConfig;
         end
     end
 
+    # Initialize provenance state if requested
+    prov_state = provenance === nothing ? nothing :
+                 init_provenance(provenance, state, config)
+
     # Optional NetCDF recorder (opt-in via `outfile` kwarg)
     writer = outfile === nothing ? nothing :
              open_netcdf(joinpath(outdir, outfile), config, state;
-                         output_interval_s=output_interval_s)
+                         output_interval_s=output_interval_s,
+                         write_composition=write_composition,
+                         write_T_profile=write_T_profile,
+                         write_transport=write_transport,
+                         provenance=provenance,
+                         prov_state=prov_state)
 
     try
         # Record the initial state at t=0 (before any BC window advances)
         if writer !== nothing
-            write_step!(writer, state, state.time)
+            write_step!(writer, state, state.time; prov_state=prov_state)
         end
 
         ntimes = ntime(config.boundary)
         for itime in 1:max(1, ntimes - 1)
-            step_bc_window!(state, config, itime)
+            step_bc_window!(state, config, itime; prov_state=prov_state,
+                            prov_cfg=provenance)
             if writer !== nothing
-                maybe_write_step!(writer, state, state.time)
+                maybe_write_step!(writer, state, state.time; prov_state=prov_state)
             end
         end
     finally
@@ -125,7 +139,9 @@ This is the natural "one step" unit for the Basic Model Interface
 (`BMI.update`). It's also the inner unit that `run_simulation!` calls
 in a loop.
 """
-function step_bc_window!(state::CshoreState, config::CshoreConfig, itime::Int)
+function step_bc_window!(state::CshoreState, config::CshoreConfig, itime::Int;
+                         prov_state::Union{ProvenanceState,Nothing}=nothing,
+                         prov_cfg::Union{ProvenanceConfig,Nothing}=nothing)
     state.itime = itime
     state.time  = config.boundary.timebc[itime]
     wave = _current_wave_params(config, itime)
@@ -215,7 +231,8 @@ function step_bc_window!(state::CshoreState, config::CshoreConfig, itime::Int)
     end
 
     for l in 1:config.options.iline
-        _run_line_step!(state, config, wave, itime, l, t_window_end)
+        _run_line_step!(state, config, wave, itime, l, t_window_end;
+                        prov_state=prov_state, prov_cfg=prov_cfg)
     end
 
     # Hillslope diffusion: applied AFTER wave/morphodynamic sub-steps so that
@@ -332,7 +349,9 @@ lines 307-1300 (the `888` sub-step loop):
 """
 function _run_line_step!(state::CshoreState, config::CshoreConfig,
                          wave::WaveParams, itime::Int, l::Int,
-                         t_window_end::Float64)
+                         t_window_end::Float64;
+                         prov_state::Union{ProvenanceState,Nothing}=nothing,
+                         prov_cfg::Union{ProvenanceConfig,Nothing}=nothing)
     _reject_out_of_scope_flags(config)
 
     # Seaward boundary conditions (set once per BC window).
@@ -472,10 +491,26 @@ function _run_line_step!(state::CshoreState, config::CshoreConfig,
         # 1. Compute adaptive dt + per-fraction pickup divergence
         result = compute_timestep!(state, config, l, t_window_end)
 
+        # Provenance: snapshot surface-layer mass BEFORE the bed update so
+        # step_provenance! can compute the per-node per-fraction delta.
+        jmax_l_prov = state.jmax[l]
+        nf_prov = size(state.bed_mass, 3)
+        bed_mass_before_prov = if prov_state !== nothing
+            copy(state.bed_mass[1:jmax_l_prov, 1, :])   # (jmax, nf)
+        else
+            nothing
+        end
+
         # 2. Apply per-fraction mass balance + Hirano active-layer
         #    rebalance + zb-from-mass recompute. This is the ONLY function
         #    that mutates bed_mass / zb / delzb on a morphodynamic step.
         update_bed_composition!(state, config, l, result.delt)
+
+        # Provenance: update source ledger from before/after delta.
+        if prov_state !== nothing && prov_cfg !== nothing && bed_mass_before_prov !== nothing
+            step_provenance!(prov_state, prov_cfg, bed_mass_before_prov,
+                             state, config, l)
+        end
 
         # 3. Optional hardbottom clamp (Phase 3.5 placeholder, no-op for now)
         apply_hardbottom_clamp!(state, config, l)

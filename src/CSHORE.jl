@@ -56,6 +56,9 @@ include("sediment/composition.jl")    # bed layer mass tracking, grain sorting
 include("sediment/transport.jl")      # SEDTRA + per-fraction wrapper
 include("sediment/exner.jl")          # CHANGE — Exner + limiter
 
+# Provenance tracking (optional; included before driver.jl so driver can use types)
+include("provenance.jl")
+
 # Thermal / permafrost (optional — drives zb_hard via active-layer thickness)
 include("thermal/thermal.jl")
 
@@ -88,6 +91,9 @@ export DikeErosionInput, ClayInput, TidalInput
 export ThermalConfig, ThermalBoundaryTimeSeries, ThermalState, SnowConfig
 export read_infile, write_outputs, make_sediment, build_config
 export run_simulation!, initialize_state, step_bc_window!
+# Provenance tracking
+export ProvenanceConfig, ProvenanceState
+export init_provenance, step_provenance!, provenance_fractions
 export TransportMethod, WatanabeTransport, SvrTransport, OriginalCshoreTransport, SizeAdaptiveTransport
 # NetCDF output
 export NetcdfWriter, open_netcdf, write_step!, maybe_write_step!, close_netcdf!
