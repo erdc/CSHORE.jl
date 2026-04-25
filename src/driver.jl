@@ -257,6 +257,13 @@ function step_bc_window!(state::CshoreState, config::CshoreConfig, itime::Int;
     if config.options.iaeolian == 1 && config.aeolian !== nothing
         dt_ae = t_window_end - config.boundary.timebc[itime]
         if dt_ae > 0
+            # Refresh hp = max(0, zb - zb_hard) per line so the aeolian
+            # kernel can see how much sediment is available above the
+            # hardbottom (revetment, bedrock, permafrost active-layer
+            # base, etc.) before entraining.
+            for l in 1:config.options.iline
+                _update_hp_from_hardbottom!(state, l)
+            end
             step_aeolian!(state, config, itime; dt = dt_ae)
         end
     end
@@ -729,6 +736,13 @@ function transform_waves!(state::CshoreState, config::CshoreConfig,
     end
     state.sigma[1]  = state.hrms[1] / SQR8
     state.h[1]      = state.wsetup[1] + state.swldep[1, l]
+    # Seaward node may be dry if the entire profile is above SWL; abort early.
+    if state.h[1] ≤ eps1
+        state.jr = 1
+        state.xr = state.xb[1]
+        state.zr = state.zb[1, l]
+        return state
+    end
     state.sigsta[1] = state.sigma[1] / state.h[1]
     state.qwx = 0.0; state.qwy = 0.0
 
@@ -836,9 +850,10 @@ function transform_waves!(state::CshoreState, config::CshoreConfig,
         end
         # Momentum equation (line 540-541): WSETUP at JP1
         # Wind stress (twxsta) adds to the x-momentum balance (FORTRAN line 541)
+        # Clamp h[j] denominator to eps1 to prevent setup blow-up at near-zero depth.
         state.wsetup[jp1] = state.wsetup[j] -
             (state.sxxsta[jp1] - state.sxxsta[j] +
-             (state.tbxsta[j] + state.twxsta) * dx) / state.h[j]
+             (state.tbxsta[j] + state.twxsta) * dx) / max(state.h[j], eps1)
         hite = state.wsetup[jp1] + state.swldep[jp1, l]
 
         if hite < eps1
@@ -952,7 +967,7 @@ function transform_waves!(state::CshoreState, config::CshoreConfig,
                 state.wsetup[jp1] = state.wsetup[j] -
                     (2.0 * (state.sxxsta[jp1] - state.sxxsta[j]) +
                      dx * (tb_jp1 + tb_j + 2.0 * (stream_stress + state.twxsta))) /
-                    (hite + state.h[j])
+                    max(hite + state.h[j], eps1)
             else
                 # Standard (IVEG=0,1,2) momentum — FORTRAN lines 708-715
                 stream_stress = state.fsx * (state.dfsta[jp1] + state.dfsta[j]) /
@@ -961,7 +976,7 @@ function transform_waves!(state::CshoreState, config::CshoreConfig,
                     (2.0 * (state.sxxsta[jp1] - state.sxxsta[j]) +
                      dx * (state.tbxsta[jp1] + state.tbxsta[j] +
                            2.0 * (stream_stress + state.twxsta))) /
-                    (hite + state.h[j])
+                    max(hite + state.h[j], eps1)
             end
 
             state.h[jp1] = state.wsetup[jp1] + state.swldep[jp1, l]

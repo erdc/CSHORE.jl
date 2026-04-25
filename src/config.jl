@@ -805,6 +805,20 @@ Uses the Kroy-Sauermann-Herrmann (2002) "minimal model" perturbation for
 - `min_brink_drop::Float64 = 0.0` — only consider brinks where the bed
   drops at least this much within ~5 cells downwind. Set to a small value
   (e.g. 0.05 m) to filter out ripple-scale brinks.
+- `tau_smooth_sigma::Float64 = 0.0` — Gaussian smoothing standard
+  deviation in metres applied to τ/τ₀ after the Kroy convolution. The
+  discrete Hilbert transform tends to amplify grid-scale noise in
+  `∂z/∂x`, producing spurious sub-meter spikes in τ/τ₀ even on smooth
+  profiles. Set σ ≈ 1–3 m to filter those out without broadening the
+  macroscopic crest speed-up. Mass-conserving rescale (the smoothed
+  area equals the raw area). Default 0 disables smoothing.
+- `shear_method::Symbol = :duna_kroy` — selects the wind-shear closure:
+  * `:duna_kroy`  — fixed `(α, β)` from `kroy_alpha` / `kroy_beta`.
+  * `:aeolis_kroy` — Kroy 2002 self-consistent `(α, β)` from feature
+    length scale `aeolis_length_scale` and local roughness `z0`.
+    Same Hilbert kernel; the differentiator is principled α, β.
+- `aeolis_length_scale::Float64 = 20.0` — characteristic feature half-
+  length L (m) used by `:aeolis_kroy`. For coastal foredunes ~10–30 m.
 """
 Base.@kwdef struct WindShearConfig
     kroy_alpha::Float64 = 3.0
@@ -813,6 +827,9 @@ Base.@kwdef struct WindShearConfig
     mask_bathymetry::Bool = true
     lee_slope::Float64 = 0.4
     min_brink_drop::Float64 = 0.0
+    tau_smooth_sigma::Float64 = 0.0
+    shear_method::Symbol = :duna_kroy
+    aeolis_length_scale::Float64 = 20.0
 end
 
 """
@@ -1010,6 +1027,14 @@ function validate(c::CshoreConfig)
             "iwindshear=1 requires a WindShearConfig — pass windshear=WindShearConfig()"))
         c.options.iaeolian == 1 || @warn(
             "iwindshear=1 with iaeolian=0 — shear perturbation will be computed but never used (no aeolian transport active)")
+        c.windshear.shear_method in (:duna_kroy, :aeolis_kroy) || throw(ArgumentError(
+            "WindShearConfig.shear_method must be :duna_kroy or :aeolis_kroy (got :$(c.windshear.shear_method))"))
+        if c.windshear.shear_method == :aeolis_kroy
+            c.windshear.aeolis_length_scale > 0 || throw(ArgumentError(
+                "aeolis_length_scale must be > 0 when shear_method=:aeolis_kroy"))
+        end
+        c.windshear.tau_smooth_sigma >= 0 || throw(ArgumentError(
+            "tau_smooth_sigma must be ≥ 0 (got $(c.windshear.tau_smooth_sigma))"))
     end
     # ---- Phase 3 placeholder flags ----
     c.options.iwave_aeolian_coupling in (0, 1) || throw(ArgumentError(

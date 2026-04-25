@@ -287,6 +287,19 @@ function step_aeolian!(state::CshoreState, config::CshoreConfig,
             # Per-cell moisture: dynamic when cfg.dry_time > 0, else
             # the static cfg.moisture from config.
             M_local = cfg.dry_time > 0.0 ? state.ae_moisture[j] : cfg.moisture
+            # Hardbottom BRF (sediment-thickness limiter). When ISEDAV ≠ 0
+            # and the cell has a finite hardbottom (state.zb_hard > -Inf),
+            # state.hp[j,l] gives the available sand depth above hardbottom.
+            # We damp the per-fraction capacity by `(hp/d_k)^bedlm` so the
+            # aeolian kernel cannot erode below the hardbottom (revetment,
+            # bedrock, or permafrost active-layer base for arctic runs).
+            # When hp >= d_k the BRF is 1 (no reduction); when hp = 0 the
+            # cell is fully armored. Same form as the wave-driven SEDTRA
+            # branch — see transport.jl line 339.
+            isedav = config.options.isedav
+            apply_brf = abs(isedav) ≥ 1
+            hp_j = apply_brf ? state.hp[j, l] : Inf
+            bedlm = config.sediment.bedlm
             q_total = 0.0
             for k in 1:nf
                 d_k = mf.grain_sizes[k]
@@ -302,6 +315,11 @@ function step_aeolian!(state::CshoreState, config::CshoreConfig,
                          comp_k * fetch_factor * proj      # kg/m/s
                 # Convert to volume flux (m²/s sand grains, no pore space)
                 q_k_vol = q_k_kg / rho_s
+                # Hardbottom limiter
+                if apply_brf && isfinite(hp_j)
+                    brf = hp_j >= d_k ? 1.0 : (hp_j / d_k)^bedlm
+                    q_k_vol *= brf
+                end
                 state.qae_k[j, k] = q_k_vol
                 q_total += q_k_vol
             end
@@ -455,6 +473,25 @@ function step_aeolian!(state::CshoreState, config::CshoreConfig,
             state.ae_loss_landward += residual_vol
         else
             state.ae_loss_seaward  += residual_vol
+        end
+
+        # ---- Hardbottom clamp (revetment / bedrock / permafrost ALT) ----
+        # Belt-and-suspenders: even with the BRF damper above, numerical
+        # accumulation could nudge zb fractionally below zb_hard. Clamp
+        # back to zb_hard and zero out any per-fraction surface mass for
+        # cells that bottomed out. `zb_hard = -Inf` (the "no hardbottom"
+        # sentinel) is a no-op.
+        if abs(config.options.isedav) >= 1
+            @inbounds for j in 1:jmax
+                zh = state.zb_hard[j, l]
+                isfinite(zh) || continue
+                if state.zb[j, l] < zh
+                    state.zb[j, l] = zh
+                    for k in 1:nf
+                        state.bed_mass[j, 1, k] = 0.0
+                    end
+                end
+            end
         end
     end
 

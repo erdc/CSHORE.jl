@@ -103,6 +103,100 @@ function kroy_shear_perturbation(x::Vector{Float64}, zb::Vector{Float64};
 end
 
 """
+    aeolis_kroy_alpha_beta(L, z0; karman=0.4) -> (α, β)
+
+Compute Kroy 2002 self-consistent `(α, β)` from a feature length-scale
+`L` (m) and roughness `z0` (m). Mirrors AEOLIS's `Kroy2002` class
+(see `aeolis-python/aeolis/wind.py:605-625`).
+
+In dimensionless form with `Φ = L/z₀` and `φ = ℓ_inner/z₀`, the inner
+layer satisfies the implicit relation
+
+    φ · log(φ) = 2κ² · Φ
+
+(solved here by Newton-Raphson). Then
+
+    fact = 1 + log(φ) + 2·log(π/2) + 4·γ_E
+    α = (log(Φ² / log Φ))² / (2 · log(φ)³) · fact
+    β = π / fact
+
+For typical coastal foredune scales (L ≈ 10–30 m, z₀ ≈ 1e-5–1e-4 m),
+`α ≈ 3–5` and `β ≈ 0.20–0.25`, very close to DUNA's calibrated
+hardcoded `(3.0, 0.2)`. The AEOLIS formulation gives a principled
+parameter dependence on the feature scale rather than a single
+calibrated number, useful when running across very different dune
+geometries with the same model.
+"""
+function aeolis_kroy_alpha_beta(L::Float64, z0::Float64; karman::Float64 = 0.4)
+    L > 0 && z0 > 0 || throw(ArgumentError(
+        "L and z0 must be > 0 (got L=$L, z0=$z0)"))
+    γ_em = 0.5772156649015329
+    Φ = L / z0
+    log_Φ = log(Φ)
+    rhs = 2 * karman * karman * Φ
+
+    # Newton solve for φ: f(φ) = φ - rhs/log(φ) = 0
+    # Initial guess from the regime where φ·log(φ) ≈ rhs:
+    φ = max(rhs / log_Φ, 2.0)
+    for _ in 1:80
+        lp = log(φ)
+        f  = φ - rhs / lp
+        f′ = 1.0 + rhs / (φ * lp * lp)
+        Δ  = f / f′
+        φ_new = φ - Δ
+        if !isfinite(φ_new) || φ_new <= 1.0
+            φ_new = 0.5 * (φ + 1.001)         # safeguard
+        end
+        if abs(φ_new - φ) < 1e-10 * abs(φ_new)
+            φ = φ_new; break
+        end
+        φ = φ_new
+    end
+
+    log_φ = log(φ)
+    fact = 1.0 + log_φ + 2.0 * log(0.5π) + 4.0 * γ_em
+    α = ( log(Φ * Φ / log_Φ) )^2 / (2 * log_φ^3) * fact
+    β = π / fact
+    return α, β
+end
+
+"""
+    gaussian_smooth_mass_conserving(h, sigma, dx) -> Vector
+
+Convolve `h` with a discrete Gaussian (σ in metres, ±3σ truncated,
+zero-padded boundaries), then rescale so the smoothed area equals the
+input area. Used to filter sub-meter Hilbert-transform noise out of the
+τ/τ₀ profile while preserving the macroscopic crest speed-up. Returns
+a copy; does not modify input.
+"""
+function gaussian_smooth_mass_conserving(h::Vector{Float64}, sigma::Float64,
+                                          dx::Float64)
+    n = length(h)
+    sigma > 0 || return copy(h)
+    half_w = max(1, ceil(Int, 3 * sigma / dx))
+    inv2sig2 = 1.0 / (2 * sigma * sigma)
+    kernel = Float64[exp(-((i * dx)^2) * inv2sig2) for i in -half_w:half_w]
+    kernel ./= sum(kernel)
+    out = zeros(Float64, n)
+    @inbounds for i in 1:n
+        s = 0.0
+        for k in -half_w:half_w
+            ji = i + k
+            if 1 <= ji <= n
+                s += kernel[k + half_w + 1] * h[ji]
+            end
+        end
+        out[i] = s
+    end
+    area_in  = sum(h)
+    area_out = sum(out)
+    if area_out > 1e-15
+        out .*= area_in / area_out
+    end
+    return out
+end
+
+"""
     lee_separation_mask(x::Vector, zb::Vector; slope=0.4,
                         min_brink_drop=0.0) -> Vector{Bool}
 
@@ -234,11 +328,49 @@ function compute_wind_shear!(state::CshoreState, config::CshoreConfig,
         apply_wet_mask!(zb_eff, swl)
     end
 
+    # Choose α, β based on shear_method.
+    α, β = if cfg_ws.shear_method == :aeolis_kroy
+        # AEOLIS-style: self-consistent (α, β) from Kroy 2002 implicit
+        # solve. Roughness z0 is taken from the surface-D50 weighting
+        # (the same path the aeolian kernel uses), with a fallback to
+        # 2/30 · sediment.d50 if the active layer hasn't been populated.
+        nf = nfractions(config.multifraction)
+        d50_local = if nf > 0
+            d_k_sum = 0.0
+            w_sum   = 0.0
+            for k in 1:nf
+                w = sum(view(state.active_frac, 1:jmax, k)) / max(jmax, 1)
+                d_k_sum += w * config.multifraction.grain_sizes[k]
+                w_sum   += w
+            end
+            w_sum > 0 ? d_k_sum / w_sum : config.sediment.d50
+        else
+            config.sediment.d50
+        end
+        z0 = max(2.0 / 30.0 * d50_local, 1e-6)
+        α_ae, β_ae = aeolis_kroy_alpha_beta(cfg_ws.aeolis_length_scale, z0)
+        α_ae, β_ae
+    else
+        # DUNA-style: hardcoded user-specified (α, β).
+        cfg_ws.kroy_alpha, cfg_ws.kroy_beta
+    end
+
     # Kroy shear perturbation
     tau = kroy_shear_perturbation(collect(x), zb_eff;
-                                   alpha = cfg_ws.kroy_alpha,
-                                   beta  = cfg_ws.kroy_beta,
+                                   alpha = α, beta = β,
                                    clamp_floor = cfg_ws.tau_clamp_floor)
+
+    # Optional Gaussian smoothing of τ/τ₀ (filters Hilbert-transform
+    # grid-noise spikes; mass-conserving rescale).
+    if cfg_ws.tau_smooth_sigma > 0
+        dx = state.xb[2] - state.xb[1]
+        tau = gaussian_smooth_mass_conserving(tau, cfg_ws.tau_smooth_sigma, dx)
+        # The smoothing can drift below the floor at deep lee zones; reapply.
+        @inbounds for j in 1:length(tau)
+            tau[j] = max(tau[j], cfg_ws.tau_clamp_floor)
+        end
+    end
+
     @inbounds for j in 1:jmax
         state.tau_perturbation[j] = tau[j]
     end
