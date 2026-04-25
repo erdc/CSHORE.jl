@@ -638,9 +638,13 @@ Top-level configuration for IAEOLIAN=1.
 - `fetch_critical_a::Float64 = 4.38`, `fetch_critical_b::Float64 = -8.23` —
   Delgado-Fernández (2011): `Fc = a·u_w + b`. Below `Fc`, flux is
   reduced by `sin(π·F/2Fc)`.
-- `runup_buffer::Float64 = 0.0` — m above SWL, the elevation cutoff
-  defining the seaward edge of the dry beach. Phase 2 may replace this
-  with a Stockdon-runup-line tracker.
+- `runup_buffer::Float64 = 0.0` — optional elevation offset (m) added
+  above CSHORE's own runup tracker when defining the seaward edge of
+  the dry beach. The base runup node is taken directly from CSHORE:
+  `state.jdry` when `IOVER=1` (post-swash) or `state.jswl` when
+  `IOVER=0`. No parametric runup formula is applied on top — the
+  wave-model output is taken as fact. Leave at 0 unless you want a
+  safety margin above the wet/dry boundary.
 - `saturation_length::Float64 = 5.0` — Q(x) approaches local capacity as
   `Q = Q_cap · (1 - exp(-x_active/L_sat))`. Wind blowing over a long
   uniform sand surface saturates within a few meters; downwind of that

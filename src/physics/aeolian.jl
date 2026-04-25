@@ -147,17 +147,14 @@ function step_aeolian!(state::CshoreState, config::CshoreConfig,
         # ------------------------------------------------------------
         # 1. Identify the dry-beach (active) zone vs the trap zone
         # ------------------------------------------------------------
+        # Seaward edge of the truly-dry beach is taken directly from
+        # CSHORE's own tracker — `state.jdry` when IOVER=1 (post-swash
+        # march), `state.jswl` otherwise. No Stockdon-style parametric
+        # formula is layered on top: we trust whatever the wave model
+        # said. See `_aeolian_runup_node` for full source priority.
         swl = _aeolian_interp(bc.swlbc, bc.timebc, state.time)
-        z_dry = swl + cfg.runup_buffer
-
-        # First dry cell from waterline landward (cell where z > swl + buffer)
-        i_runup = 0
-        @inbounds for j in 1:jmax
-            if state.zb[j, l] > z_dry
-                i_runup = j; break
-            end
-        end
-        i_runup == 0 && continue   # entire profile is below SWL → no dry beach
+        i_runup = _aeolian_runup_node(state, config, l, swl)
+        i_runup == 0 && continue   # no usable dry-beach line
 
         # Vegetation contour: first cell where the trapping model gives η > 0.
         # For ContourTrap this is z >= z_contour. Marks the seaward edge of
@@ -484,6 +481,56 @@ function _apply_triangular_deposit!(state::CshoreState, cfg::AeolianConfig,
         state.ae_loss_landward += residual_overflow
     end
     return nothing
+end
+
+"""
+    _aeolian_runup_node(state, config, l, swl) -> Int
+
+Return the seaward index of the truly-dry beach (the first cell at or
+landward of CSHORE's runup line, plus an optional `runup_buffer`
+elevation offset). Returns 0 when no dry cells exist.
+
+Source: CSHORE's own wet/dry tracker, taken as fact (no Stockdon-style
+parametric formula on top):
+
+  • If `IOVER=1`: `state.jdry` — set by the wet/dry / overtopping march
+    (PROBWD wave-by-wave swash), gives the seaward edge of the truly
+    dry zone after accounting for swash uprush.
+  • If `IOVER=0`: `state.jswl[l]` — the still-water-level crossing node.
+    The wet/dry march never runs in this mode, so SWL itself is the best
+    available runup proxy.
+
+`runup_buffer` (default 0) is an extra elevation buffer above the cell
+returned by the source above. For most users, leave it at 0 and trust
+the wave model.
+"""
+function _aeolian_runup_node(state::CshoreState, config::CshoreConfig,
+                              l::Int, swl::Float64)
+    cfg = config.aeolian
+    cfg === nothing && return 0
+    jmax = state.jmax[l]
+
+    # Pick the CSHORE-supplied node: jdry when the swash march ran, jswl
+    # otherwise.
+    j_src = if config.options.iover == 1 && state.jdry > 0 && state.jdry <= jmax
+        state.jdry
+    elseif state.jswl[l] > 0 && state.jswl[l] <= jmax
+        state.jswl[l]
+    else
+        return 0
+    end
+
+    # Optional elevation buffer above the source cell.
+    if cfg.runup_buffer <= 0
+        return j_src
+    end
+    z_target = state.zb[j_src, l] + cfg.runup_buffer
+    @inbounds for j in j_src:jmax
+        if state.zb[j, l] >= z_target
+            return j
+        end
+    end
+    return jmax
 end
 
 """
