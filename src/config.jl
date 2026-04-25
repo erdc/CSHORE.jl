@@ -641,6 +641,16 @@ Top-level configuration for IAEOLIAN=1.
 - `runup_buffer::Float64 = 0.0` — m above SWL, the elevation cutoff
   defining the seaward edge of the dry beach. Phase 2 may replace this
   with a Stockdon-runup-line tracker.
+- `saturation_length::Float64 = 5.0` — Q(x) approaches local capacity as
+  `Q = Q_cap · (1 - exp(-x_active/L_sat))`. Wind blowing over a long
+  uniform sand surface saturates within a few meters; downwind of that
+  ramp, the bed is in **bypass** (entrainment ≡ deposition, no net Δz).
+  Only the upwind portion (within `L_sat`) shows actual erosion.
+- `dune_decay_length::Float64 = 5.0` — exponential length scale over which
+  the saturated flux deposits inside the trap zone:
+  `Q(x) = Q_in · exp(-η · Δx / L_dune)`. Concentrates deposition at the
+  seaward edge of the trap zone → produces a localized dune-shaped
+  deposit rather than a uniform veneer over the whole back-beach.
 - `dt_aeolian_max::Float64 = Inf` — sub-step cap (s). When the BC window
   is long, the kernel sub-steps to keep bed change per step bounded.
   `Inf` = single integration over the full BC window.
@@ -656,6 +666,8 @@ Base.@kwdef struct AeolianConfig
     fetch_critical_a::Float64 = 4.38
     fetch_critical_b::Float64 = -8.23
     runup_buffer::Float64 = 0.0
+    saturation_length::Float64 = 5.0
+    dune_decay_length::Float64 = 5.0
     dt_aeolian_max::Float64 = Inf
 end
 

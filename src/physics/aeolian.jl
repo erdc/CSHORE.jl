@@ -228,94 +228,120 @@ function step_aeolian!(state::CshoreState, config::CshoreConfig,
         end
 
         # ------------------------------------------------------------
-        # 4. Bed-change application — DRT-style bulk transport
+        # 4. Saturated-flux Exner march
         # ------------------------------------------------------------
-        # Source: each active-beach cell donates its capacity (uniform DRT
-        # treatment). Sink: the trap zone (or domain edge if no trap).
-        # We compute the total transported mass per fraction, distribute the
-        # erosion uniformly over the active beach, and dispose at the trap.
-        n_active = active_hi - active_lo + 1
-        if n_active <= 0; continue; end
+        # Build a 1D advection-deposition transport equation. Track per-
+        # fraction load q_k (m²/s sand-vol) along the wind direction,
+        # cell by cell. At each cell:
+        #
+        #   • Active beach (bare, between runup and trap):
+        #         Q approaches local capacity Q_cap with saturation length
+        #         L_sat:  Q' = Q + (Q_cap - Q) · (1 - exp(-Δx/L_sat))
+        #     If Q < Q_cap: net erosion (the bed supplies the deficit).
+        #     If Q ≥ Q_cap: net zero — the bypass condition.
+        #
+        #   • Trap zone (above contour, with onshore wind):
+        #         Q decays as  Q' = Q · exp(-η · Δx / L_dune)
+        #     Mass lost from Q is deposited in this cell.
+        #
+        #   • Wet zone (below runup, with offshore wind):
+        #         Q decays as  Q' = Q · exp(-Δx / L_dune)
+        #     (vegetation isn't relevant in the wet bed; the wave bed
+        #      eats the deposit on the next BC window.)
+        #
+        # Bed change per cell:  Δz = -(Q_out - Q_in) · dt / (dx · sporo1).
+        # Q_out > Q_in → erosion. Q_out < Q_in → deposition. Q_out = Q_in →
+        # bypass (no net change, which is what the user wants on uniform
+        # sand surfaces).
+        L_sat  = cfg.saturation_length
+        L_dune = cfg.dune_decay_length
+        inv_dx_sporo = 1.0 / (dx * sporo1)
 
-        # Total volume flux per fraction integrated across the active beach.
-        # With DRT's "bulk" interpretation, the entire active zone supplies
-        # at its capacity rate (this is a strong assumption — Phase 2 will
-        # replace with a saturated-flux Exner solver).
+        # Determine march direction & starting load.
+        # Onshore wind: march from `active_lo` landward to `jmax`. Anything
+        # leaving at j = jmax is recorded as landward loss.
+        # Offshore wind: start at the most landward dry cell (or active_hi
+        # if there's a trap; we don't entrain inside the trap zone with
+        # offshore wind — vegetation roots hold the bed). March seaward,
+        # crossing the active beach (entrainment), then into the wet zone
+        # (deposition), and finally exit at j = 1 if anything is still
+        # airborne.
+        if onshore
+            j_first = max(1, active_lo)
+            march_step = +1
+            j_last = jmax
+        else
+            # Start at the seaward edge of the trap zone if it exists,
+            # else at the landward boundary; this is the upwind boundary
+            # for offshore wind.
+            j_first = i_trap_start <= jmax ? i_trap_start - 1 : jmax
+            j_first = clamp(j_first, 1, jmax)
+            march_step = -1
+            j_last = 1
+        end
+
+        # Initialize per-fraction load
+        @inbounds q_k = zeros(nf)
+
+        @inbounds j = j_first
+        while true
+            in_active = active_lo <= j <= active_hi
+            in_trap   = !in_active && (j >= i_trap_start)
+            below_runup = j < active_lo
+
+            for k in 1:nf
+                if in_active
+                    qcap = state.qae_k[j, k]
+                    # Saturating ramp toward local capacity
+                    q_new = q_k[k] + (qcap - q_k[k]) * (1.0 - exp(-dx / L_sat))
+                    dz = -(q_new - q_k[k]) * dt * inv_dx_sporo  # neg = erosion
+                    state.zb[j, l] += dz
+                    state.ae_dz[j] += dz / dt
+                    q_k[k] = q_new
+                elseif in_trap && onshore
+                    eta = trap_efficiency(cfg.trapping, j, state, l)
+                    q_new = q_k[k] * exp(-eta * dx / L_dune)
+                    dz = -(q_new - q_k[k]) * dt * inv_dx_sporo  # pos = deposition
+                    state.zb[j, l] += dz
+                    state.ae_dz[j] += dz / dt
+                    q_k[k] = q_new
+                elseif below_runup && !onshore
+                    q_new = q_k[k] * exp(-dx / L_dune)
+                    dz = -(q_new - q_k[k]) * dt * inv_dx_sporo
+                    state.zb[j, l] += dz
+                    state.ae_dz[j] += dz / dt
+                    q_k[k] = q_new
+                else
+                    # Bypass cell: no change to load, no bed change.
+                    # (e.g. trap zone with offshore wind, or anywhere a
+                    #  zone we don't model traverses.)
+                end
+            end
+
+            # Total flux at this cell after the update (diagnostic)
+            qtot = 0.0
+            for k in 1:nf; qtot += q_k[k]; end
+            state.qae[j] = qtot
+
+            # Step
+            if (march_step == +1 && j == j_last) ||
+               (march_step == -1 && j == j_last)
+                break
+            end
+            j += march_step
+        end
+
+        # Anything still airborne at the downwind edge exits the domain
+        q_residual = 0.0
         @inbounds for k in 1:nf
-            q_avg_k = 0.0
-            for j in active_lo:active_hi
-                q_avg_k += state.qae_k[j, k]
-            end
-            q_avg_k /= n_active                              # m²/s per cell
-
-            # Erosion volume per active cell over dt (m³/m alongshore)
-            vol_per_cell = q_avg_k * dt                      # sand vol / cell-width
-            # Convert to bed-elevation change including pore space
-            dz_per_cell = vol_per_cell / sporo1              # m
-            for j in active_lo:active_hi
-                state.zb[j, l] -= dz_per_cell
-                state.ae_dz[j] -= dz_per_cell / dt           # rate, m/s
-            end
-
-            # Total volume removed from active beach (m³/m alongshore)
-            vol_removed = vol_per_cell * n_active            # m²/m × n_cells = m³/m
-
-            # ---- Disposal ----
-            if onshore
-                # Wind blowing landward → deposit in trap zone, or lose at
-                # landward edge if no trap.
-                if i_trap_start <= jmax
-                    # Distribute over trap cells weighted by trap efficiency.
-                    eta_sum = 0.0
-                    for j in i_trap_start:jmax
-                        eta_sum += trap_efficiency(cfg.trapping, j, state, l)
-                    end
-                    if eta_sum > 0
-                        for j in i_trap_start:jmax
-                            eta = trap_efficiency(cfg.trapping, j, state, l)
-                            if eta > 0
-                                share = eta / eta_sum
-                                state.zb[j, l] += share * vol_removed / sporo1
-                                state.ae_dz[j] += share * vol_removed / sporo1 / dt
-                            end
-                        end
-                    else
-                        # Trap exists but η = 0 everywhere — deposit at first cell
-                        state.zb[i_trap_start, l] += vol_removed / sporo1
-                        state.ae_dz[i_trap_start] += vol_removed / sporo1 / dt
-                    end
-                else
-                    # No trap → mass exits landward
-                    state.ae_loss_landward += vol_removed
-                end
-            else
-                # Offshore wind → deposit just seaward of the active zone
-                # (in the swash / wet bed). To avoid concentrating an entire
-                # beach's worth of sand into a single cell, we spread the
-                # deposit over a small exponential decay length seaward of
-                # active_lo (default 5 m, ~5 grid cells at dx=1 m). Anything
-                # outside the seaward boundary becomes the seaward loss term.
-                decay_len = 5.0      # m — Phase 2 hook: expose as parameter
-                # Build exponential weights at cells [active_lo-1, active_lo-2, ...]
-                # going seaward; weight = exp(-Δx/decay_len).
-                wsum = 0.0
-                jstart = active_lo - 1
-                jend   = max(1, active_lo - max(3, ceil(Int, 3 * decay_len / dx)))
-                for j in jstart:-1:jend
-                    Δx = (active_lo - j) * dx
-                    wsum += exp(-Δx / decay_len)
-                end
-                if wsum > 0
-                    for j in jstart:-1:jend
-                        Δx = (active_lo - j) * dx
-                        share = exp(-Δx / decay_len) / wsum
-                        state.zb[j, l] += share * vol_removed / sporo1
-                        state.ae_dz[j] += share * vol_removed / sporo1 / dt
-                    end
-                else
-                    state.ae_loss_seaward += vol_removed
-                end
-            end
+            q_residual += q_k[k]
+        end
+        # Convert flux (m²/s) × dt → m³/m alongshore
+        residual_vol = q_residual * dt
+        if onshore
+            state.ae_loss_landward += residual_vol
+        else
+            state.ae_loss_seaward  += residual_vol
         end
     end
 
