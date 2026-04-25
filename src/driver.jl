@@ -703,6 +703,18 @@ function transform_waves!(state::CshoreState, config::CshoreConfig,
         end
 
     # ---- J = 1: seaward boundary setup (lines 422-498) ----------------
+    # Wave-energy-flux march termination requires a non-zero boundary energy
+    # to step at all (the predictor at line 788 aborts when efsta[1] ≤ 0).
+    # When the user prescribes Hrms=0 (e.g. a fluvial case forced only by
+    # ICURRENT/ITIDE), we floor Hrms[1] to a tiny non-zero value to keep
+    # the march alive. The resulting sigt across the profile stays well
+    # below SIGT_NOWAVE, so the longshore-momentum solver dispatches to
+    # the wave-bypass quadratic-friction branch and the bed-shear / transport
+    # remain effectively current-only. Without this floor, the entire march
+    # aborts at j=1 and no landward state is computed at all.
+    if state.hrms[1] < 1e-5
+        state.hrms[1] = 1e-5
+    end
     state.sigma[1]  = state.hrms[1] / SQR8
     state.h[1]      = state.wsetup[1] + state.swldep[1, l]
     state.sigsta[1] = state.sigma[1] / state.h[1]
@@ -1063,76 +1075,107 @@ function transform_waves!(state::CshoreState, config::CshoreConfig,
         state.asymmetry[i] = as_
         if iangle == 1
             state.vstd[i] = sigt * abs(state.stheta[i])
-            # Longshore momentum balance (FORTRAN lines 586-602):
+            # Longshore momentum balance:
             #   tbysta = -dSxy/dx + twysta - h*detady  (+ veg attenuation)
-            #   gby    = tbysta / (fb2 * cp^2/g * sigsta^2)
-            # The refraction correction clamps dSxy to 0 where it would
-            # oppose the incoming wave direction (FORTRAN 588-591).
-            if i > 1 && state.fb2[i, l] > 0.0 && sigt > 1e-10
-                # ICURRENT=1: at the first valid cell, back-solve detady_now
-                # from the user-prescribed offshore alongshore current vbc_now,
-                # then carry that detady through every subsequent node.
-                # Done here (not in step_bc_window!) because it depends on the
-                # local wave kinematics (sigt, cp, sigsta, fb2, sxysta) that
-                # are only known after transform_waves! has reached this cell.
-                if config.options.icurrent == 1 && !state.icurrent_solved[l]
-                    sigt_ref = sigt
-                    if sigt_ref > 1e-10
-                        vsigt_target = state.vbc_now / sigt_ref
-                        gby_target = gby_from_vsigt(state.ctheta[i],
-                                                    state.stheta[i],
-                                                    vsigt_target)
-                        # Veg attenuation factor (mirrors forward path below)
-                        vegcv = 1.0
-                        if config.options.iveg >= 1 && config.vegetation !== nothing
-                            veg = config.vegetation
-                            vh = size(state.vegh, 1) > 0 ? state.vegh[i, l] : veg.vegh[i, l]
-                            dumh = min(vh, state.h[i])
-                            vegcv = 1.0 + dumh * veg.vegfb[i, l]
-                        end
-                        dum3_ref = state.cp[i]^2 / GRAV
-                        tbysta_target = gby_target * vegcv *
-                                        state.fb2[i, l] * dum3_ref * state.sigsta[i]^2
-                        # Wave + wind contributions to tbysta at this cell
-                        dsxy_ref = state.sxysta[i] - state.sxysta[i - 1]
-                        if state.stheta[i] * dsxy_ref > 0.0; dsxy_ref = 0.0; end
-                        tbysta_wave_wind = -dsxy_ref / dx + state.twysta
-                        # Solve for detady so tbysta = tbysta_target:
-                        #   tbysta_wave_wind - h*detady = tbysta_target
-                        h_ref = state.h[i]
-                        if h_ref > 1e-6
-                            state.detady_now = (tbysta_wave_wind - tbysta_target) / h_ref
-                            state.icurrent_solved[l] = true
-                        end
-                    end
-                end
+            #
+            # Two branches based on whether wave action is significant:
+            # ─── wave-driven (sigt > SIGT_NOWAVE) ──────────────────────
+            #   Use the FORTRAN-parity Gaussian-friction closure (vstgby).
+            #   gby = tbysta / (fb2 * cp²/g * sigsta²); vmean = vstgby·sigt.
+            # ─── current-only (sigt ≤ SIGT_NOWAVE) ─────────────────────
+            #   Wave bottom shear → 0, so the Gaussian closure degenerates
+            #   (vmean = vsigt·sigt → 0). Fall back to plain quadratic-
+            #   friction open-channel closure:  tbysta = (fb2/2)·V·|V|·vegcv
+            #   ⇒ V = sign(tbysta)·√(2·|tbysta| / (fb2·vegcv)).
+            #   This makes ICURRENT=1 / ITIDE=1 work in fluvial / tidal-
+            #   channel cases with no waves at the boundary.
+            #
+            # Threshold: 1e-3 m/s of wave-RMS orbital velocity. Below this,
+            # the wave contribution to bed shear is negligible compared to
+            # any imposed/longshore current.
+            SIGT_NOWAVE = 1e-3
+            wave_driven = sigt > SIGT_NOWAVE
 
+            if i > 1 && state.fb2[i, l] > 0.0
+                # Common forcing terms (wave radstress + wind)
                 dsxy = state.sxysta[i] - state.sxysta[i - 1]
                 if state.stheta[i] * dsxy > 0.0; dsxy = 0.0; end
-                tbysta_i = -dsxy / dx + state.twysta
-                if config.options.itide == 1 || config.options.icurrent == 1
-                    tbysta_i -= state.h[i] * state.detady_now
-                end
-                dum3 = state.cp[i]^2 / GRAV
-                gby_raw = tbysta_i / (state.fb2[i, l] * dum3 * state.sigsta[i]^2)
-                # Vegetation attenuation of longshore friction (FORTRAN 597-602)
+                tbysta_wave_wind = -dsxy / dx + state.twysta
+
+                # Vegetation attenuation factor (1.0 when no vegetation)
+                vegcv = 1.0
                 if config.options.iveg >= 1 && config.vegetation !== nothing
                     veg = config.vegetation
                     vh = size(state.vegh, 1) > 0 ? state.vegh[i, l] : veg.vegh[i, l]
                     dumh = min(vh, state.h[i])
                     vegcv = 1.0 + dumh * veg.vegfb[i, l]
-                    gby_raw /= vegcv
                 end
-                state.gby[i] = gby_raw
+
+                # ICURRENT=1: back-solve detady_now at the first valid cell
+                # using whichever closure is appropriate for this node.
+                if config.options.icurrent == 1 && !state.icurrent_solved[l]
+                    tbysta_target = if wave_driven
+                        # Wave-driven Gaussian closure inversion
+                        vsigt_target = state.vbc_now / sigt
+                        gby_target = gby_from_vsigt(state.ctheta[i],
+                                                    state.stheta[i],
+                                                    vsigt_target)
+                        dum3_ref = state.cp[i]^2 / GRAV
+                        gby_target * vegcv *
+                            state.fb2[i, l] * dum3_ref * state.sigsta[i]^2
+                    else
+                        # Current-only quadratic-friction inversion
+                        # tbysta = (fb2/2) · V·|V| · vegcv
+                        0.5 * state.fb2[i, l] * vegcv *
+                            state.vbc_now * abs(state.vbc_now)
+                    end
+                    h_ref = state.h[i]
+                    if h_ref > 1e-6
+                        state.detady_now = (tbysta_wave_wind - tbysta_target) / h_ref
+                        state.icurrent_solved[l] = true
+                    end
+                end
+
+                # Forward solve at this node
+                tbysta_i = tbysta_wave_wind
+                if config.options.itide == 1 || config.options.icurrent == 1
+                    tbysta_i -= state.h[i] * state.detady_now
+                end
                 state.tbysta[i] = tbysta_i
+
+                if wave_driven
+                    # Existing FORTRAN-parity closure
+                    dum3 = state.cp[i]^2 / GRAV
+                    gby_raw = tbysta_i / (state.fb2[i, l] * dum3 * state.sigsta[i]^2)
+                    if vegcv != 1.0
+                        gby_raw /= vegcv
+                    end
+                    state.gby[i] = gby_raw
+                    usigt = state.usta[i]
+                    vsigt = longshore_vstgby(state.ctheta[i], usigt,
+                                             state.stheta[i], state.gby[i])
+                    state.vmean[i] = vsigt * sigt
+                    state.vsta[i] = vsigt
+                else
+                    # Wave-bypass: open-channel quadratic-friction closure.
+                    # tbysta = (fb2/2)·V·|V|·vegcv ⇒ V = sign(tbysta)·√(2·|tbysta|/(fb2·vegcv))
+                    cf2 = state.fb2[i, l] * vegcv
+                    if cf2 > 1e-12 && abs(tbysta_i) > 1e-15
+                        state.vmean[i] = sign(tbysta_i) *
+                                         sqrt(2.0 * abs(tbysta_i) / cf2)
+                    else
+                        state.vmean[i] = 0.0
+                    end
+                    state.gby[i]  = 0.0   # not meaningful here
+                    state.vsta[i] = 0.0   # wave-normalized velocity n/a
+                end
             else
                 state.gby[i] = 0.0
                 state.tbysta[i] = 0.0
+                state.vmean[i] = 0.0
+                state.vsta[i] = 0.0
             end
-            usigt = state.usta[i]
-            vsigt = longshore_vstgby(state.ctheta[i], usigt, state.stheta[i], state.gby[i])
-            state.vmean[i] = vsigt * sigt
-            state.vsta[i] = vsigt
+
             # Longshore water flux (FORTRAN line 577): QWY += RQ*sin(theta)
             if iroll == 1
                 state.qwy += state.rq[i] * state.stheta[i]

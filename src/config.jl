@@ -572,7 +572,18 @@ Base.@kwdef struct CshoreConfig
     snow::Union{Nothing, SnowConfig} = nothing
     diffusion::Union{Nothing, DiffusionConfig} = nothing
     # Wave breaking / stability (FORTRAN /WBREAK/ + /CONSTA/ — mostly constants)
-    gamma::Float64 = 0.78         # breaker index
+    gamma::Float64 = 0.78         # breaker index (used as fallback when ruessink is off)
+    # When `gamma_method == :ruessink2003`, replace the constant breaker index
+    # with the Ruessink, Walstra & Southgate (2003) kh-dependent form
+    #   γ(kh) = clamp(γ_a · kh + γ_b, γ_min, γ_max)
+    # which yields a smaller γ in shallow water (more breaking) and larger γ
+    # in deep water.  Defaults match RWS2003 Eq. 7 with sensible saturation
+    # limits.  `:constant` reproduces the FORTRAN behaviour exactly.
+    gamma_method::Symbol = :constant
+    gamma_a::Float64 = 0.76        # RWS2003 slope on kh
+    gamma_b::Float64 = 0.29        # RWS2003 intercept
+    gamma_min::Float64 = 0.35
+    gamma_max::Float64 = 0.90
     sismax::Float64 = 1.0
     # Morphology stability (Julia-port-only; mirrors Python max_dzb_per_step)
     max_dzb_per_step::Float64 = 0.1
