@@ -116,7 +116,7 @@ function _next_iprofl(t::InfileTokens)
 end
 
 """
-    read_infile(path::AbstractString) -> CshoreConfig
+    read_infile(path::AbstractString; strict=true, extensions=nothing) -> CshoreConfig
 
 Parse a FORTRAN CSHORE USACE `.infile` and return a validated `CshoreConfig`.
 
@@ -126,24 +126,45 @@ semantics matching FORTRAN's `READ(11, *)`.
 
 The parser is **tolerant** of common writer conventions:
 - Inline annotations like `  1   ->ILINE` are stripped
-- Extra trailing numeric tokens on a line flow into the next read (the
-  `CshoreInput.jl` writer in cshore-permafrost writes 3 columns for the
-  first bathymetry point and 4 columns for EFFB/EFFF/SLP[/SLPOT])
-- Header lines are captured verbatim in the returned config
+- Extra trailing numeric tokens on a line flow into the next read
+- Header lines are captured verbatim
 
-**Strict validation**: after parsing, the `CshoreConfig` is validated. If the
-file sets any flag whose corresponding subroutine has not yet been ported
-(IOVER=1, IPERM=1, IVEG>0, IPROFL=2, etc.), this function errors with a
-message pointing at the specific unsupported feature.
+## Keyword arguments
+
+- `strict=true` — when `false`, flags that are out-of-scope in CSHORE.jl
+  (e.g. `IPOND=1`, `IWTRAN=1`, `ISEDAV=2`, `IWEIBULL=1`) are zeroed with a
+  `@warn` instead of throwing. Use this when parsing ERDC CSHORE infiles from
+  the field that may enable features not supported here. Supported flags
+  (IOVER, IPERM, IVEG, IROLL, IWCINT, ITIDE, IWIND) always work regardless.
+- `extensions` — an optional `Dict{Symbol,Any}` that injects CSHORE.jl-native
+  configuration not expressible in the FORTRAN .infile format:
+  ```julia
+  cfg = read_infile("run.infile"; strict=false,
+        extensions=Dict(
+            :multifraction => MultifractionConfig(
+                grain_sizes=[0.15e-3, 0.30e-3, 0.60e-3],
+                initial_fractions=[0.3, 0.5, 0.2],
+                transport_formula=:size_adaptive),
+            :aeolian  => AeolianConfig(trapping=ContourTrap(z_contour=3.0)),
+            :thermal  => ThermalConfig(T_init=-5.0),
+            :diffusion => DiffusionConfig(),
+        ))
+  ```
+  Recognised keys: `:multifraction`, `:aeolian`, `:thermal`, `:diffusion`,
+  `:tidal`, `:current`, `:vegetation`, `:porous`.
 
 # Example
 
 ```julia
 cfg = read_infile("test/fixtures/simple.infile")
 state = run_simulation!(cfg; outfile="out.nc")
+
+# Parse a field infile that uses unsupported flags — zero them, continue:
+cfg = read_infile("field_run.infile"; strict=false)
 ```
 """
-function read_infile(path::AbstractString)
+function read_infile(path::AbstractString; strict::Bool=true,
+                     extensions::Union{Nothing,Dict}=nothing)
     isfile(path) || throw(ArgumentError("read_infile: file not found: $path"))
     t = _tokenize_infile(path)
 
@@ -405,6 +426,24 @@ function read_infile(path::AbstractString)
         agline=iline > 1 ? agline_vec : zeros(iline),
     )
 
+    # -------- Tolerant-mode flag fixup --------
+    # When strict=false, zero out-of-scope flags with warnings instead of
+    # letting validate() throw. Flags that CSHORE.jl now supports are left alone.
+    if !strict
+        if iwtran == 1
+            @warn "read_infile: IWTRAN=1 (landward water transmission) is not supported — setting IWTRAN=0"
+            iwtran = 0
+        end
+        if ipond == 1
+            @warn "read_infile: IPOND=1 (ridge-runnel ponded water) is not supported — setting IPOND=0"
+            ipond = 0
+        end
+        if isedav == 2
+            @warn "read_infile: ISEDAV=2 (wire mesh) is not supported — setting ISEDAV=0 (unlimited sand)"
+            isedav = 0
+        end
+    end
+
     # -------- Build CshoreConfig --------
     opt = OptionFlags(
         iprofl=iprofl, iangle=0, iroll=iroll, iwind=iwind, iperm=iperm,
@@ -431,18 +470,49 @@ function read_infile(path::AbstractString)
         w10=w10_arr, wangle=wangle_arr, windcd=windcd_arr,
     )
     grid = GridConfig(dx=dx, nn=max(20000, 2 * max_nb + 100), nl=iline)
-    cfg = CshoreConfig(
+
+    # Apply CSHORE.jl-native extensions from the `extensions` dict.
+    # These cover capabilities the FORTRAN .infile cannot express.
+    ext = extensions === nothing ? Dict() : extensions
+    multifraction = get(ext, :multifraction, MultifractionConfig())
+    aeolian       = get(ext, :aeolian,       nothing)
+    thermal       = get(ext, :thermal,       nothing)
+    diffusion     = get(ext, :diffusion,     nothing)
+    tidal_ext     = get(ext, :tidal,         nothing)
+    current_ext   = get(ext, :current,       nothing)
+    vegetation_ext = get(ext, :vegetation,   nothing)
+    porous_ext    = get(ext, :porous,        nothing)
+
+    # Auto-set flags when extensions inject active objects
+    if aeolian !== nothing && opt.iaeolian == 0
+        opt = OptionFlags(; (f => getfield(opt, f) for f in fieldnames(OptionFlags) if f != :iaeolian)...,
+                            iaeolian=1)
+    end
+    if tidal_ext !== nothing && opt.itide == 0
+        opt = OptionFlags(; (f => getfield(opt, f) for f in fieldnames(OptionFlags) if f != :itide)...,
+                            itide=1)
+    end
+    if current_ext !== nothing && opt.icurrent == 0
+        opt = OptionFlags(; (f => getfield(opt, f) for f in fieldnames(OptionFlags) if f != :icurrent)...,
+                            icurrent=1)
+    end
+
+    cfg = CshoreConfig(;
         options=opt,
         grid=grid,
         sediment=sed,
-        multifraction=MultifractionConfig(),
+        multifraction=multifraction,
         boundary=bc,
         bathymetry=bathy,
         gamma=gamma,
+        aeolian=aeolian,
+        thermal=thermal,
+        diffusion=diffusion,
+        tidal=tidal_ext !== nothing ? tidal_ext : nothing,
+        current=current_ext !== nothing ? current_ext : nothing,
+        vegetation=vegetation_ext,
+        porous=porous_ext,
     )
-    # Strict validation at parse time — catches unsupported flag
-    # combinations (IOVER=1, IPERM=1, IVEG>0, etc.) immediately with
-    # actionable error messages instead of waiting for run_simulation!.
     validate(cfg)
     return cfg
 end
