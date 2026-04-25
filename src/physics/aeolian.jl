@@ -159,20 +159,42 @@ function step_aeolian!(state::CshoreState, config::CshoreConfig,
         end
         i_runup == 0 && continue   # entire profile is below SWL → no dry beach
 
-        # Trap zone: cells where the trapping model gives η > 0. For ContourTrap
-        # this is z >= z_contour. We define `i_trap_start` as the seaward edge
-        # of the trap zone; cells j ∈ [i_runup, i_trap_start) form the
-        # "active beach" (entrainment-only zone).
-        i_trap_start = jmax + 1   # default: no trap, flux exits landward
+        # Vegetation contour: first cell where the trapping model gives η > 0.
+        # For ContourTrap this is z >= z_contour. Marks the seaward edge of
+        # the vegetated zone (and therefore the LANDWARD edge of the bare
+        # erodible beach).
+        i_contour_start = jmax + 1   # default: no contour → no vegetation
         @inbounds for j in i_runup:jmax
             if trap_efficiency(cfg.trapping, j, state, l) > 0.0
-                i_trap_start = j; break
+                i_contour_start = j; break
             end
         end
+
+        # Deposition zone start. Equals i_contour_start by default. With
+        # `veg_deposition_center > 0` (DRT MorphologyResolving's
+        # VegDepositionCenter) the deposition footprint is shifted landward
+        # of the vegetation contour by that many meters: cells in
+        # [i_contour_start, i_dep_start) become a vegetation-protected
+        # bypass zone (no entrainment, no deposition — wind passes through
+        # cleanly). Useful when the seaward vegetation edge marks where
+        # wind starts to slow but the actual sand-trapping (denser
+        # back-dune vegetation, higher canopy, etc.) sits further inland.
+        i_dep_start = i_contour_start
+        if i_contour_start <= jmax && cfg.veg_deposition_center > 0.0
+            x_dep_target = state.xb[i_contour_start] + cfg.veg_deposition_center
+            found = jmax + 1
+            @inbounds for j in i_contour_start:jmax
+                if state.xb[j] >= x_dep_target
+                    found = j; break
+                end
+            end
+            i_dep_start = found
+        end
+
         active_lo = i_runup
-        active_hi = min(i_trap_start - 1, jmax)
+        active_hi = min(i_contour_start - 1, jmax)
         if active_lo > active_hi
-            # Trap reaches to the runup line — no fetch
+            # Vegetation contour reaches to the runup line — no fetch / bare beach
             continue
         end
 
@@ -271,10 +293,11 @@ function step_aeolian!(state::CshoreState, config::CshoreConfig,
             march_step = +1
             j_last = jmax
         else
-            # Start at the seaward edge of the trap zone if it exists,
+            # Start at the seaward edge of the vegetated zone if it exists,
             # else at the landward boundary; this is the upwind boundary
-            # for offshore wind.
-            j_first = i_trap_start <= jmax ? i_trap_start - 1 : jmax
+            # for offshore wind. The veg-protected band between the contour
+            # and the deposition zone is bypass for offshore wind too.
+            j_first = i_contour_start <= jmax ? i_contour_start - 1 : jmax
             j_first = clamp(j_first, 1, jmax)
             march_step = -1
             j_last = 1
@@ -286,8 +309,11 @@ function step_aeolian!(state::CshoreState, config::CshoreConfig,
         @inbounds j = j_first
         while true
             in_active = active_lo <= j <= active_hi
-            in_trap   = !in_active && (j >= i_trap_start)
+            in_trap   = !in_active && (j >= i_dep_start)
             below_runup = j < active_lo
+            # Cells in [i_contour_start, i_dep_start) are vegetation-protected
+            # bypass — no entrainment, no deposition. Falls through to the
+            # final `else` branch below (q passes through unchanged).
 
             for k in 1:nf
                 if in_active

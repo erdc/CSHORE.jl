@@ -651,6 +651,17 @@ Top-level configuration for IAEOLIAN=1.
   `Q(x) = Q_in · exp(-η · Δx / L_dune)`. Concentrates deposition at the
   seaward edge of the trap zone → produces a localized dune-shaped
   deposit rather than a uniform veneer over the whole back-beach.
+- `veg_deposition_center::Float64 = 0.0` — cross-shore offset (m) shifting
+  the deposition zone landward of the vegetation contour. Mirrors the
+  `VegDepositionCenter` parameter from the DRT MorphologyResolving branch
+  (https://github.com/erdc/dune-response-tool/tree/MorphologyResolving):
+  deposition begins at `x_contour + veg_deposition_center` instead of
+  right at the contour. Cells between the contour and the offset
+  position act as a vegetation-protected bypass zone (no entrainment,
+  no deposition). Useful when the vegetation line marks where wind
+  starts to slow but actual sand trapping (e.g. by a denser back-dune)
+  occurs further inland. Set to 0 for DRT-main behaviour. Negative
+  values are not yet supported.
 - `dt_aeolian_max::Float64 = Inf` — sub-step cap (s). When the BC window
   is long, the kernel sub-steps to keep bed change per step bounded.
   `Inf` = single integration over the full BC window.
@@ -668,6 +679,7 @@ Base.@kwdef struct AeolianConfig
     runup_buffer::Float64 = 0.0
     saturation_length::Float64 = 5.0
     dune_decay_length::Float64 = 5.0
+    veg_deposition_center::Float64 = 0.0
     dt_aeolian_max::Float64 = Inf
 end
 
