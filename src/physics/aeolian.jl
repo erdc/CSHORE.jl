@@ -236,6 +236,19 @@ function step_aeolian!(state::CshoreState, config::CshoreConfig,
         end
 
         # ------------------------------------------------------------
+        # 1b. Optional wind-flow-over-topography update (IWINDSHEAR=1)
+        # ------------------------------------------------------------
+        # Builds state.tau_perturbation[j] (= τ/τ₀ at each cell) and
+        # state.lee_zone[j] (true inside lee separation bubbles). The
+        # per-fraction Kawamura entrainment below multiplies the local
+        # u* by √(τ/τ₀) so cells over the dune crest see speed-up and
+        # lee-shadowed cells see no transport. With IWINDSHEAR=0 the
+        # tau_perturbation array stays at 1.0 → uniform u*, FORTRAN
+        # parity preserved.
+        compute_wind_shear!(state, config, l, swl;
+                             wind_direction = onshore ? :onshore : :offshore)
+
+        # ------------------------------------------------------------
         # 2. Fetch & cross-shore projection
         # ------------------------------------------------------------
         beach_width = (active_hi - active_lo + 1) * dx
@@ -263,7 +276,13 @@ function step_aeolian!(state::CshoreState, config::CshoreConfig,
         @inbounds for j in active_lo:active_hi
             d50_local = _surface_d50(state, j, mf)
             z0 = max(cfg.z0_factor * d50_local, 1e-6)
-            ust = u10 * cfg.karman / log(cfg.z_meas / z0)
+            ust_uniform = u10 * cfg.karman / log(cfg.z_meas / z0)
+            # Apply per-cell shear-stress perturbation (IWINDSHEAR=1).
+            # τ_pert is 1.0 everywhere when IWINDSHEAR=0, so this is a
+            # no-op for FORTRAN-parity runs. In lee-separation cells the
+            # perturbation is 0 → ust = 0 → no transport (which is what
+            # we want — bubble shadow).
+            ust = ust_uniform * sqrt(state.tau_perturbation[j])
             state.ust[j] = ust
             # Per-cell moisture: dynamic when cfg.dry_time > 0, else
             # the static cfg.moisture from config.

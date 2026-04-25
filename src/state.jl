@@ -203,6 +203,13 @@ mutable struct CshoreState
     ae_t_last_wet::Vector{Float64}       # (nn,) seconds (model time) of last wetting
     ae_moisture::Vector{Float64}         # (nn,) current surface moisture M ∈ [0,1] (diag.)
 
+    # ----- Wind-flow-over-topography solver (IWINDSHEAR=1) ------------------
+    # Per-cell Kroy-Sauermann-Herrmann shear-stress perturbation factor
+    # τ/τ₀(x). With IWINDSHEAR=0, all entries stay at 1.0 (no perturbation).
+    # The aeolian kernel multiplies u* by √(τ/τ₀) per cell when active.
+    tau_perturbation::Vector{Float64}    # (nn,) τ/τ₀ at each cell
+    lee_zone::Vector{Bool}               # (nn,) true inside lee separation bubbles
+
     # ----- Iterative wave-current interaction (IWCINT_ALONG=1) ---------------
     # Alongshore-current contribution to the Doppler-shifted dispersion
     # `(σ - k⃗·U⃗)² = gk·tanh(kh)` requires `vmean` to be known when LWAVE
@@ -389,6 +396,8 @@ function initialize_state(config::CshoreConfig)
         0.0,                       # ae_loss_seaward  (cumulative, m³/m)
         fill(-Inf, nn),            # ae_t_last_wet (cells start "long-dry")
         zeros_nn(),                # ae_moisture (diagnostic)
+        ones(Float64, nn),         # tau_perturbation (no-perturbation default)
+        falses(nn),                # lee_zone
 
         # IWCINT_ALONG — iterative alongshore-current WCI scratch
         zeros_nn(),                # vmean_prev

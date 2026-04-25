@@ -54,6 +54,30 @@ Base.@kwdef struct OptionFlags
                             # Currently honored by SizeAdaptiveTransport and SvrTransport kernels.
                             # Use with ICURRENT=1 / ITIDE=1 / iangle=1 to get current-driven
                             # bank erosion in fluvial / tidal-channel cases.
+    iwindshear::Int = 0     # 0 = uniform u* over the dry beach (FORTRAN parity);
+                            # 1 = solve the Kroy-Sauermann-Herrmann shear-stress
+                            # perturbation over the local topography, mask out the
+                            # wet zone (max(zb, swl)), and apply a lee-separation
+                            # bubble downwind of brinks. Outputs τ/τ₀(x) per cell;
+                            # the aeolian kernel multiplies u* by √(τ/τ₀). Free
+                            # cost (O(N²) Hilbert convolution). Requires WindShearConfig.
+    # ---- Phase 3 placeholder flags (scaffolding present, full impl deferred) ----
+    iwave_aeolian_coupling::Int = 0   # 0 = off; 1 (planned) = couple swash/overwash
+                                      # to aeolian: when waves overwash a dune, the
+                                      # newly-exposed wet sand resets the moisture
+                                      # clock and becomes aeolian-active at the
+                                      # next dry tide. Currently emits a warning.
+    iwind_threshold_extras::Int = 0   # 0 = Belly-Johnson moisture only (current);
+                                      # 1 (planned) = AEOLIS-style threshold stack:
+                                      # sheltering by non-erodible (coarse) fractions
+                                      # via Raupach (1993), salt content (Nickling &
+                                      # Ecclestone), bed slope (Dyer 1986). Currently
+                                      # emits a warning.
+    iveg_dynamics::Int = 0            # 0 = static vegetation density (current);
+                                      # 1 (planned) = vegetation density evolves
+                                      # with sand burial (Buckley/Durán) and
+                                      # natural growth/dieback. Currently emits a
+                                      # warning.
     iaeolian::Int = 0       # 0 = no aeolian transport; 1 = enable wind-driven cross-shore
                             # transport on the dry beach (DRT-style Kawamura) with optional
                             # contour-based trapping. Requires AeolianConfig and a wind
@@ -758,6 +782,40 @@ Base.@kwdef struct AeolianConfig
 end
 
 """
+    WindShearConfig(; ...)
+
+Configuration for the wind-flow-over-topography solver (`IWINDSHEAR=1`).
+Uses the Kroy-Sauermann-Herrmann (2002) "minimal model" perturbation for
+1D, which is what DUNA also uses.
+
+- `kroy_alpha::Float64 = 3.0` — overall amplitude. Tunes how strongly
+  the local shear responds to bed-slope features. DUNA default 3.0.
+- `kroy_beta::Float64 = 0.2` — local-slope contribution weight. Controls
+  stoss-vs-lee asymmetry of the perturbation. DUNA default 0.2.
+- `tau_clamp_floor::Float64 = 0.1` — minimum allowed `τ/τ₀` (default 0.1).
+  Prevents unphysical negative shear when the Hilbert transform produces
+  large negative values in deep lee zones; the lee separation mask is the
+  proper handler for such cells.
+- `mask_bathymetry::Bool = true` — pass `max(zb, swl)` to the shear solver
+  rather than the raw bed. Submerged bars / scour holes don't generate
+  spurious shear bumps. Matches DUNA's `duna.m:113` convention.
+- `lee_slope::Float64 = 0.4` — recirculation-bubble slope (~22°). Cells
+  under a downwind plane projected from each landward-facing brink at
+  this slope have `τ` set to 0 (no transport).
+- `min_brink_drop::Float64 = 0.0` — only consider brinks where the bed
+  drops at least this much within ~5 cells downwind. Set to a small value
+  (e.g. 0.05 m) to filter out ripple-scale brinks.
+"""
+Base.@kwdef struct WindShearConfig
+    kroy_alpha::Float64 = 3.0
+    kroy_beta::Float64 = 0.2
+    tau_clamp_floor::Float64 = 0.1
+    mask_bathymetry::Bool = true
+    lee_slope::Float64 = 0.4
+    min_brink_drop::Float64 = 0.0
+end
+
+"""
     CshoreConfig
 
 Top-level immutable configuration. Constructed by `read_infile` from a FORTRAN
@@ -777,6 +835,7 @@ Base.@kwdef struct CshoreConfig
     tidal::Union{Nothing, TidalInput} = nothing
     current::Union{Nothing, CurrentInput} = nothing
     aeolian::Union{Nothing, AeolianConfig} = nothing
+    windshear::Union{Nothing, WindShearConfig} = nothing
     overtopping::OvertoppingConfig = OvertoppingConfig()
     thermal::Union{Nothing, ThermalConfig} = nothing
     thermal_bc::Union{Nothing, ThermalBoundaryTimeSeries} = nothing
@@ -944,6 +1003,30 @@ function validate(c::CshoreConfig)
     if c.aeolian !== nothing && c.options.iaeolian == 0
         @warn "AeolianConfig provided but iaeolian=0 — wind transport will NOT be applied. Set iaeolian=1 in OptionFlags to activate."
     end
+    c.options.iwindshear in (0, 1) || throw(ArgumentError(
+        "iwindshear must be 0 or 1 (got $(c.options.iwindshear))"))
+    if c.options.iwindshear == 1
+        c.windshear !== nothing || throw(ArgumentError(
+            "iwindshear=1 requires a WindShearConfig — pass windshear=WindShearConfig()"))
+        c.options.iaeolian == 1 || @warn(
+            "iwindshear=1 with iaeolian=0 — shear perturbation will be computed but never used (no aeolian transport active)")
+    end
+    # ---- Phase 3 placeholder flags ----
+    c.options.iwave_aeolian_coupling in (0, 1) || throw(ArgumentError(
+        "iwave_aeolian_coupling must be 0 or 1 (got $(c.options.iwave_aeolian_coupling))"))
+    c.options.iwave_aeolian_coupling == 1 && @warn(
+        "iwave_aeolian_coupling=1 is a Phase 3 scaffolding flag — full implementation pending. " *
+        "Set to 0 for current behaviour.")
+    c.options.iwind_threshold_extras in (0, 1) || throw(ArgumentError(
+        "iwind_threshold_extras must be 0 or 1 (got $(c.options.iwind_threshold_extras))"))
+    c.options.iwind_threshold_extras == 1 && @warn(
+        "iwind_threshold_extras=1 is a Phase 3 scaffolding flag — full implementation pending. " *
+        "Set to 0 for current behaviour.")
+    c.options.iveg_dynamics in (0, 1) || throw(ArgumentError(
+        "iveg_dynamics must be 0 or 1 (got $(c.options.iveg_dynamics))"))
+    c.options.iveg_dynamics == 1 && @warn(
+        "iveg_dynamics=1 is a Phase 3 scaffolding flag — full implementation pending. " *
+        "Set to 0 for current behaviour.")
     c.options.iv_transport in (0, 1) || throw(ArgumentError(
         "iv_transport must be 0 or 1 (got $(c.options.iv_transport))"))
     if c.options.iv_transport == 1

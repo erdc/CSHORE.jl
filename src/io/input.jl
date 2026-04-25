@@ -30,6 +30,8 @@ mutable struct InfileTokens
     header::Vector{String}   # verbatim comment lines from the header
     tokens::Vector{String}   # remaining numeric tokens (annotation-stripped)
     pos::Int                 # next token to consume (1-based)
+    erdc::Bool               # true if file uses `-->` ERDC-style annotations
+                             # (implies all bathymetry rows have 3 columns)
 end
 
 """
@@ -61,25 +63,44 @@ function _tokenize_infile(path::AbstractString)
     header = String[rstrip(raw_lines[1+i]) for i in 1:nlines]
 
     # Remaining lines → tokenized body
+    # Also detect ERDC `-->` style (double-dash arrow): those files write
+    # friction on the first bathymetry row too (3-column format throughout).
     body_lines = @view raw_lines[(2+nlines):end]
     tokens = String[]
+    erdc = false
     for line in body_lines
-        # Strip inline `->VARIABLE` annotations
-        cut = findfirst("->", line)
-        trimmed = cut === nothing ? line : line[1:first(cut)-1]
-        # Whitespace split; skip empty strings
+        erdc = erdc || occursin("-->", line)
+        cut = _annotation_start(line)
+        trimmed = cut === nothing ? line : line[1:cut-1]
         for t in split(trimmed)
             isempty(t) && continue
             push!(tokens, String(t))
         end
     end
-    return InfileTokens(header, tokens, 1)
+    return InfileTokens(header, tokens, 1, erdc)
+end
+
+"""
+Return the byte index of the start of an inline annotation (first `-` in `->`
+or `-->` sequences), or `nothing` if the line has no annotation.
+Handles both the CSHORE_USACE `->VAR` and ERDC CSHORE `-->VAR` styles.
+"""
+function _annotation_start(line::AbstractString)
+    # Find `->` anywhere on the line; walk back over any leading dashes so
+    # that `-->` is trimmed including the first `-`.
+    m = findfirst("->", line)
+    m === nothing && return nothing
+    pos = first(m)           # index of the first `-` in `->`
+    while pos > 1 && line[pos-1] == '-'
+        pos -= 1
+    end
+    return pos
 end
 
 """Return the first whitespace-separated token on `line`, or `nothing` if empty."""
 function _first_numeric_token(line::AbstractString)
-    cut = findfirst("->", line)
-    trimmed = cut === nothing ? line : line[1:first(cut)-1]
+    cut = _annotation_start(line)
+    trimmed = cut === nothing ? line : line[1:cut-1]
     for t in split(trimmed)
         isempty(t) || return String(t)
     end
@@ -336,6 +357,14 @@ function read_infile(path::AbstractString; strict::Bool=true,
     xpinp_cols = [Float64[] for _ in 1:iline]
     zpinp_cols = [Float64[] for _ in 1:iline]
 
+    # Vegetation raw arrays (per line); populated when iveg >= 1
+    vegcd_val  = 1.0
+    vegcdm_val = 1.0
+    vegn_cols  = [Float64[] for _ in 1:iline]  # stem density
+    vegb_cols  = [Float64[] for _ in 1:iline]  # blade width
+    vegd_cols  = [Float64[] for _ in 1:iline]  # stem height
+    vegh_cols  = [Float64[] for _ in 1:iline]  # canopy height
+
     for l in 1:iline
         if iline > 1
             yline_vec[l]  = _next_float(t)
@@ -347,19 +376,21 @@ function read_infile(path::AbstractString; strict::Bool=true,
             npinp_vec[l] = _next_int(t)
         end
 
-        # First bathymetry point: (x, z) — 2 cols. FORTRAN forces x=0 here.
+        # Bathymetry rows.
+        # Private CSHORE_USACE format: first row has 2 cols (x, z); subsequent rows have 3 (x, z, fw).
+        # ERDC CSHORE format (`-->` annotations): ALL rows have 3 cols (x, z, fw), including the first.
         xbinp_cols[l] = Vector{Float64}(undef, nb)
         zbinp_cols[l] = Vector{Float64}(undef, nb)
-        fbinp_cols[l] = Vector{Float64}(undef, nb)  # nb-1 segments, store nb with trailing zero
+        fbinp_cols[l] = Vector{Float64}(undef, nb)
         xbinp_cols[l][1] = _next_float(t)
         zbinp_cols[l][1] = _next_float(t)
+        if t.erdc
+            fbinp_cols[l][1] = _next_float(t)   # ERDC: fw on first row too
+        end
 
-        # Points 2..NBINP: (x, z, fw) — 3 cols (FORTRAN reads FBINP(J-1,L), so fw belongs to segment J-1)
-        # If ISEDAV has |·|>1 (wire mesh) there's an extra WMINP column — out of scope, but we
-        # consume it so the parser stays in sync.
         for j in 2:nb
-            xbinp_cols[l][j] = _next_float(t)
-            zbinp_cols[l][j] = _next_float(t)
+            xbinp_cols[l][j]   = _next_float(t)
+            zbinp_cols[l][j]   = _next_float(t)
             fbinp_cols[l][j-1] = _next_float(t)
             if abs(isedav) > 1
                 _next_float(t)   # WMINP (wire mesh flag) — unused
@@ -384,17 +415,34 @@ function read_infile(path::AbstractString; strict::Bool=true,
             end
         end
 
-        # Vegetation (if IVEG>=1) — consume tokens so we stay aligned, then
-        # validate() will reject the config.
+        # Vegetation (if IVEG>=1) — read into per-line raw arrays.
+        # FORTRAN reads (nb-1) segment values; we assign each to its seaward
+        # node and repeat the last value for the landward endpoint.
         if iveg >= 1
-            _next_float(t)  # VEGCD
+            vegcd_val  = _next_float(t)  # VEGCD
             if iveg == 3
-                _next_float(t)  # VEGCDM
+                vegcdm_val = _next_float(t)  # VEGCDM
             end
-            ncols = (iveg == 1 || iveg == 3) ? 4 : 3
-            for _ in 1:(nb - 1), _c in 1:ncols
-                _next_float(t)
+            has4 = (iveg == 1 || iveg == 3)   # 4-column (SPVEG BVEG DVEG HVEG) vs 3-column
+            vegn_l = Vector{Float64}(undef, nb)
+            vegb_l = Vector{Float64}(undef, nb)
+            vegd_l = Vector{Float64}(undef, nb)
+            vegh_l = Vector{Float64}(undef, nb)
+            for j in 1:(nb-1)
+                vegn_l[j] = _next_float(t)
+                vegb_l[j] = _next_float(t)
+                vegd_l[j] = _next_float(t)
+                vegh_l[j] = has4 ? _next_float(t) : vegd_l[j]
             end
+            # Repeat last segment value for the landward endpoint
+            vegn_l[nb] = vegn_l[nb-1]
+            vegb_l[nb] = vegb_l[nb-1]
+            vegd_l[nb] = vegd_l[nb-1]
+            vegh_l[nb] = vegh_l[nb-1]
+            vegn_cols[l] = vegn_l
+            vegb_cols[l] = vegb_l
+            vegd_cols[l] = vegd_l
+            vegh_cols[l] = vegh_l
         end
 
         # Dike (IPROFL==2) — consume tokens
@@ -415,6 +463,26 @@ function read_infile(path::AbstractString; strict::Bool=true,
         xbinp[1:nb, l] = xbinp_cols[l]
         zbinp[1:nb, l] = zbinp_cols[l]
         fbinp[1:nb, l] = fbinp_cols[l]
+    end
+
+    # -------- Build VegetationInput (if IVEG >= 1) --------
+    vegetation_in = if iveg >= 1
+        vegn_mat = zeros(Float64, max_nb, iline)
+        vegb_mat = zeros(Float64, max_nb, iline)
+        vegd_mat = zeros(Float64, max_nb, iline)
+        vegh_mat = zeros(Float64, max_nb, iline)
+        for l in 1:iline
+            nb = nbinp_vec[l]
+            vegn_mat[1:nb, l] = vegn_cols[l]
+            vegb_mat[1:nb, l] = vegb_cols[l]
+            vegd_mat[1:nb, l] = vegd_cols[l]
+            vegh_mat[1:nb, l] = vegh_cols[l]
+        end
+        VegetationInput(; vegcd=vegcd_val, vegcdm=vegcdm_val,
+                          vegn=vegn_mat, vegb=vegb_mat,
+                          vegd=vegd_mat, vegh=vegh_mat)
+    else
+        nothing
     end
 
     bathy = BathyInput(
@@ -510,7 +578,9 @@ function read_infile(path::AbstractString; strict::Bool=true,
         diffusion=diffusion,
         tidal=tidal_ext !== nothing ? tidal_ext : nothing,
         current=current_ext !== nothing ? current_ext : nothing,
-        vegetation=vegetation_ext,
+        # Merge: extension-supplied vegetation takes precedence; fall back
+        # to what was parsed from the infile (vegetation_in).
+        vegetation=vegetation_ext !== nothing ? vegetation_ext : vegetation_in,
         porous=porous_ext,
     )
     validate(cfg)
@@ -547,6 +617,7 @@ function build_config(; dx::Float64, bathymetry_x::Vector{Float64},
                        tidal::Union{Nothing,TidalInput}=nothing,
                        current::Union{Nothing,CurrentInput}=nothing,
                        aeolian::Union{Nothing,AeolianConfig}=nothing,
+                       windshear::Union{Nothing,WindShearConfig}=nothing,
                        rcrest::Float64=NaN,
                        diffusion::Union{Nothing,DiffusionConfig}=nothing,
                        thermal::Union{Nothing,ThermalConfig}=nothing,
@@ -722,6 +793,7 @@ function build_config(; dx::Float64, bathymetry_x::Vector{Float64},
                          tidal=tidal,
                          current=current,
                          aeolian=aeolian,
+                         windshear=windshear,
                          diffusion=diffusion,
                          overtopping=ot,
                          thermal=thermal, thermal_bc=thermal_bc,

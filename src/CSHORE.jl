@@ -49,6 +49,7 @@ include("physics/vegetation.jl")      # DVEG, PHASEAVEFV
 include("physics/overtopping.jl")     # QORATE, WTRANS, runup
 include("physics/erosion.jl")         # EROSON — grassed dike + sand-over-clay
 include("physics/diffusion.jl")      # Hillslope diffusion (non-wave mass wasting)
+include("physics/wind_shear.jl")     # IWINDSHEAR — Kroy shear over topography + lee mask
 include("physics/aeolian.jl")         # IAEOLIAN — wind-driven sediment transport (DRT-style)
 
 # Sediment + morphology
@@ -93,6 +94,7 @@ export VegetationInput, OvertoppingConfig, DiffusionConfig
 export DikeErosionInput, ClayInput, TidalInput, CurrentInput
 export AeolianConfig, AeolianTrappingModel, ContourTrap, VegetationDensityTrap
 export step_aeolian!
+export WindShearConfig, kroy_shear_perturbation, lee_separation_mask, compute_wind_shear!
 export ThermalConfig, ThermalBoundaryTimeSeries, ThermalState, SnowConfig
 export read_infile, write_outputs, make_sediment, build_config
 export read_xbeach_params    # XBeach params.txt reader
