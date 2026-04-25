@@ -91,7 +91,7 @@ export OptionFlags, GridConfig, SedimentConfig, MultifractionConfig
 export BoundaryTimeSeries, BathyInput
 export VegetationInput, OvertoppingConfig, DiffusionConfig
 export DikeErosionInput, ClayInput, TidalInput, CurrentInput
-export AeolianConfig, AeolianTrappingModel, ContourTrap
+export AeolianConfig, AeolianTrappingModel, ContourTrap, VegetationDensityTrap
 export step_aeolian!
 export ThermalConfig, ThermalBoundaryTimeSeries, ThermalState, SnowConfig
 export read_infile, write_outputs, make_sediment, build_config

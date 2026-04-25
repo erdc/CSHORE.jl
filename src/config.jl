@@ -618,6 +618,36 @@ Base.@kwdef struct ContourTrap <: AeolianTrappingModel
 end
 
 """
+    VegetationDensityTrap(; vegrho, alpha=1.0)
+
+Continuous, density-based trapping. Each cell has a fractional vegetation
+cover `ρ_veg ∈ [0, 1]` and the per-cell trap efficiency follows a Raupach-
+style saturating exponential:
+
+    η(j) = 1 - exp(-α · ρ_veg(j))
+
+so that low-density cells trap a small fraction of incoming flux,
+high-density cells trap nearly all of it, and bare cells (ρ_veg = 0)
+let flux pass through. `alpha` controls the steepness — large `alpha`
+makes the response close to a Heaviside (similar to `ContourTrap`),
+small `alpha` (~1) gives a smooth ramp.
+
+- `vegrho::Vector{Float64}` — required, length = number of grid nodes.
+  Set ρ_veg = 0 on the seaward beach and > 0 on the back-beach / dune.
+- `alpha::Float64 = 1.0` — Raupach steepness.
+
+Used with `AeolianConfig.deposition_shape = :exponential`, the per-cell
+η enters the flux decay directly: `Q' = Q · exp(-η · dx / L_dune)`.
+With `:triangular` / `:right_triangle` / `:gaussian`, the trap's role
+is reduced to identifying the seaward edge of the deposition zone
+(first cell where η > 0); the actual deposit shape is then prescribed.
+"""
+Base.@kwdef struct VegetationDensityTrap <: AeolianTrappingModel
+    vegrho::Vector{Float64}
+    alpha::Float64 = 1.0
+end
+
+"""
     AeolianConfig(; trapping, kwargs...)
 
 Top-level configuration for IAEOLIAN=1.

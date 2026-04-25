@@ -50,6 +50,13 @@ function trap_efficiency end
     return 1.0 - exp(-(z - t.z_contour) / t.decay_length)
 end
 
+@inline function trap_efficiency(t::VegetationDensityTrap, j::Int,
+                                 state::CshoreState, l::Int)
+    rho = j <= length(t.vegrho) ? t.vegrho[j] : 0.0
+    rho <= 0.0 && return 0.0
+    return 1.0 - exp(-t.alpha * rho)
+end
+
 """
     _ust_threshold_kawamura(d_k, moisture)
 
