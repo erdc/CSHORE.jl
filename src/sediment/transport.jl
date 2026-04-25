@@ -159,9 +159,18 @@ function sedtra!(state::CshoreState, config::CshoreConfig, l::Int;
     jdecay = max(1, round(Int, (isfinite(decayl) ? decayl : 2.0) / config.grid.dx))
 
     # ---- Per-node, per-fraction loop ------------------------------------
+    # Skip nodes with negligible bed shear. Default gate is "wave action"
+    # (ustd > 1e-10). With IV_TRANSPORT=1, also let nodes with a non-
+    # trivial alongshore current pass — those carry current-driven bed
+    # shear that the SvrTransport / SizeAdaptive(SvrTransport) kernels
+    # use for entrainment.
+    iv_transport = config.options.iv_transport
     @inbounds for j in 1:jr
         ustd_j = state.ustd[j]
-        ustd_j ≤ 1e-10 && continue
+        v_j    = iv_transport == 1 ? state.vmean[j] : 0.0
+        if ustd_j ≤ 1e-10 && abs(v_j) ≤ 1e-3
+            continue
+        end
 
         # Surface-layer availability (comp[k]) — read from the virtual
         # adaptive active layer computed in `active_layer_fractions!`
@@ -175,7 +184,12 @@ function sedtra!(state::CshoreState, config::CshoreConfig, l::Int;
             if comp_k ≤ 0 && sum(view(state.active_frac, j, :)) ≤ 0
                 comp_k = mf.initial_fractions[k]
             end
-            if iangle == 0
+            if iangle == 0 || iv_transport == 1
+                # Shore-normal incidence, OR iv_transport=1 (current-aware
+                # transport bypasses the oblique-wave kernel because that
+                # one is built around wave-projected velocity components
+                # and ignores vmean entirely; the 5-tuple kernels carry
+                # the V-driven entrainment branch).
                 qb_k, qs_k, pb_k, ps_k, vs_k = _transport_kernel(
                     method, state, config, j, l, k, comp_k, bld, effb, efff, bedlm, isedav,
                 )
@@ -596,10 +610,15 @@ Key equations:
     # Drag coefficient from friction factor
     Cd = max(state.fb2[j, l], 1e-6)
 
-    # Effective velocity (combined current + waves)
-    U = abs(state.umean[j])
+    # Effective velocity. With IV_TRANSPORT=1, the alongshore mean current
+    # `vmean` contributes to total bed-shear, increasing entrainment when
+    # waves are weak. With IV_TRANSPORT=0 (default), behavior is FORTRAN-
+    # parity (cross-shore mean only).
+    U_x  = state.umean[j]
+    V_y  = config.options.iv_transport == 1 ? state.vmean[j] : 0.0
+    Umag = sqrt(U_x * U_x + V_y * V_y)
     Urms = state.ustd[j]
-    Ueff = sqrt(U^2 + 0.018 / Cd * Urms^2)
+    Ueff = sqrt(Umag * Umag + 0.018 / Cd * Urms^2)
 
     if Ueff ≤ Ucr
         return 0.0, 0.0, 0.0, 0.0, 0.0
@@ -615,12 +634,53 @@ Key equations:
     qb_mag = Asb * excess   # bedload component
     qs_mag = Ass * excess   # suspended component
 
-    # Direction: follows mean current
-    sign_u = state.umean[j] ≥ 0 ? 1.0 : -1.0
+    # Direction. With IV_TRANSPORT=1, the cross-shore direction smoothly
+    # blends from the standard sign(U_x)·gslope formulation (when waves and
+    # cross-shore current dominate) toward a slope-cascade direction
+    # (sign(downhill)·bs_factor) when the alongshore current dominates.
+    # The blend weight w = |V| / (wave_drive + |V|).
+    #
+    # Physical motivation: V doesn't directly transport sediment in the
+    # cross-shore direction (in a 1D model with ∂/∂y = 0), but it entrains
+    # material from the bed, and the entrained material then settles or
+    # rolls *downslope* under gravity. The slope-cascade term captures
+    # that net cross-shore consequence.
+    sign_u = U_x ≥ 0 ? 1.0 : -1.0
+    cross_factor = sign_u * state.gslope[j]   # FORTRAN-parity factor
 
-    # Slope correction (same as CSHORE)
-    qbx_k = sign_u * qb_mag * state.gslope[j]
-    qsx_k = sign_u * qs_mag * state.aslope[j]
+    if config.options.iv_transport == 1 && abs(V_y) > 1e-6
+        wave_drive = abs(U_x) + Urms * sqrt(0.018 / Cd)
+        w = abs(V_y) / (wave_drive + abs(V_y) + 1e-6)
+        bs = state.bslope[j]
+        if abs(bs) > 1e-6
+            sign_down = -sign(bs)                       # downhill in CSHORE +x convention
+            bs_factor = min(abs(bs) / sed.tanphi, 1.0)  # 0 on flat, 1 at repose
+            cross_factor = (1.0 - w) * sign_u * state.gslope[j] +
+                                  w  * sign_down * bs_factor
+        else
+            cross_factor = (1.0 - w) * sign_u * state.gslope[j]
+        end
+    end
+
+    qbx_k = qb_mag * cross_factor
+    # Suspended load uses aslope (smaller effect from slope) for the
+    # FORTRAN branch; with V-driven cascade we apply the same blend.
+    asuspended = state.aslope[j]
+    if config.options.iv_transport == 1 && abs(V_y) > 1e-6
+        wave_drive = abs(U_x) + Urms * sqrt(0.018 / Cd)
+        w = abs(V_y) / (wave_drive + abs(V_y) + 1e-6)
+        bs = state.bslope[j]
+        if abs(bs) > 1e-6
+            sign_down = -sign(bs)
+            bs_factor = min(abs(bs) / sed.tanphi, 1.0)
+            qsx_k = (1.0 - w) * sign_u * qs_mag * asuspended +
+                           w  * sign_down * qs_mag * bs_factor
+        else
+            qsx_k = (1.0 - w) * sign_u * qs_mag * asuspended
+        end
+    else
+        qsx_k = sign_u * qs_mag * asuspended
+    end
 
     # Nonlinear wave asymmetry (Ruessink 2012): positive Sk biases bedload
     # onshore; applied as an additive term scaled by bedload magnitude.
@@ -829,8 +889,12 @@ end
     _transport_kernel(::SizeAdaptiveTransport, ...) -> 5-tuple
 
 Dispatches per-fraction based on grain diameter:
-- d < threshold (default 2 mm): Original CSHORE formula (sand)
-- d ≥ threshold: Meyer-Peter-Müller (gravel bedload only)
+- d < threshold (default 2 mm): Original CSHORE formula (sand) by default.
+  When `iv_transport=1`, sand falls through to the Soulsby-Van Rijn kernel
+  instead, because the original CSHORE bedload `~ ustd³` is purely wave-
+  driven and zeroes out without waves; SVR carries a current-aware
+  entrainment term that reads vmean.
+- d ≥ threshold: Meyer-Peter-Müller (gravel bedload only).
 """
 @inline function _transport_kernel(m::SizeAdaptiveTransport,
                                    state::CshoreState, config::CshoreConfig,
@@ -839,9 +903,15 @@ Dispatches per-fraction based on grain diameter:
                                    bedlm::Float64, isedav::Int)
     d_k = config.multifraction.grain_sizes[k]
     if d_k < m.gravel_threshold
-        # Sand: use original CSHORE formula
-        return _transport_kernel(OriginalCshoreTransport(),
-            state, config, j, l, k, comp_k, bld, effb, efff, bedlm, isedav)
+        if config.options.iv_transport == 1
+            # Sand + current-aware: Soulsby-Van Rijn (which honors iv_transport)
+            return _transport_kernel(SvrTransport(),
+                state, config, j, l, k, comp_k, bld, effb, efff, bedlm, isedav)
+        else
+            # Sand, FORTRAN parity: original CSHORE bedload
+            return _transport_kernel(OriginalCshoreTransport(),
+                state, config, j, l, k, comp_k, bld, effb, efff, bedlm, isedav)
+        end
     else
         # Gravel: use MPM (bedload only)
         return _mpm_kernel(state, config, j, l, k, comp_k, bedlm, isedav)

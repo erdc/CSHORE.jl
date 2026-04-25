@@ -47,6 +47,13 @@ Base.@kwdef struct OptionFlags
                             #     is only meaningful when an alongshore current
                             #     is present (e.g. ICURRENT=1, ITIDE=1, or wave-
                             #     driven longshore current with oblique waves).
+    iv_transport::Int = 0   # 0 = transport ignores alongshore current vmean (FORTRAN parity);
+                            # 1 = vmean contributes to bed-shear entrainment, and when V
+                            #     dominates over U_cross + wave action the transport direction
+                            #     blends toward the downhill bed-slope direction (slope cascade).
+                            # Currently honored by SizeAdaptiveTransport and SvrTransport kernels.
+                            # Use with ICURRENT=1 / ITIDE=1 / iangle=1 to get current-driven
+                            # bank erosion in fluvial / tidal-channel cases.
     icurrent::Int = 0       # 0 = none; 1 = imposed alongshore current at offshore boundary.
                             # When 1, the alongshore water-surface gradient (DETADY) is
                             # back-calculated from the user-prescribed `vbc` time series via
@@ -712,6 +719,18 @@ function validate(c::CshoreConfig)
         "itide=1 requires tidal=TidalInput(...)"))
     c.options.icurrent in (0, 1) || throw(ArgumentError(
         "icurrent must be 0 or 1 (got $(c.options.icurrent))"))
+    c.options.iv_transport in (0, 1) || throw(ArgumentError(
+        "iv_transport must be 0 or 1 (got $(c.options.iv_transport))"))
+    if c.options.iv_transport == 1
+        c.options.iangle == 1 || @warn(
+            "iv_transport=1 has no effect with iangle=0 (vmean is not solved)")
+        if c.multifraction.transport_formula ∉ (:size_adaptive, :soulsby_vanrijn)
+            @warn("iv_transport=1 is only honored by :size_adaptive and " *
+                  ":soulsby_vanrijn transport methods. The current setting " *
+                  ":$(c.multifraction.transport_formula) will not see V — " *
+                  "switch to :size_adaptive to enable current-driven transport.")
+        end
+    end
     if c.options.icurrent == 1
         c.current !== nothing || throw(ArgumentError(
             "icurrent=1 requires a CurrentInput — pass current=CurrentInput(time=..., vbc=...)"))
