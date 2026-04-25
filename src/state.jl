@@ -192,6 +192,16 @@ mutable struct CshoreState
     ae_dz::Vector{Float64}               # (nn,) bed-elevation rate from aeolian (m/s)
     ae_loss_landward::Float64            # cumulative volume exiting landward (m³/m)
     ae_loss_seaward::Float64             # cumulative volume exiting seaward  (m³/m)
+    # Per-cell time of most recent wetting (s, model time). Initialized to
+    # -Inf so initially-dry cells start at full configured moisture (or
+    # zero moisture if cfg.dry_time = 0). Updated each aeolian step:
+    # cells currently below SWL or within the swash band have their
+    # timestamp set to state.time; cells above the runup line keep their
+    # previous timestamp. When IAEOLIAN=1 with `cfg.dry_time > 0`, the
+    # per-cell moisture content M(j) decays from 1 (just wetted) toward
+    # `cfg.moisture_dry` over `cfg.dry_time` seconds.
+    ae_t_last_wet::Vector{Float64}       # (nn,) seconds (model time) of last wetting
+    ae_moisture::Vector{Float64}         # (nn,) current surface moisture M ∈ [0,1] (diag.)
 
     # ----- Iterative wave-current interaction (IWCINT_ALONG=1) ---------------
     # Alongshore-current contribution to the Doppler-shifted dispersion
@@ -377,6 +387,8 @@ function initialize_state(config::CshoreConfig)
         zeros_nn(),                # ae_dz (bed change rate, m/s)
         0.0,                       # ae_loss_landward (cumulative, m³/m)
         0.0,                       # ae_loss_seaward  (cumulative, m³/m)
+        fill(-Inf, nn),            # ae_t_last_wet (cells start "long-dry")
+        zeros_nn(),                # ae_moisture (diagnostic)
 
         # IWCINT_ALONG — iterative alongshore-current WCI scratch
         zeros_nn(),                # vmean_prev

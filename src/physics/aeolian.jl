@@ -145,6 +145,39 @@ function step_aeolian!(state::CshoreState, config::CshoreConfig,
         end
 
         # ------------------------------------------------------------
+        # Surface moisture book-keeping (when cfg.dry_time > 0).
+        # Mark cells currently wet (below SWL or inside the swash band)
+        # by stamping their last-wet timestamp with state.time. Cells
+        # above the runup line keep their previous timestamp; their
+        # diagnostic moisture decays linearly from cfg.moisture toward
+        # cfg.moisture_dry over cfg.dry_time seconds. The actual
+        # threshold-velocity modifier is read off `state.ae_moisture`.
+        swl_now = _aeolian_interp(bc.swlbc, bc.timebc, state.time)
+        if cfg.dry_time > 0.0
+            j_wet_landward = config.options.iover == 1 && state.jdry > 0 ?
+                              state.jdry : (state.jswl[l] > 0 ? state.jswl[l] : 0)
+            @inbounds for j in 1:jmax
+                if state.zb[j, l] <= swl_now || (j_wet_landward > 0 && j <= j_wet_landward)
+                    # Currently wet — reset the clock
+                    state.ae_t_last_wet[j] = state.time
+                    state.ae_moisture[j] = cfg.moisture
+                else
+                    # Dry — linear interpolation between the wet-time and
+                    # `dry_time` later. Cells with `t_last_wet = -Inf`
+                    # (never wetted) jump straight to moisture_dry.
+                    if isfinite(state.ae_t_last_wet[j])
+                        f = clamp((state.time - state.ae_t_last_wet[j]) / cfg.dry_time,
+                                  0.0, 1.0)
+                        state.ae_moisture[j] = cfg.moisture +
+                                               f * (cfg.moisture_dry - cfg.moisture)
+                    else
+                        state.ae_moisture[j] = cfg.moisture_dry
+                    end
+                end
+            end
+        end
+
+        # ------------------------------------------------------------
         # 1. Identify the dry-beach (active) zone vs the trap zone
         # ------------------------------------------------------------
         # Seaward edge of the truly-dry beach is taken directly from
@@ -225,10 +258,13 @@ function step_aeolian!(state::CshoreState, config::CshoreConfig,
             z0 = max(cfg.z0_factor * d50_local, 1e-6)
             ust = u10 * cfg.karman / log(cfg.z_meas / z0)
             state.ust[j] = ust
+            # Per-cell moisture: dynamic when cfg.dry_time > 0, else
+            # the static cfg.moisture from config.
+            M_local = cfg.dry_time > 0.0 ? state.ae_moisture[j] : cfg.moisture
             q_total = 0.0
             for k in 1:nf
                 d_k = mf.grain_sizes[k]
-                ust_t = _ust_threshold_kawamura(d_k, cfg.moisture)
+                ust_t = _ust_threshold_kawamura(d_k, M_local)
                 state.ust_threshold[j, k] = ust_t
                 comp_k = state.active_frac[j, k]
                 if comp_k <= 0 || ust <= ust_t

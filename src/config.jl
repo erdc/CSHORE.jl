@@ -632,9 +632,22 @@ Top-level configuration for IAEOLIAN=1.
   roughness parameterization).
 - `rho_air::Float64 = 1.225` — air density (kg/m³).
 - `moisture::Float64 = 0.0` — dimensionless surface moisture content
-  (0..1). Modifies the threshold velocity via Belly-Johnson:
-  `u*_t' = u*_t · √(1 + C·M)` with `C = 1.87`. Phase 2 will time-vary this
-  per-cell from the wave-action wet-bed history.
+  (0..1). When `dry_time = 0`, this is a uniform static value applied
+  to every cell. When `dry_time > 0`, `moisture` is the **wet-cell**
+  value (used while a cell is at or below SWL / inside the swash zone)
+  — see `dry_time` and `moisture_dry`. Modifies the threshold velocity
+  via Belly-Johnson: `u*_t' = u*_t · √(1 + C·M)` with `C = 1.87`.
+- `dry_time::Float64 = 0.0` — characteristic drying time (s) over which
+  freshly wetted cells return to the dry-cell threshold. Set > 0 to
+  enable per-cell dynamic moisture tracking: each aeolian step
+  identifies cells currently below SWL or within the swash band and
+  resets their wet-time clock; for cells above the runup line, M(j)
+  decays linearly from `moisture` (at the moment of wetting) toward
+  `moisture_dry` over `dry_time` seconds. Default 0 = static-moisture
+  (FORTRAN-style) behaviour.
+- `moisture_dry::Float64 = 0.0` — asymptotic moisture content of fully-
+  dry cells. Reached `dry_time` seconds after the last wetting event.
+  Typical: 0 for sand (truly dry), > 0 for cohesive bed types.
 - `fetch_critical_a::Float64 = 4.38`, `fetch_critical_b::Float64 = -8.23` —
   Delgado-Fernández (2011): `Fc = a·u_w + b`. Below `Fc`, flux is
   reduced by `sin(π·F/2Fc)`.
@@ -701,6 +714,8 @@ Base.@kwdef struct AeolianConfig
     z0_factor::Float64 = 2.0 / 30.0
     rho_air::Float64 = 1.225
     moisture::Float64 = 0.0
+    dry_time::Float64 = 0.0
+    moisture_dry::Float64 = 0.0
     fetch_critical_a::Float64 = 4.38
     fetch_critical_b::Float64 = -8.23
     runup_buffer::Float64 = 0.0
