@@ -323,9 +323,14 @@ function step_aeolian!(state::CshoreState, config::CshoreConfig,
             # in the trap zone for these shapes.
             if onshore && in_trap && !triangle_applied &&
                cfg.deposition_shape in (:triangular, :right_triangle)
-                _apply_triangular_deposit!(state, cfg, l, j, dx, dt, sporo1, q_k, jmax)
+                _apply_triangular_deposit!(state, cfg, l, j, dx, dt, sporo1,
+                                            q_k, jmax; rho_s = rho_s)
                 triangle_applied = true
             end
+
+            # Mass-units factor for per-fraction bed_mass updates
+            # (kg/m² per metre of bed elevation change).
+            mass_per_m = sporo1 * rho_s
 
             for k in 1:nf
                 if in_active
@@ -335,6 +340,7 @@ function step_aeolian!(state::CshoreState, config::CshoreConfig,
                     dz = -(q_new - q_k[k]) * dt * inv_dx_sporo  # neg = erosion
                     state.zb[j, l] += dz
                     state.ae_dz[j] += dz / dt
+                    _update_bed_mass!(state, j, l, k, dz, mass_per_m)
                     q_k[k] = q_new
                 elseif in_trap && onshore
                     if cfg.deposition_shape == :exponential
@@ -343,6 +349,7 @@ function step_aeolian!(state::CshoreState, config::CshoreConfig,
                         dz = -(q_new - q_k[k]) * dt * inv_dx_sporo  # pos = deposition
                         state.zb[j, l] += dz
                         state.ae_dz[j] += dz / dt
+                        _update_bed_mass!(state, j, l, k, dz, mass_per_m)
                         q_k[k] = q_new
                     end
                     # :triangular / :right_triangle handled above by the
@@ -353,6 +360,7 @@ function step_aeolian!(state::CshoreState, config::CshoreConfig,
                     dz = -(q_new - q_k[k]) * dt * inv_dx_sporo
                     state.zb[j, l] += dz
                     state.ae_dz[j] += dz / dt
+                    _update_bed_mass!(state, j, l, k, dz, mass_per_m)
                     q_k[k] = q_new
                 else
                     # Bypass cell: no change to load, no bed change.
@@ -414,13 +422,22 @@ landed past the landward boundary is added to `state.ae_loss_landward`).
 function _apply_triangular_deposit!(state::CshoreState, cfg::AeolianConfig,
                                     l::Int, j_seaward::Int,
                                     dx::Float64, dt::Float64, sporo1::Float64,
-                                    q_k::Vector{Float64}, jmax::Int)
+                                    q_k::Vector{Float64}, jmax::Int;
+                                    rho_s::Float64 = 2650.0)
     nf = length(q_k)
     Q_in_total = 0.0
     @inbounds for k in 1:nf
         Q_in_total += q_k[k]
     end
     Q_in_total > 0 || (return nothing)
+    # Per-fraction shares of the incoming load (preserved through the
+    # triangle so the deposited material's composition matches what the
+    # wind brought in).
+    frac_share = Vector{Float64}(undef, nf)
+    @inbounds for k in 1:nf
+        frac_share[k] = q_k[k] / Q_in_total
+    end
+    mass_per_m = sporo1 * rho_s
 
     L_dep = cfg.dune_decay_length
     n_dep = max(1, ceil(Int, L_dep / dx))
@@ -465,6 +482,12 @@ function _apply_triangular_deposit!(state::CshoreState, cfg::AeolianConfig,
 
         @inbounds state.zb[j_dep, l] += h
         @inbounds state.ae_dz[j_dep] += h / dt
+        # Per-fraction bed_mass update — split the local deposition `h`
+        # between fractions in the same proportion they arrive in q_k.
+        @inbounds for k in 1:nf
+            _update_bed_mass!(state, j_dep, l, k,
+                              h * frac_share[k], mass_per_m)
+        end
     end
 
     # Drain the per-fraction load. We don't currently distinguish per-fraction
@@ -531,6 +554,30 @@ function _aeolian_runup_node(state::CshoreState, config::CshoreConfig,
         end
     end
     return jmax
+end
+
+"""
+    _update_bed_mass!(state, j, l, k, dz_k, mass_per_m)
+
+Apply a per-fraction bed-elevation change `dz_k` (m, signed:
+positive = deposition, negative = erosion) to the surface layer of
+cell `j` for grain-size fraction `k`. Multiplies by `mass_per_m =
+sporo1 · ρ_s` (kg/m³) to convert metres-of-bed to kg/m² and updates
+`state.bed_mass[j, 1, k]` in place. Floors mass at 0 to avoid
+unphysical negative composition (any drawdown beyond the surface
+layer's content for that fraction is silently capped — the
+active-layer recompute at the next BC window absorbs the bookkeeping).
+
+This is the link between the aeolian zb update and the multifraction
+composition machinery: without it, the surface fractions stay at their
+initial values and armouring never appears.
+"""
+@inline function _update_bed_mass!(state::CshoreState, j::Int, l::Int, k::Int,
+                                   dz_k::Float64, mass_per_m::Float64)
+    dm = dz_k * mass_per_m
+    new_mass = state.bed_mass[j, 1, k] + dm
+    state.bed_mass[j, 1, k] = max(new_mass, 0.0)
+    return nothing
 end
 
 """
