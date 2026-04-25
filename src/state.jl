@@ -171,6 +171,16 @@ mutable struct CshoreState
     dswldt_now::Float64          # SWL rate of change at current time (m/s)
     qtide::Vector{Float64}       # (nn,) cross-shore tidal flux per node (m²/s)
 
+    # ----- ICURRENT=1 imposed alongshore current at offshore boundary -----
+    # When `options.icurrent == 1`, `vbc_now` is the user-prescribed alongshore
+    # current speed (m/s) at the offshore boundary, interpolated from the
+    # `CurrentInput.vbc` time series each BC window. The driver inverts the
+    # longshore-momentum balance at the most-offshore valid cell to derive
+    # `detady_now` so that `vmean` at that cell equals `vbc_now`.
+    vbc_now::Float64             # imposed alongshore current at offshore boundary (m/s)
+    icurrent_solved::Vector{Bool}  # (nl,) per-line latch: true once detady_now
+                                   # has been back-solved this BC window
+
     # ----- /OVERTF/ overtopping (line 180) -----
     qo::Vector{Float64}          # (nl,) overtopping rate per line
     qotf::Float64; sprate::Float64; slpot::Float64
@@ -331,6 +341,10 @@ function initialize_state(config::CshoreConfig)
         0.0,                       # detady_now
         0.0,                       # dswldt_now
         zeros_nn(),                # qtide
+
+        # ICURRENT — imposed alongshore current at offshore boundary
+        0.0,                       # vbc_now
+        falses(nl),                # icurrent_solved (per-line latch)
 
         # OVERTF
         zeros(Float64, nl), 0.0, 0.0, 0.0, zeros(Int, nl),

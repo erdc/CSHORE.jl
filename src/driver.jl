@@ -230,6 +230,20 @@ function step_bc_window!(state::CshoreState, config::CshoreConfig, itime::Int;
         state.dswldt_now = 0.0
     end
 
+    # Imposed alongshore current at offshore boundary (ICURRENT=1).
+    # Interpolate the user-supplied vbc time series here; the actual
+    # back-solve for DETADY is done inside transform_waves! at the most-
+    # offshore valid cell (after wave kinematics are known).
+    if config.options.icurrent == 1 && config.current !== nothing
+        ci = config.current
+        state.vbc_now = _interp_at(ci.vbc, ci.time, state.time)
+        # Reset per-line latch so the inverse solve runs once per BC window
+        # at the most-offshore valid cell of each cross-shore line.
+        fill!(state.icurrent_solved, false)
+    else
+        state.vbc_now = 0.0
+    end
+
     for l in 1:config.options.iline
         _run_line_step!(state, config, wave, itime, l, t_window_end;
                         prov_state=prov_state, prov_cfg=prov_cfg)
@@ -996,10 +1010,48 @@ function transform_waves!(state::CshoreState, config::CshoreConfig,
             # The refraction correction clamps dSxy to 0 where it would
             # oppose the incoming wave direction (FORTRAN 588-591).
             if i > 1 && state.fb2[i, l] > 0.0 && sigt > 1e-10
+                # ICURRENT=1: at the first valid cell, back-solve detady_now
+                # from the user-prescribed offshore alongshore current vbc_now,
+                # then carry that detady through every subsequent node.
+                # Done here (not in step_bc_window!) because it depends on the
+                # local wave kinematics (sigt, cp, sigsta, fb2, sxysta) that
+                # are only known after transform_waves! has reached this cell.
+                if config.options.icurrent == 1 && !state.icurrent_solved[l]
+                    sigt_ref = sigt
+                    if sigt_ref > 1e-10
+                        vsigt_target = state.vbc_now / sigt_ref
+                        gby_target = gby_from_vsigt(state.ctheta[i],
+                                                    state.stheta[i],
+                                                    vsigt_target)
+                        # Veg attenuation factor (mirrors forward path below)
+                        vegcv = 1.0
+                        if config.options.iveg >= 1 && config.vegetation !== nothing
+                            veg = config.vegetation
+                            vh = size(state.vegh, 1) > 0 ? state.vegh[i, l] : veg.vegh[i, l]
+                            dumh = min(vh, state.h[i])
+                            vegcv = 1.0 + dumh * veg.vegfb[i, l]
+                        end
+                        dum3_ref = state.cp[i]^2 / GRAV
+                        tbysta_target = gby_target * vegcv *
+                                        state.fb2[i, l] * dum3_ref * state.sigsta[i]^2
+                        # Wave + wind contributions to tbysta at this cell
+                        dsxy_ref = state.sxysta[i] - state.sxysta[i - 1]
+                        if state.stheta[i] * dsxy_ref > 0.0; dsxy_ref = 0.0; end
+                        tbysta_wave_wind = -dsxy_ref / dx + state.twysta
+                        # Solve for detady so tbysta = tbysta_target:
+                        #   tbysta_wave_wind - h*detady = tbysta_target
+                        h_ref = state.h[i]
+                        if h_ref > 1e-6
+                            state.detady_now = (tbysta_wave_wind - tbysta_target) / h_ref
+                            state.icurrent_solved[l] = true
+                        end
+                    end
+                end
+
                 dsxy = state.sxysta[i] - state.sxysta[i - 1]
                 if state.stheta[i] * dsxy > 0.0; dsxy = 0.0; end
                 tbysta_i = -dsxy / dx + state.twysta
-                if config.options.itide == 1
+                if config.options.itide == 1 || config.options.icurrent == 1
                     tbysta_i -= state.h[i] * state.detady_now
                 end
                 dum3 = state.cp[i]^2 / GRAV

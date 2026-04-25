@@ -40,6 +40,13 @@ Base.@kwdef struct OptionFlags
                             # 0 = linear waves (no correction)
                             # 1 = Ruessink 2012 (empirical, calibrated)
                             # 2 = Stokes 2nd-order (zero-calibration)
+    icurrent::Int = 0       # 0 = none; 1 = imposed alongshore current at offshore boundary.
+                            # When 1, the alongshore water-surface gradient (DETADY) is
+                            # back-calculated from the user-prescribed `vbc` time series via
+                            # analytical inversion of the longshore-momentum balance at the
+                            # most-offshore valid cell. Compatible with ITIDE=1 (which then
+                            # only handles SWL-rate forcing). Requires IANGLE=1 and a
+                            # CurrentInput passed via `current=`.
 end
 
 """
@@ -511,6 +518,29 @@ Base.@kwdef struct TidalInput
 end
 
 """
+    CurrentInput
+
+Imposed alongshore-current forcing for ICURRENT=1. The user prescribes a target
+longshore current speed `vbc` (m/s) at the offshore boundary as a time series,
+and the model back-calculates the alongshore water-surface gradient `DETADY`
+that produces it via analytical inversion of the longshore-momentum balance
+(see `gby_from_vsigt` in `physics/waves.jl`).
+
+This is the inverse of ITIDE=1: instead of "give me detady, get back V", you
+give it "I want V, what detady is required?". Useful when the ambient ocean
+or estuarine current is known (from ADCPs, regional models, or river
+discharge) but the local surface slope is not.
+
+- `time` (s): time grid (must span the wave BC time range)
+- `vbc` (m/s): alongshore current speed at the offshore boundary. Sign
+  follows the same convention as `vmean`/`vsta` — positive = +y direction.
+"""
+Base.@kwdef struct CurrentInput
+    time::Vector{Float64}
+    vbc::Vector{Float64}
+end
+
+"""
     CshoreConfig
 
 Top-level immutable configuration. Constructed by `read_infile` from a FORTRAN
@@ -528,6 +558,7 @@ Base.@kwdef struct CshoreConfig
     dike::Union{Nothing, DikeErosionInput} = nothing
     clay::Union{Nothing, ClayInput} = nothing
     tidal::Union{Nothing, TidalInput} = nothing
+    current::Union{Nothing, CurrentInput} = nothing
     overtopping::OvertoppingConfig = OvertoppingConfig()
     thermal::Union{Nothing, ThermalConfig} = nothing
     thermal_bc::Union{Nothing, ThermalBoundaryTimeSeries} = nothing
@@ -648,6 +679,21 @@ function validate(c::CshoreConfig)
     end
     c.options.itide  == 1 && c.tidal === nothing && throw(ArgumentError(
         "itide=1 requires tidal=TidalInput(...)"))
+    c.options.icurrent in (0, 1) || throw(ArgumentError(
+        "icurrent must be 0 or 1 (got $(c.options.icurrent))"))
+    if c.options.icurrent == 1
+        c.current !== nothing || throw(ArgumentError(
+            "icurrent=1 requires a CurrentInput — pass current=CurrentInput(time=..., vbc=...)"))
+        length(c.current.time) == length(c.current.vbc) || throw(ArgumentError(
+            "current.time and current.vbc must have equal length"))
+        length(c.current.time) >= 1 || throw(ArgumentError(
+            "current.time must have at least 1 element"))
+        c.options.iangle == 1 || @warn(
+            "icurrent=1 has no effect with iangle=0 (normal incidence) — set iangle=1")
+    end
+    if c.current !== nothing && c.options.icurrent == 0
+        @warn "CurrentInput provided but icurrent=0 — imposed alongshore current will NOT be applied. Set icurrent=1 in OptionFlags to activate."
+    end
     c.options.iweibull == 1 && throw(ArgumentError("iweibull=1 not supported"))
     c.options.idiss  == 3 && throw(ArgumentError("idiss=3 (measured spectrum) not supported"))
     c.options.iqydy == 1 && throw(ArgumentError(

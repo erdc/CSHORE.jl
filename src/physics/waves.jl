@@ -313,6 +313,35 @@ function longshore_vstgby(ctheta::Float64, usigt::Float64, stheta::Float64, gby:
     end
 end
 
+"""
+    gby_from_vsigt(ctheta, stheta, vsigt) -> gby
+
+Analytical inverse of `longshore_vstgby`. Given a desired normalized longshore
+velocity `vsigt = vmean/sigt` at a node, returns the longshore shear-stress
+coefficient `gby` that the forward solver would need to produce that velocity.
+
+Derivation: from `longshore_vstgby`, with B = √(2/π)·(1+sin²θ),
+
+  gby > 0, vsigt > 0:
+    vsigt = 0.5·(√(B² + 4·c_θ·gby) − B)/c_θ
+    ⇒ gby = c_θ·vsigt² + B·vsigt
+
+  gby < 0, vsigt < 0:
+    vsigt = 0.5·(B − √(B² − 4·c_θ·gby))/c_θ
+    ⇒ gby = −c_θ·vsigt² + B·vsigt
+
+Combined:  gby = c_θ·vsigt·|vsigt| + B·vsigt  =  vsigt · (c_θ·|vsigt| + B)
+
+This is exact (no iteration). Used by ICURRENT=1 to back-solve the alongshore
+water-surface gradient DETADY required to produce a user-prescribed
+alongshore current at the offshore boundary.
+"""
+function gby_from_vsigt(ctheta::Float64, stheta::Float64, vsigt::Float64)
+    vsigt == 0.0 && return 0.0
+    B = SQRG1_PI * (1.0 + stheta * stheta)
+    return vsigt * (ctheta * abs(vsigt) + B)
+end
+
 #==============================================================================
 Wave nonlinearity — Ruessink et al. (2012) parameterization
 
