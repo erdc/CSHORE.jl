@@ -422,30 +422,75 @@ function _run_line_step!(state::CshoreState, config::CshoreConfig,
         # Reset wsetup at boundary each sub-step
         state.wsetup[1] = 0.0
 
-        # ---- Wave transform + overtopping convergence loop ----
-        if iover == 1
-            itemax = config.options.iprofl ≥ 1 ? 4 : 20
-            for iteqo in 1:itemax
+        # ---- Outer iterative WCI loop (Picard) when iwcint_along=1 ----
+        # Each outer pass uses the previous-pass vmean profile to compute the
+        # alongshore-current Doppler contribution to qdisp. With iwcint_along=0
+        # the loop runs exactly once and degenerates to the FORTRAN-parity path.
+        # First pass uses vmean_prev = current vmean (zeros on cold start, or
+        # last-substep values on warm restart).
+        wci_along_active = config.options.iwcint_along == 1 &&
+                           config.options.iwcint == 1 &&
+                           config.options.iangle == 1
+        wci_along_maxite = wci_along_active ? config.iwcint_along_maxite : 1
+        wci_along_tol    = config.iwcint_along_tol
+
+        # Seed vmean_prev with the current vmean (so first pass = baseline).
+        if wci_along_active
+            jmax_seed = state.jmax[l]
+            @inbounds for j in 1:jmax_seed
+                state.vmean_prev[j] = state.vmean[j]
+            end
+        end
+
+        wci_residual = NaN
+        wci_iters = 0
+        for iwci_pass in 1:wci_along_maxite
+            wci_iters = iwci_pass
+
+            # ---- Wave transform + overtopping convergence loop ----
+            if iover == 1
+                itemax = config.options.iprofl ≥ 1 ? 4 : 20
+                for iteqo in 1:itemax
+                    transform_waves!(state, config, wave, l)
+                    converged = overtopping_rate!(state, config, itime, l, iteqo)
+                    if converged; break; end
+                end
+                # Connect wave field (1:jr) with swash field (jwd:jdry)
+                jr = state.jr
+                jwd = state.jwd
+                jdry = state.jdry
+                if jdry > jr
+                    tranwd!(state.h,      jr, state.hwd,     jwd, jdry)
+                    tranwd!(state.sigma,   jr, state.sigwd,   jwd, jdry)
+                    tranwd!(state.umean,   jr, state.umeawd,  jwd, jdry)
+                    tranwd!(state.ustd,    jr, state.ustdwd,   jwd, jdry)
+                end
+                # Set pwet = 1 seaward of jwd
+                @inbounds for j in 1:min(jwd, jmax_l)
+                    state.pwet[j] = 1.0
+                end
+            else
                 transform_waves!(state, config, wave, l)
-                converged = overtopping_rate!(state, config, itime, l, iteqo)
-                if converged; break; end
             end
-            # Connect wave field (1:jr) with swash field (jwd:jdry)
-            jr = state.jr
-            jwd = state.jwd
-            jdry = state.jdry
-            if jdry > jr
-                tranwd!(state.h,      jr, state.hwd,     jwd, jdry)
-                tranwd!(state.sigma,   jr, state.sigwd,   jwd, jdry)
-                tranwd!(state.umean,   jr, state.umeawd,  jwd, jdry)
-                tranwd!(state.ustd,    jr, state.ustdwd,   jwd, jdry)
+
+            # Convergence check on max change in vmean across the line
+            if !wci_along_active
+                break
             end
-            # Set pwet = 1 seaward of jwd
-            @inbounds for j in 1:min(jwd, jmax_l)
-                state.pwet[j] = 1.0
+            jmax_cur = state.jmax[l]
+            local res = 0.0
+            @inbounds for j in 1:jmax_cur
+                d = abs(state.vmean[j] - state.vmean_prev[j])
+                d > res && (res = d)
             end
-        else
-            transform_waves!(state, config, wave, l)
+            wci_residual = res
+            if res < wci_along_tol
+                break
+            end
+            # Update vmean_prev for next outer pass
+            @inbounds for j in 1:jmax_cur
+                state.vmean_prev[j] = state.vmean[j]
+            end
         end
 
         if config.options.iprofl == 0
@@ -642,6 +687,20 @@ function transform_waves!(state::CshoreState, config::CshoreConfig,
     iveg   = config.options.iveg
     iroll  = config.options.iroll
     iwcint = config.options.iwcint
+    iwcint_along = config.options.iwcint_along
+
+    # Helper: compose the effective qdisp at node `j`. With IWCINT_ALONG=1,
+    # adds the alongshore-current Doppler contribution v·sin(θ)·h, where
+    # `vmean_prev` carries the alongshore current from the previous outer
+    # iteration (zeros on the first pass, matching FORTRAN parity).
+    @inline qdisp_at(j::Int) =
+        if iwcint == 0
+            0.0
+        elseif iwcint_along == 1 && iangle == 1
+            state.qwx + state.vmean_prev[j] * state.stheta[j] * state.h[j]
+        else
+            state.qwx
+        end
 
     # ---- J = 1: seaward boundary setup (lines 422-498) ----------------
     state.sigma[1]  = state.hrms[1] / SQR8
@@ -764,7 +823,7 @@ function transform_waves!(state::CshoreState, config::CshoreConfig,
             break
         end
 
-        qdisp_jp1 = iwcint == 1 ? state.qwx : 0.0
+        qdisp_jp1 = qdisp_at(jp1)
         lwave!(state, config, jp1, l, hite, wave; qdisp=qdisp_jp1)
 
         # --- Corrector iteration (lines 623-832) ---
@@ -892,7 +951,7 @@ function transform_waves!(state::CshoreState, config::CshoreConfig,
                 break
             end
 
-            qdisp_jp1 = iwcint == 1 ? state.qwx : 0.0
+            qdisp_jp1 = qdisp_at(jp1)
             lwave!(state, config, jp1, l, state.h[jp1], wave; qdisp=qdisp_jp1)
 
             # Convergence (lines 807-824)
@@ -922,7 +981,7 @@ function transform_waves!(state::CshoreState, config::CshoreConfig,
         state.wsetup[jp1] = state.h[jp1] - state.swldep[jp1, l]
 
         # Final LWAVE + DBREAK at the converged state (lines 862-863)
-        qdisp_jp1 = iwcint == 1 ? state.qwx : 0.0
+        qdisp_jp1 = qdisp_at(jp1)
         lwave!(state, config, jp1, l, state.h[jp1], wave; qdisp=qdisp_jp1)
         dbreak!(state, config, jp1, l, state.hrms[jp1], state.h[jp1], state.wt[jp1])
         # Final vegetation dissipation (IVEG=3) at the converged state

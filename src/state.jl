@@ -181,6 +181,17 @@ mutable struct CshoreState
     icurrent_solved::Vector{Bool}  # (nl,) per-line latch: true once detady_now
                                    # has been back-solved this BC window
 
+    # ----- Iterative wave-current interaction (IWCINT_ALONG=1) ---------------
+    # Alongshore-current contribution to the Doppler-shifted dispersion
+    # `(σ - k⃗·U⃗)² = gk·tanh(kh)` requires `vmean` to be known when LWAVE
+    # solves at each node, but vmean is only available *after* transform_waves!
+    # finishes. We resolve this with an outer Picard iteration: each pass
+    # uses `vmean_prev` from the previous pass to construct an effective
+    # qdisp = qwx + vmean_prev·sin(θ)·h. Converges in 2-4 iterations for
+    # typical longshore/oblique-wave combinations.
+    vmean_prev::Vector{Float64}    # (nn,) vmean from the previous outer
+                                   # iteration of transform_waves!
+
     # ----- /OVERTF/ overtopping (line 180) -----
     qo::Vector{Float64}          # (nl,) overtopping rate per line
     qotf::Float64; sprate::Float64; slpot::Float64
@@ -345,6 +356,9 @@ function initialize_state(config::CshoreConfig)
         # ICURRENT — imposed alongshore current at offshore boundary
         0.0,                       # vbc_now
         falses(nl),                # icurrent_solved (per-line latch)
+
+        # IWCINT_ALONG — iterative alongshore-current WCI scratch
+        zeros_nn(),                # vmean_prev
 
         # OVERTF
         zeros(Float64, nl), 0.0, 0.0, 0.0, zeros(Int, nl),

@@ -40,6 +40,13 @@ Base.@kwdef struct OptionFlags
                             # 0 = linear waves (no correction)
                             # 1 = Ruessink 2012 (empirical, calibrated)
                             # 2 = Stokes 2nd-order (zero-calibration)
+    iwcint_along::Int = 0   # 0 = WCI uses cross-shore flux only (FORTRAN-parity);
+                            # 1 = adds the alongshore-current Doppler contribution
+                            #     vmean·sin(θ)·h to qdisp via an outer Picard
+                            #     iteration. Requires IWCINT=1 + IANGLE=1, and
+                            #     is only meaningful when an alongshore current
+                            #     is present (e.g. ICURRENT=1, ITIDE=1, or wave-
+                            #     driven longshore current with oblique waves).
     icurrent::Int = 0       # 0 = none; 1 = imposed alongshore current at offshore boundary.
                             # When 1, the alongshore water-surface gradient (DETADY) is
                             # back-calculated from the user-prescribed `vbc` time series via
@@ -586,6 +593,11 @@ Base.@kwdef struct CshoreConfig
     eps1::Float64 = 1e-3
     eps2::Float64 = 1e-6
     maxite::Int   = 20
+    # Iterative WCI (IWCINT_ALONG=1). Outer Picard iteration on the alongshore-
+    # current Doppler term in the wave dispersion. Default tol of 5 mm/s and
+    # 5 iterations typically converges in 2-3 sweeps for usual conditions.
+    iwcint_along_tol::Float64    = 5e-3   # m/s; max |Δvmean| across nodes
+    iwcint_along_maxite::Int     = 5
 end
 
 function validate(c::CshoreConfig)
@@ -623,6 +635,14 @@ function validate(c::CshoreConfig)
         "iroll must be 0 or 1 (got $(c.options.iroll))"))
     c.options.iwcint in (0, 1) || throw(ArgumentError(
         "iwcint must be 0 or 1 (got $(c.options.iwcint))"))
+    c.options.iwcint_along in (0, 1) || throw(ArgumentError(
+        "iwcint_along must be 0 or 1 (got $(c.options.iwcint_along))"))
+    if c.options.iwcint_along == 1
+        c.options.iwcint == 1 || throw(ArgumentError(
+            "iwcint_along=1 requires iwcint=1 (cross-shore WCI must be enabled too)"))
+        c.options.iangle == 1 || @warn(
+            "iwcint_along=1 has no effect with iangle=0 (no oblique-wave projection of the alongshore current onto the wave-propagation direction)")
+    end
     c.options.iwind in (0, 1) || throw(ArgumentError(
         "iwind must be 0 or 1 (got $(c.options.iwind))"))
     c.options.iasym in (0, 1, 2) || throw(ArgumentError(
