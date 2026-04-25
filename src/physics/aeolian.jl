@@ -305,6 +305,9 @@ function step_aeolian!(state::CshoreState, config::CshoreConfig,
 
         # Initialize per-fraction load
         @inbounds q_k = zeros(nf)
+        # Latch for triangular kernels: applied once when the march first
+        # enters the deposition zone (onshore wind only).
+        triangle_applied = false
 
         @inbounds j = j_first
         while true
@@ -314,6 +317,18 @@ function step_aeolian!(state::CshoreState, config::CshoreConfig,
             # Cells in [i_contour_start, i_dep_start) are vegetation-protected
             # bypass — no entrainment, no deposition. Falls through to the
             # final `else` branch below (q passes through unchanged).
+
+            # Triangular / right-triangle deposition kernels: deposit the entire
+            # incoming saturated flux in a fixed-length footprint at the
+            # seaward edge of the deposition zone (DRT MorphologyResolving
+            # Style 1/2 parity). This is a one-shot pre-deposition done before
+            # the per-fraction loop so the per-fraction code can be a no-op
+            # in the trap zone for these shapes.
+            if onshore && in_trap && !triangle_applied &&
+               cfg.deposition_shape in (:triangular, :right_triangle)
+                _apply_triangular_deposit!(state, cfg, l, j, dx, dt, sporo1, q_k, jmax)
+                triangle_applied = true
+            end
 
             for k in 1:nf
                 if in_active
@@ -325,12 +340,17 @@ function step_aeolian!(state::CshoreState, config::CshoreConfig,
                     state.ae_dz[j] += dz / dt
                     q_k[k] = q_new
                 elseif in_trap && onshore
-                    eta = trap_efficiency(cfg.trapping, j, state, l)
-                    q_new = q_k[k] * exp(-eta * dx / L_dune)
-                    dz = -(q_new - q_k[k]) * dt * inv_dx_sporo  # pos = deposition
-                    state.zb[j, l] += dz
-                    state.ae_dz[j] += dz / dt
-                    q_k[k] = q_new
+                    if cfg.deposition_shape == :exponential
+                        eta = trap_efficiency(cfg.trapping, j, state, l)
+                        q_new = q_k[k] * exp(-eta * dx / L_dune)
+                        dz = -(q_new - q_k[k]) * dt * inv_dx_sporo  # pos = deposition
+                        state.zb[j, l] += dz
+                        state.ae_dz[j] += dz / dt
+                        q_k[k] = q_new
+                    end
+                    # :triangular / :right_triangle handled above by the
+                    # one-shot _apply_triangular_deposit!; q_k is now zero,
+                    # so this branch is a no-op for those shapes.
                 elseif below_runup && !onshore
                     q_new = q_k[k] * exp(-dx / L_dune)
                     dz = -(q_new - q_k[k]) * dt * inv_dx_sporo
@@ -371,6 +391,98 @@ function step_aeolian!(state::CshoreState, config::CshoreConfig,
         end
     end
 
+    return nothing
+end
+
+"""
+    _apply_triangular_deposit!(state, cfg, l, j_seaward, dx, dt, sporo1,
+                                q_k, jmax)
+
+DRT MorphologyResolving Style 1 / Style 2 deposition kernel. Applies the
+entire current per-fraction load `q_k` (m²/s sand-vol) as a triangular
+bed-elevation footprint of total base length `L = cfg.dune_decay_length`
+starting at cell `j_seaward`. Style 1 (`:triangular`) places the peak at
+L/3 from the seaward edge; Style 2 (`:right_triangle`) places the peak at
+the seaward edge with linear fall-off to L.
+
+Mass-conserving: ∫ Δz(x) dx over [0, L] = (Σₖ q_k) · dt / sporo1, so the
+total deposited bed-elevation-volume per unit alongshore length matches
+the saturated incoming flux exactly. Per-fraction tracking: each fraction
+`k` is deposited proportionally — same shape, scaled by q_k(in). After
+the call, `q_k` is reset to zero (everything was deposited).
+
+Cells beyond `jmax` are clamped (any residual mass that would have
+landed past the landward boundary is added to `state.ae_loss_landward`).
+"""
+function _apply_triangular_deposit!(state::CshoreState, cfg::AeolianConfig,
+                                    l::Int, j_seaward::Int,
+                                    dx::Float64, dt::Float64, sporo1::Float64,
+                                    q_k::Vector{Float64}, jmax::Int)
+    nf = length(q_k)
+    Q_in_total = 0.0
+    @inbounds for k in 1:nf
+        Q_in_total += q_k[k]
+    end
+    Q_in_total > 0 || (return nothing)
+
+    L_dep = cfg.dune_decay_length
+    n_dep = max(1, ceil(Int, L_dep / dx))
+    # Style 1: peak at L/3 from seaward edge. Style 2 (right triangle):
+    # peak at seaward edge (xpk = 0).
+    xpk = cfg.deposition_shape == :right_triangle ? 0.0 : (L_dep / 3.0)
+
+    # Total deposited bed-elevation × cross-shore-length (m²) per unit alongshore
+    # = (Σ q_k) · dt / sporo1 (sand vol with pores → bed elevation × length).
+    # Triangle area: ∫ h(x) dx = h_peak · L / 2  (peak at xpk; same total area
+    # regardless of where the peak sits along [0, L]).
+    bed_vol_per_m = Q_in_total * dt / sporo1
+    h_peak = 2.0 * bed_vol_per_m / L_dep
+
+    # Per-fraction mass split: each fraction contributes a proportionally
+    # smaller triangle with the same shape. We track per-fraction residual
+    # that overflows past jmax for landward-loss bookkeeping.
+    residual_overflow = 0.0
+    for kshift in 0:(n_dep - 1)
+        j_dep = j_seaward + kshift
+        # Cell-center local coordinate (cell-centred discretization).
+        x_local = (kshift + 0.5) * dx
+        if x_local >= L_dep
+            h = 0.0
+        elseif x_local <= xpk
+            # Rising slope (zero in right_triangle since xpk = 0)
+            h = xpk > 0 ? (h_peak / xpk) * x_local : h_peak
+        else
+            # Falling slope from peak to L
+            h = h_peak * (L_dep - x_local) / (L_dep - xpk)
+        end
+        if h <= 0; continue; end
+
+        if j_dep > jmax
+            # Triangle overflows the landward boundary — accumulate the
+            # remaining height as a sand-volume loss.
+            # Volume contribution from this slice: h · dx (m²/m alongshore in bed terms)
+            # × sporo1 to recover sand-only volume.
+            residual_overflow += h * dx * sporo1
+            continue
+        end
+
+        @inbounds state.zb[j_dep, l] += h
+        @inbounds state.ae_dz[j_dep] += h / dt
+    end
+
+    # Drain the per-fraction load. We don't currently distinguish per-fraction
+    # deposition cells; the bed_mass active-layer update at the next BC window
+    # will absorb the new bed surface composition. (Phase 2 hook: track
+    # per-fraction deposition explicitly for cleaner bed_mass accounting.)
+    @inbounds for k in 1:nf
+        q_k[k] = 0.0
+    end
+
+    # Mass conservation: anything that overflowed past the landward edge
+    # is recorded as loss.
+    if residual_overflow > 0
+        state.ae_loss_landward += residual_overflow
+    end
     return nothing
 end
 

@@ -646,11 +646,21 @@ Top-level configuration for IAEOLIAN=1.
   uniform sand surface saturates within a few meters; downwind of that
   ramp, the bed is in **bypass** (entrainment ≡ deposition, no net Δz).
   Only the upwind portion (within `L_sat`) shows actual erosion.
-- `dune_decay_length::Float64 = 5.0` — exponential length scale over which
-  the saturated flux deposits inside the trap zone:
-  `Q(x) = Q_in · exp(-η · Δx / L_dune)`. Concentrates deposition at the
-  seaward edge of the trap zone → produces a localized dune-shaped
-  deposit rather than a uniform veneer over the whole back-beach.
+- `dune_decay_length::Float64 = 5.0` — characteristic length scale of
+  the dune-toe deposit. Interpretation depends on `deposition_shape`:
+  * `:exponential` — exponential e-folding length: `Q(x) = Q_in · exp(-η·Δx/L)`
+  * `:triangular`  — total base length L of the triangular footprint
+                     (DRT MorphologyResolving Style 1: linear rise from
+                     0 at the seaward edge to peak at L/3, linear fall
+                     to 0 at L). Mass-conserving — total area equals the
+                     incoming saturated flux × dt.
+  * `:right_triangle` — base length L, peak at the seaward edge, linear
+                        falling slope to 0 at L (DRT Style 2).
+- `deposition_shape::Symbol = :exponential` — selects the kernel above.
+  `:exponential` is the simplest and matches DRT-main behaviour;
+  `:triangular` mirrors the DRT MorphologyResolving (Style 1) branch
+  and gives a more realistic dune profile with the peak set back from
+  the seaward edge by L/3 (the natural slip-face geometry).
 - `veg_deposition_center::Float64 = 0.0` — cross-shore offset (m) shifting
   the deposition zone landward of the vegetation contour. Mirrors the
   `VegDepositionCenter` parameter from the DRT MorphologyResolving branch
@@ -679,6 +689,7 @@ Base.@kwdef struct AeolianConfig
     runup_buffer::Float64 = 0.0
     saturation_length::Float64 = 5.0
     dune_decay_length::Float64 = 5.0
+    deposition_shape::Symbol = :exponential
     veg_deposition_center::Float64 = 0.0
     dt_aeolian_max::Float64 = Inf
 end
@@ -858,6 +869,11 @@ function validate(c::CshoreConfig)
             "iaeolian=1 requires non-empty w10 wind speed in BoundaryTimeSeries"))
         c.options.iprofl == 1 || @warn(
             "iaeolian=1 with iprofl=$(c.options.iprofl) — bed will not evolve from aeolian flux unless iprofl=1")
+        c.aeolian.deposition_shape in (:exponential, :triangular, :right_triangle) ||
+            throw(ArgumentError(
+                "AeolianConfig.deposition_shape must be one of (:exponential, :triangular, :right_triangle); got :$(c.aeolian.deposition_shape)"))
+        c.aeolian.veg_deposition_center >= 0.0 || throw(ArgumentError(
+            "AeolianConfig.veg_deposition_center must be >= 0 (got $(c.aeolian.veg_deposition_center)); negative offsets aren't supported yet"))
     end
     if c.aeolian !== nothing && c.options.iaeolian == 0
         @warn "AeolianConfig provided but iaeolian=0 — wind transport will NOT be applied. Set iaeolian=1 in OptionFlags to activate."
