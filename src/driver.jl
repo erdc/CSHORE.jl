@@ -249,6 +249,18 @@ function step_bc_window!(state::CshoreState, config::CshoreConfig, itime::Int;
                         prov_state=prov_state, prov_cfg=prov_cfg)
     end
 
+    # Aeolian (wind-driven) sediment transport — IAEOLIAN=1.
+    # Runs once per BC window AFTER the wave-driven hydrodynamics +
+    # morphodynamics so that the active layer (which sets the surface
+    # composition for per-fraction Kawamura thresholds) reflects the
+    # post-wave bed. Uses the same BC cadence as waves.
+    if config.options.iaeolian == 1 && config.aeolian !== nothing
+        dt_ae = t_window_end - config.boundary.timebc[itime]
+        if dt_ae > 0
+            step_aeolian!(state, config, itime; dt = dt_ae)
+        end
+    end
+
     # Hillslope diffusion: applied AFTER wave/morphodynamic sub-steps so that
     # wave-oversteepened slopes get relaxed before the next BC window. Runs
     # once per BC window (same cadence as the thermal update).

@@ -181,6 +181,18 @@ mutable struct CshoreState
     icurrent_solved::Vector{Bool}  # (nl,) per-line latch: true once detady_now
                                    # has been back-solved this BC window
 
+    # ----- Aeolian (wind-driven) sediment transport (IAEOLIAN=1) ------------
+    # Per-cell cross-shore aeolian flux. Sign convention: positive = transport
+    # in the +x direction (landward), negative = transport in -x (seaward).
+    # Multifraction: per-fraction per-cell flux; total summed in `qae`.
+    qae::Vector{Float64}                 # (nn,) total aeolian flux (m²/s, sand vol)
+    qae_k::Matrix{Float64}               # (nn, nf) per-fraction aeolian flux (m²/s)
+    ust::Vector{Float64}                 # (nn,) current friction velocity (m/s) — diag.
+    ust_threshold::Matrix{Float64}       # (nn, nf) per-fraction threshold u*_t (m/s)
+    ae_dz::Vector{Float64}               # (nn,) bed-elevation rate from aeolian (m/s)
+    ae_loss_landward::Float64            # cumulative volume exiting landward (m³/m)
+    ae_loss_seaward::Float64             # cumulative volume exiting seaward  (m³/m)
+
     # ----- Iterative wave-current interaction (IWCINT_ALONG=1) ---------------
     # Alongshore-current contribution to the Doppler-shifted dispersion
     # `(σ - k⃗·U⃗)² = gk·tanh(kh)` requires `vmean` to be known when LWAVE
@@ -356,6 +368,15 @@ function initialize_state(config::CshoreConfig)
         # ICURRENT — imposed alongshore current at offshore boundary
         0.0,                       # vbc_now
         falses(nl),                # icurrent_solved (per-line latch)
+
+        # IAEOLIAN — wind-driven sediment transport diagnostics & per-fraction flux
+        zeros_nn(),                # qae   (total flux, m²/s)
+        zeros_nn_nf(),             # qae_k (per-fraction flux, m²/s)
+        zeros_nn(),                # ust   (friction velocity, m/s)
+        zeros_nn_nf(),             # ust_threshold (per-fraction, m/s)
+        zeros_nn(),                # ae_dz (bed change rate, m/s)
+        0.0,                       # ae_loss_landward (cumulative, m³/m)
+        0.0,                       # ae_loss_seaward  (cumulative, m³/m)
 
         # IWCINT_ALONG — iterative alongshore-current WCI scratch
         zeros_nn(),                # vmean_prev

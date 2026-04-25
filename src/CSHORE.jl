@@ -49,6 +49,7 @@ include("physics/vegetation.jl")      # DVEG, PHASEAVEFV
 include("physics/overtopping.jl")     # QORATE, WTRANS, runup
 include("physics/erosion.jl")         # EROSON — grassed dike + sand-over-clay
 include("physics/diffusion.jl")      # Hillslope diffusion (non-wave mass wasting)
+include("physics/aeolian.jl")         # IAEOLIAN — wind-driven sediment transport (DRT-style)
 
 # Sediment + morphology
 include("sediment/fractions.jl")      # fall velocity, critical shields, hiding/exposure
@@ -88,6 +89,8 @@ export OptionFlags, GridConfig, SedimentConfig, MultifractionConfig
 export BoundaryTimeSeries, BathyInput
 export VegetationInput, OvertoppingConfig, DiffusionConfig
 export DikeErosionInput, ClayInput, TidalInput, CurrentInput
+export AeolianConfig, AeolianTrappingModel, ContourTrap
+export step_aeolian!
 export ThermalConfig, ThermalBoundaryTimeSeries, ThermalState, SnowConfig
 export read_infile, write_outputs, make_sediment, build_config
 export run_simulation!, initialize_state, step_bc_window!

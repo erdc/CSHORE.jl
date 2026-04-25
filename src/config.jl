@@ -54,6 +54,12 @@ Base.@kwdef struct OptionFlags
                             # Currently honored by SizeAdaptiveTransport and SvrTransport kernels.
                             # Use with ICURRENT=1 / ITIDE=1 / iangle=1 to get current-driven
                             # bank erosion in fluvial / tidal-channel cases.
+    iaeolian::Int = 0       # 0 = no aeolian transport; 1 = enable wind-driven cross-shore
+                            # transport on the dry beach (DRT-style Kawamura) with optional
+                            # contour-based trapping. Requires AeolianConfig and a wind
+                            # time series (BoundaryTimeSeries.w10, .wangle).
+                            # Currently uses :size_adaptive multifraction integration —
+                            # per-fraction Kawamura threshold gives armouring "for free".
     icurrent::Int = 0       # 0 = none; 1 = imposed alongshore current at offshore boundary.
                             # When 1, the alongshore water-surface gradient (DETADY) is
                             # back-calculated from the user-prescribed `vbc` time series via
@@ -554,6 +560,105 @@ Base.@kwdef struct CurrentInput
     vbc::Vector{Float64}
 end
 
+#===============================================================================
+Aeolian (wind-driven) sediment transport — Phase 1 (DRT-style)
+
+Adds wind-driven cross-shore sediment transport on the dry beach above the
+runup line. Loosely modeled on the Dune Response Tool
+(https://github.com/erdc/dune-response-tool): Kawamura (1951) transport
+formula with Delgado-Fernández fetch limitation. Two extensions over DRT:
+
+  • Per-fraction operation. With `MultifractionConfig.nf > 1`, each grain
+    size has its own threshold velocity and contributes to flux based on
+    its surface availability (active layer composition). This gives
+    armouring "for free" — fines move first, coarse stays put.
+
+  • Bypass mode. If no trapping contour is present (or the wind blows a
+    direction where it never crosses the contour), aeolian flux exits
+    the model domain at the appropriate boundary and is removed from the
+    sediment budget. Tracked as a diagnostic.
+
+Trapping is currently modeled via an abstract `AeolianTrappingModel` so
+later phases can add density-based vegetation, sheltering, etc., without
+changing the kernel.
+===============================================================================#
+
+"""
+Abstract base type for the aeolian-trapping model. Different concrete types
+encode different physical assumptions about where wind-blown sand stops:
+
+- `ContourTrap`         : Heaviside trap above an elevation contour (DRT-like).
+- (future) `VegetationDensityTrap` : continuous trapping based on cover fraction.
+
+The kernel calls `trap_efficiency(model, j, state, l)` to get a per-cell
+trapping fraction `η ∈ [0, 1]`: the fraction of incoming flux that is
+deposited at this cell. Anything not trapped passes downwind.
+"""
+abstract type AeolianTrappingModel end
+
+"""
+    ContourTrap(z_contour=NaN; decay_length=0.0)
+
+DRT-style trapping. Above `z_contour` (m, in the same datum as `bed.dep`),
+trapping is active; below, flux passes through unchanged.
+
+- `z_contour` — elevation marking the seaward edge of the trap zone (m).
+  In nature this is typically the dune-toe contour, identified by the
+  seaward limit of perennial vegetation. Set to `NaN` to disable trapping
+  entirely (wind blows sand right out of the domain).
+- `decay_length` — exponential ramp-up of trap efficiency above the
+  contour (m). 0 = sharp Heaviside (all flux deposits in the first
+  trap-zone cell). >0 = `η = 1 - exp(-(z - z_contour)/decay_length)`,
+  spreading deposition over a transition band — a common engineering
+  smoothing.
+"""
+Base.@kwdef struct ContourTrap <: AeolianTrappingModel
+    z_contour::Float64 = NaN
+    decay_length::Float64 = 0.0
+end
+
+"""
+    AeolianConfig(; trapping, kwargs...)
+
+Top-level configuration for IAEOLIAN=1.
+
+- `trapping::AeolianTrappingModel` — required. Specify `ContourTrap(...)`.
+- `Ck::Float64 = 1.8` — Kawamura (1951) coefficient (dimensionless). DRT
+  exposes this as the only main tunable.
+- `z_meas::Float64 = 10.0` — anemometer height for the wind-speed time
+  series (m). Used in the log-law to compute `u*`.
+- `karman::Float64 = 0.4` — von Kármán constant.
+- `z0_factor::Float64 = 2.0/30.0` — `z0 = z0_factor · D50` (Nikuradse
+  roughness parameterization).
+- `rho_air::Float64 = 1.225` — air density (kg/m³).
+- `moisture::Float64 = 0.0` — dimensionless surface moisture content
+  (0..1). Modifies the threshold velocity via Belly-Johnson:
+  `u*_t' = u*_t · √(1 + C·M)` with `C = 1.87`. Phase 2 will time-vary this
+  per-cell from the wave-action wet-bed history.
+- `fetch_critical_a::Float64 = 4.38`, `fetch_critical_b::Float64 = -8.23` —
+  Delgado-Fernández (2011): `Fc = a·u_w + b`. Below `Fc`, flux is
+  reduced by `sin(π·F/2Fc)`.
+- `runup_buffer::Float64 = 0.0` — m above SWL, the elevation cutoff
+  defining the seaward edge of the dry beach. Phase 2 may replace this
+  with a Stockdon-runup-line tracker.
+- `dt_aeolian_max::Float64 = Inf` — sub-step cap (s). When the BC window
+  is long, the kernel sub-steps to keep bed change per step bounded.
+  `Inf` = single integration over the full BC window.
+"""
+Base.@kwdef struct AeolianConfig
+    trapping::AeolianTrappingModel
+    Ck::Float64 = 1.8
+    z_meas::Float64 = 10.0
+    karman::Float64 = 0.4
+    z0_factor::Float64 = 2.0 / 30.0
+    rho_air::Float64 = 1.225
+    moisture::Float64 = 0.0
+    fetch_critical_a::Float64 = 4.38
+    fetch_critical_b::Float64 = -8.23
+    runup_buffer::Float64 = 0.0
+    dt_aeolian_max::Float64 = Inf
+end
+
 """
     CshoreConfig
 
@@ -573,6 +678,7 @@ Base.@kwdef struct CshoreConfig
     clay::Union{Nothing, ClayInput} = nothing
     tidal::Union{Nothing, TidalInput} = nothing
     current::Union{Nothing, CurrentInput} = nothing
+    aeolian::Union{Nothing, AeolianConfig} = nothing
     overtopping::OvertoppingConfig = OvertoppingConfig()
     thermal::Union{Nothing, ThermalConfig} = nothing
     thermal_bc::Union{Nothing, ThermalBoundaryTimeSeries} = nothing
@@ -719,6 +825,19 @@ function validate(c::CshoreConfig)
         "itide=1 requires tidal=TidalInput(...)"))
     c.options.icurrent in (0, 1) || throw(ArgumentError(
         "icurrent must be 0 or 1 (got $(c.options.icurrent))"))
+    c.options.iaeolian in (0, 1) || throw(ArgumentError(
+        "iaeolian must be 0 or 1 (got $(c.options.iaeolian))"))
+    if c.options.iaeolian == 1
+        c.aeolian !== nothing || throw(ArgumentError(
+            "iaeolian=1 requires an AeolianConfig — pass aeolian=AeolianConfig(trapping=...)"))
+        !isempty(c.boundary.w10) || throw(ArgumentError(
+            "iaeolian=1 requires non-empty w10 wind speed in BoundaryTimeSeries"))
+        c.options.iprofl == 1 || @warn(
+            "iaeolian=1 with iprofl=$(c.options.iprofl) — bed will not evolve from aeolian flux unless iprofl=1")
+    end
+    if c.aeolian !== nothing && c.options.iaeolian == 0
+        @warn "AeolianConfig provided but iaeolian=0 — wind transport will NOT be applied. Set iaeolian=1 in OptionFlags to activate."
+    end
     c.options.iv_transport in (0, 1) || throw(ArgumentError(
         "iv_transport must be 0 or 1 (got $(c.options.iv_transport))"))
     if c.options.iv_transport == 1
