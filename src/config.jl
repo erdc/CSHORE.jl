@@ -660,11 +660,24 @@ Top-level configuration for IAEOLIAN=1.
                      incoming saturated flux × dt.
   * `:right_triangle` — base length L, peak at the seaward edge, linear
                         falling slope to 0 at L (DRT Style 2).
+  * `:gaussian`    — DRT MorphologyResolving Style 3: a Style-1 triangle
+                     followed by a Gaussian smoothing pass that softens
+                     the linear edges into a smoother dune-toe profile.
+                     The smoothing is mass-conserving — the deposited
+                     volume is rescaled after the convolution so the
+                     total ∫Δz dx exactly matches the incoming flux × dt.
 - `deposition_shape::Symbol = :exponential` — selects the kernel above.
   `:exponential` is the simplest and matches DRT-main behaviour;
   `:triangular` mirrors the DRT MorphologyResolving (Style 1) branch
   and gives a more realistic dune profile with the peak set back from
-  the seaward edge by L/3 (the natural slip-face geometry).
+  the seaward edge by L/3 (the natural slip-face geometry);
+  `:gaussian` is DRT Style 3 (Style 1 + Gaussian smoothing).
+- `gaussian_smooth_sigma::Float64 = 2.0` — Gaussian smoothing standard
+  deviation in metres, used only when `deposition_shape == :gaussian`.
+  The kernel is a Gaussian with this σ, truncated at ±3σ, normalized
+  so its discrete sum equals 1, and applied to the triangular profile.
+  The post-smoothing deposit is then rescaled to preserve the exact
+  incoming-flux mass.
 - `veg_deposition_center::Float64 = 0.0` — cross-shore offset (m) shifting
   the deposition zone landward of the vegetation contour. Mirrors the
   `VegDepositionCenter` parameter from the DRT MorphologyResolving branch
@@ -694,6 +707,7 @@ Base.@kwdef struct AeolianConfig
     saturation_length::Float64 = 5.0
     dune_decay_length::Float64 = 5.0
     deposition_shape::Symbol = :exponential
+    gaussian_smooth_sigma::Float64 = 2.0
     veg_deposition_center::Float64 = 0.0
     dt_aeolian_max::Float64 = Inf
 end
@@ -873,9 +887,12 @@ function validate(c::CshoreConfig)
             "iaeolian=1 requires non-empty w10 wind speed in BoundaryTimeSeries"))
         c.options.iprofl == 1 || @warn(
             "iaeolian=1 with iprofl=$(c.options.iprofl) — bed will not evolve from aeolian flux unless iprofl=1")
-        c.aeolian.deposition_shape in (:exponential, :triangular, :right_triangle) ||
+        c.aeolian.deposition_shape in (:exponential, :triangular, :right_triangle, :gaussian) ||
             throw(ArgumentError(
-                "AeolianConfig.deposition_shape must be one of (:exponential, :triangular, :right_triangle); got :$(c.aeolian.deposition_shape)"))
+                "AeolianConfig.deposition_shape must be one of (:exponential, :triangular, :right_triangle, :gaussian); got :$(c.aeolian.deposition_shape)"))
+        c.aeolian.deposition_shape == :gaussian && c.aeolian.gaussian_smooth_sigma > 0 ||
+            c.aeolian.deposition_shape != :gaussian || throw(ArgumentError(
+                "AeolianConfig.gaussian_smooth_sigma must be > 0 when deposition_shape=:gaussian"))
         c.aeolian.veg_deposition_center >= 0.0 || throw(ArgumentError(
             "AeolianConfig.veg_deposition_center must be >= 0 (got $(c.aeolian.veg_deposition_center)); negative offsets aren't supported yet"))
     end

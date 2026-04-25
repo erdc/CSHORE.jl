@@ -85,7 +85,7 @@ function run_case(; shape::Symbol, offset::Float64, L::Float64 = 15.0)
     )
 end
 
-shapes = (:exponential, :triangular, :right_triangle)
+shapes = (:exponential, :triangular, :right_triangle, :gaussian)
 offsets = (0.0, 10.0)
 results = Dict{Tuple{Symbol,Float64}, Any}()
 for sh in shapes, off in offsets
@@ -124,7 +124,7 @@ end
 xlo, xhi = 50.0, 145.0
 fig = CM.Figure(size=(1500, 1100), backgroundcolor=:white)
 shape_colors = Dict(:exponential => :royalblue, :triangular => :firebrick,
-                    :right_triangle => :darkorange)
+                    :right_triangle => :darkorange, :gaussian => :purple)
 
 for (row, off) in enumerate(offsets)
     # Profile panel

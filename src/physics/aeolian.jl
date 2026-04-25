@@ -322,7 +322,7 @@ function step_aeolian!(state::CshoreState, config::CshoreConfig,
             # the per-fraction loop so the per-fraction code can be a no-op
             # in the trap zone for these shapes.
             if onshore && in_trap && !triangle_applied &&
-               cfg.deposition_shape in (:triangular, :right_triangle)
+               cfg.deposition_shape in (:triangular, :right_triangle, :gaussian)
                 _apply_triangular_deposit!(state, cfg, l, j, dx, dt, sporo1,
                                             q_k, jmax; rho_s = rho_s)
                 triangle_applied = true
@@ -352,9 +352,9 @@ function step_aeolian!(state::CshoreState, config::CshoreConfig,
                         _update_bed_mass!(state, j, l, k, dz, mass_per_m)
                         q_k[k] = q_new
                     end
-                    # :triangular / :right_triangle handled above by the
-                    # one-shot _apply_triangular_deposit!; q_k is now zero,
-                    # so this branch is a no-op for those shapes.
+                    # :triangular / :right_triangle / :gaussian handled above
+                    # by the one-shot _apply_triangular_deposit!; q_k is now
+                    # zero, so this branch is a no-op for those shapes.
                 elseif below_runup && !onshore
                     q_new = q_k[k] * exp(-dx / L_dune)
                     dz = -(q_new - q_k[k]) * dt * inv_dx_sporo
@@ -442,7 +442,8 @@ function _apply_triangular_deposit!(state::CshoreState, cfg::AeolianConfig,
     L_dep = cfg.dune_decay_length
     n_dep = max(1, ceil(Int, L_dep / dx))
     # Style 1: peak at L/3 from seaward edge. Style 2 (right triangle):
-    # peak at seaward edge (xpk = 0).
+    # peak at seaward edge (xpk = 0). :gaussian uses the Style-1 triangle
+    # then smooths.
     xpk = cfg.deposition_shape == :right_triangle ? 0.0 : (L_dep / 3.0)
 
     # Total deposited bed-elevation × cross-shore-length (m²) per unit alongshore
@@ -452,30 +453,38 @@ function _apply_triangular_deposit!(state::CshoreState, cfg::AeolianConfig,
     bed_vol_per_m = Q_in_total * dt / sporo1
     h_peak = 2.0 * bed_vol_per_m / L_dep
 
-    # Per-fraction mass split: each fraction contributes a proportionally
-    # smaller triangle with the same shape. We track per-fraction residual
-    # that overflows past jmax for landward-loss bookkeeping.
-    residual_overflow = 0.0
+    # Build the triangle into a scratch array first; this lets us apply
+    # Gaussian smoothing (Style 3) before depositing.
+    h_profile = zeros(Float64, n_dep)
     for kshift in 0:(n_dep - 1)
-        j_dep = j_seaward + kshift
-        # Cell-center local coordinate (cell-centred discretization).
         x_local = (kshift + 0.5) * dx
         if x_local >= L_dep
-            h = 0.0
+            h_profile[kshift + 1] = 0.0
         elseif x_local <= xpk
-            # Rising slope (zero in right_triangle since xpk = 0)
-            h = xpk > 0 ? (h_peak / xpk) * x_local : h_peak
+            h_profile[kshift + 1] = xpk > 0 ? (h_peak / xpk) * x_local : h_peak
         else
-            # Falling slope from peak to L
-            h = h_peak * (L_dep - x_local) / (L_dep - xpk)
+            h_profile[kshift + 1] = h_peak * (L_dep - x_local) / (L_dep - xpk)
         end
-        if h <= 0; continue; end
+    end
+
+    # Optional Gaussian smoothing (DRT MorphologyResolving Style 3).
+    # Convolve with a discrete Gaussian truncated at ±3σ, then RESCALE
+    # the result so the total area exactly matches the pre-smoothing
+    # area. This guarantees mass conservation regardless of how the
+    # convolution treats the boundaries.
+    if cfg.deposition_shape == :gaussian
+        h_profile = _gaussian_smooth_mass_conserving(h_profile, cfg.gaussian_smooth_sigma, dx)
+    end
+
+    # Apply to the bed. Anything overflowing past the landward boundary
+    # is recorded as a domain loss for mass-balance bookkeeping.
+    residual_overflow = 0.0
+    for kshift in 0:(n_dep - 1)
+        h = h_profile[kshift + 1]
+        h <= 0 && continue
+        j_dep = j_seaward + kshift
 
         if j_dep > jmax
-            # Triangle overflows the landward boundary — accumulate the
-            # remaining height as a sand-volume loss.
-            # Volume contribution from this slice: h · dx (m²/m alongshore in bed terms)
-            # × sporo1 to recover sand-only volume.
             residual_overflow += h * dx * sporo1
             continue
         end
@@ -504,6 +513,52 @@ function _apply_triangular_deposit!(state::CshoreState, cfg::AeolianConfig,
         state.ae_loss_landward += residual_overflow
     end
     return nothing
+end
+
+"""
+    _gaussian_smooth_mass_conserving(h, sigma, dx) -> Vector
+
+Convolve `h` with a Gaussian of standard deviation `sigma` (in metres),
+discretized at grid spacing `dx`, truncated at ±3σ. Boundary mode:
+zero-pad. After the convolution, rescale the smoothed profile so its
+total area `sum(h_smooth) · dx` exactly matches the pre-smoothing area
+`sum(h_in) · dx`. The rescale is necessary because zero-padding leaks
+mass at the boundaries; the rescale recovers it perfectly without
+changing the smoothed *shape*.
+"""
+function _gaussian_smooth_mass_conserving(h::Vector{Float64},
+                                          sigma::Float64, dx::Float64)
+    n = length(h)
+    sigma > 0 || return h
+    # Build truncated Gaussian kernel (discrete, normalized to sum=1)
+    half_w = max(1, ceil(Int, 3 * sigma / dx))
+    inv2sig2 = 1.0 / (2 * sigma * sigma)
+    kernel = Float64[exp(-((i * dx)^2) * inv2sig2) for i in -half_w:half_w]
+    ksum = sum(kernel)
+    kernel ./= ksum
+
+    # Pre-smoothing area
+    area_in = sum(h)
+
+    # Zero-padded convolution
+    out = zeros(Float64, n)
+    @inbounds for i in 1:n
+        s = 0.0
+        for k in -half_w:half_w
+            ji = i + k
+            if 1 <= ji <= n
+                s += kernel[k + half_w + 1] * h[ji]
+            end
+        end
+        out[i] = s
+    end
+
+    # Mass-conserving rescale
+    area_out = sum(out)
+    if area_out > 1e-15
+        out .*= area_in / area_out
+    end
+    return out
 end
 
 """
