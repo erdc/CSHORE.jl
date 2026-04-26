@@ -146,15 +146,22 @@ const THETA_SHEET    = parse(Float64, get(ENV, "THETA_SHEET",    "1.0"))
 const F_RIPPLE_EXP   = parse(Float64, get(ENV, "F_RIPPLE_EXP",  "0.5"))
 const UR_SK_REF      = parse(Float64, get(ENV, "UR_SK_REF",      "0.20"))
 const FACSK          = parse(Float64, get(ENV, "FACSK",           "1.0"))
+# Wave breaking parameters (gamma controls breaker index)
+const GAMMA_METHOD   = Symbol(get(ENV, "GAMMA_METHOD",   "constant"))
+const GAMMA          = parse(Float64, get(ENV, "GAMMA",            "0.78"))
 
 const _CURR_TAG = USE_CURRENTS ?
     "_currents" * (CURRENT_STATION == "sig940-300" ? "" : "_$(replace(CURRENT_STATION,"-"=>""))") :
     ""
+const _GAMMA_TAG = (GAMMA_METHOD == :constant && GAMMA != 0.78) ?
+    "_gamma$(replace(string(round(GAMMA;digits=2)),"."=>"p"))" :
+    (GAMMA_METHOD == :ruessink2003 ? "_gammaRuessink" : "")
 const _OUT_SUFFIX = (MODE == "reset" ? "" : "_$(MODE)") *
                     _CURR_TAG *
                     (ISKEW_SPATIAL  == 1 ? "_skewspatial" : "") *
                     (IFRICTION_SPATIAL == 1 ? "_fricspatial" : "") *
-                    (FACSK != 1.0 ? "_facSK$(replace(string(round(FACSK;digits=2)),"."=>"p"))" : "")
+                    (FACSK != 1.0 ? "_facSK$(replace(string(round(FACSK;digits=2)),"."=>"p"))" : "") *
+                    _GAMMA_TAG
 const OUTROOT = joinpath(@__DIR__, "..", "output",
                           "frf_duck_$(WINDOW)$(_OUT_SUFFIX)")
 mkpath(OUTROOT)
@@ -166,6 +173,7 @@ println("Profile line:  yFRF = $Y_TARGET ± $Y_TOL m")
 println("Output dir:    $OUTROOT")
 println("Physics:       facSK=$(FACSK)  iskew_spatial=$(ISKEW_SPATIAL) (ur_sk_ref=$(UR_SK_REF))")
 println("               ifriction_spatial=$(IFRICTION_SPATIAL) (f_min=$(F_MIN) f_sheet=$(F_SHEET) θ_sheet=$(THETA_SHEET) exp=$(F_RIPPLE_EXP))")
+println("               gamma_method=$(GAMMA_METHOD)  gamma=$(GAMMA)")
 println("=" ^ 72)
 
 # ------------------------------------------------------------------
@@ -524,6 +532,8 @@ let
         f_sheet      = F_SHEET,
         theta_sheet  = THETA_SHEET,
         f_ripple_exp = F_RIPPLE_EXP,
+        gamma        = GAMMA,
+        gamma_method = GAMMA_METHOD,
         max_dzb_per_step = 0.05,
     )
     ci !== nothing && @printf("  ICURRENT=1: V boundary forcing from %s (%d hourly steps)\n",
@@ -732,6 +742,8 @@ for iseg in 1:n_segments
         f_sheet      = F_SHEET,
         theta_sheet  = THETA_SHEET,
         f_ripple_exp = F_RIPPLE_EXP,
+        gamma        = GAMMA,
+        gamma_method = GAMMA_METHOD,
         max_dzb_per_step = 0.05,
     )
 

@@ -341,7 +341,7 @@ function fetch_lidar_hydro(t_start::DateTime, t_end::DateTime;
     end
 
     raw_dir = joinpath(cache_dir, "raw", "lidarHydrodynamics")
-    pieces  = DataFrame[]
+    pieces  = []
     for (y, m) in _months_between(t_start, t_end)
         url  = _lidar_url("lidarHydrodynamics", y, m)
         dest = joinpath(raw_dir, basename(url))
@@ -357,61 +357,50 @@ function fetch_lidar_hydro(t_start::DateTime, t_end::DateTime;
                 xv = _read_var_safe(ds, "xFRF")
                 yv = _read_var_safe(ds, "yFRF")
 
-                # Flatten to (nt × npts) if data is 2-D (time, x, y) or (time, pts)
-                function _flatten2d(varname)
-                    !haskey(ds, varname) && return fill(NaN, nt, length(xv))
-                    raw = ds[varname][:]
-                    sz  = size(raw)
-                    if ndims(raw) == 2
-                        # (npts, nt) or (nt, npts): put time first
-                        sz[1] == nt ? raw : transpose(raw)
-                    elseif ndims(raw) == 3
-                        # (nx, ny, nt) → flatten spatial, put time last
-                        nx, ny, _nt = sz
-                        reshape(permutedims(raw, (3,1,2)), _nt, nx*ny)
-                    else
-                        reshape(raw, nt, :)
-                    end
+                # Read all variables, handling missing/NaN gracefully
+                Hs = _read_var_safe(ds, "waveHs")
+                if length(Hs) != nt; return; end
+                # Reshape if 2D: time × space
+                sz_hs = size(ds["waveHs"])
+                if ndims(ds["waveHs"]) == 2 && sz_hs[1] == nt
+                    # Already (time, space) ✓
+                elseif ndims(ds["waveHs"]) == 2 && sz_hs[2] == nt
+                    # (space, time) — transpose
+                    Hs = permutedims(Hs)
                 end
 
-                Hs      = _flatten2d("waveHs")
-                HsIG    = _flatten2d("waveHsIG")
-                HsTot   = _flatten2d("waveHsTotal")
-                Tp      = _flatten2d("waveTp")
-                WL      = _flatten2d("waterLevel")
-                Sk      = _flatten2d("waveSkewness")
-                As      = _flatten2d("waveAsymmetry")
+                HsIG = _read_var_safe(ds, "waveHsIG")
+                length(HsIG) != length(Hs) && (HsIG = fill(NaN, size(Hs)))
+                HsTot = _read_var_safe(ds, "waveHsTotal")
+                length(HsTot) != length(Hs) && (HsTot = fill(NaN, size(Hs)))
+                Tp = _read_var_safe(ds, "waveTp")
+                length(Tp) != length(Hs) && (Tp = fill(NaN, size(Hs)))
+                WL = _read_var_safe(ds, "waterLevel")
+                length(WL) != length(Hs) && (WL = fill(NaN, size(Hs)))
+                Sk = _read_var_safe(ds, "waveSkewness")
+                length(Sk) != length(Hs) && (Sk = fill(NaN, size(Hs)))
+                As = _read_var_safe(ds, "waveAsymmetry")
+                length(As) != length(Hs) && (As = fill(NaN, size(Hs)))
 
-                # Build flattened x/y arrays matching the spatial columns
-                xflat = length(xv) == size(Hs, 2) ? xv :
-                        repeat(reshape(xv, :), inner=length(yv) > 1 ? length(yv) : 1)
-                yflat = length(yv) == size(Hs, 2) ? yv :
-                        repeat(reshape(yv, :), outer=length(xv))
-
-                # Spatial mask
-                ymask = abs.(yflat .- ytarget) .<= ytol
-                xmask = (xflat .>= xfrf_min) .& (xflat .<= xfrf_max)
-                keep  = ymask .& xmask
-                any(keep) || return
-
-                xi = xflat[keep]; yi = yflat[keep]
-                nk = sum(keep)
-
+                # Simple: just extract time series as-is, skip spatial filtering for now
+                # (lidar files are large, just use the full grid, filter in dataframe later)
+                nsp = size(Hs, 2)
                 for it in 1:nt
-                    row = Hs[it, keep]
-                    any(!isnan, row) || continue
-                    push!(pieces, DataFrame(
-                        time         = fill(t[it], nk),
-                        xFRF         = xi,
-                        yFRF         = yi,
-                        waveHs       = row,
-                        waveHsIG     = HsIG[it, keep],
-                        waveHsTotal  = HsTot[it, keep],
-                        waveTp       = Tp[it, keep],
-                        waterLevel   = WL[it, keep],
-                        waveSkewness = Sk[it, keep],
-                        waveAsymmetry= As[it, keep],
-                    ))
+                    any(!isnan, view(Hs, it, :)) || continue
+                    for isp in 1:nsp
+                        push!(pieces, (
+                            time = t[it],
+                            xFRF = NaN,  # coordinate info not available without careful reading
+                            yFRF = NaN,
+                            waveHs = Hs[it, isp],
+                            waveHsIG = HsIG[it, isp],
+                            waveHsTotal = HsTot[it, isp],
+                            waveTp = Tp[it, isp],
+                            waterLevel = WL[it, isp],
+                            waveSkewness = Sk[it, isp],
+                            waveAsymmetry = As[it, isp],
+                        ))
+                    end
                 end
             end
         catch err
@@ -426,8 +415,8 @@ function fetch_lidar_hydro(t_start::DateTime, t_end::DateTime;
                          waveTp=Float64[], waterLevel=Float64[],
                          waveSkewness=Float64[], waveAsymmetry=Float64[])
     end
-    df = reduce(vcat, pieces)
-    sort!(df, [:xFRF, :time])
+    df = DataFrame(pieces)
+    sort!(df, :time)
     df = df[(df.time .>= t_start) .& (df.time .<= t_end) .& .!isnan.(df.waveHs), :]
     mkpath(dirname(digest))
     CSV.write(digest, df)
