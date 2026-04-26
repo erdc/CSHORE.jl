@@ -546,8 +546,12 @@ function results = cshorebenchmarkerdc(opts)
 
     if nargin < 1; opts = defaultopts(); end
 
-    rroot    = reporoot();
-    casesdir = fullfile(rroot, 'examples', 'benchmarks', 'erdcusace', 'cases');
+    if isfield(opts, 'casesdir') && ~isempty(opts.casesdir)
+        casesdir = opts.casesdir;
+    else
+        rroot    = reporoot();
+        casesdir = fullfile(rroot, 'examples', 'benchmarks', 'erdc_usace', 'cases');
+    end
 
     cases = {
         'agatesep',      'Agate Beach Sep-2013',   2.139;
@@ -1408,6 +1412,7 @@ function opts = defaultopts()
     opts.juliaproject = '';
     opts.exe           = '';
     opts.outdir        = fullfile(tempdir, 'cshorejlruns');
+    opts.casesdir      = '';   % override for benchmark cases dir
     opts.plot          = true;
     opts.verbose       = true;
 end
