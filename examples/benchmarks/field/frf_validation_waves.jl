@@ -45,6 +45,8 @@ const CURRENT_STATION = get(ENV, "CURRENT_STATION", "awac-6m")
 const ISKEW_SPATIAL   = parse(Int, get(ENV, "ISKEW_SPATIAL",   "1"))
 const IFRICTION_SPATIAL = parse(Int, get(ENV, "IFRICTION_SPATIAL", "1"))
 const FACSK           = parse(Float64, get(ENV, "FACSK", "1.0"))
+const GAMMA_METHOD    = Symbol(get(ENV, "GAMMA_METHOD", "constant"))
+const GAMMA           = parse(Float64, get(ENV, "GAMMA", "0.78"))
 const F_MIN           = parse(Float64, get(ENV, "F_MIN", "0.003"))
 const F_SHEET         = parse(Float64, get(ENV, "F_SHEET", "0.015"))
 const THETA_SHEET     = parse(Float64, get(ENV, "THETA_SHEET", "1.0"))
@@ -72,10 +74,14 @@ const D50_BREAKPOINTS  = [(-8.0, 0.15), (1.0, 0.35), (5.0, 0.30)]
 const _CURR_TAG = USE_CURRENTS ?
     "_currents" * (CURRENT_STATION == "sig940-300" ? "" :
                    "_$(replace(CURRENT_STATION,"-"=>""))") : ""
+const _GAMMA_TAG = (GAMMA_METHOD == :constant && GAMMA != 0.78) ?
+    "_gamma$(replace(string(round(GAMMA;digits=2)),"."=>"p"))" :
+    (GAMMA_METHOD == :ruessink2003 ? "_gammaRuessink" : "")
 const _OUT_SUFFIX = _CURR_TAG *
     (ISKEW_SPATIAL   == 1 ? "_skewspatial"  : "") *
     (IFRICTION_SPATIAL == 1 ? "_fricspatial" : "") *
-    (FACSK != 1.0 ? "_facSK$(replace(string(round(FACSK;digits=2)),"."=>"p"))" : "")
+    (FACSK != 1.0 ? "_facSK$(replace(string(round(FACSK;digits=2)),"."=>"p"))" : "") *
+    _GAMMA_TAG
 
 const CACHE   = joinpath(@__DIR__, "data", "frf_duck")
 const OUTBASE = joinpath(@__DIR__, "..", "output")
