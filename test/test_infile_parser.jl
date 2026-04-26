@@ -42,17 +42,17 @@ const REAL_FIXTURE = "/Users/rdchlntc/Documents/GitHub/cshore-permafrost/example
         # The FORTRAN IPROFL can be "1.0" (iprofl=1, ismooth=1) or
         # "1.1" (iprofl=1, ismooth=0). We test by constructing synthetic
         # token streams.
-        t1 = CSHORE.InfileTokens(String[], ["1.0"], 1)
+        t1 = CSHORE.InfileTokens(String[], ["1.0"], 1, false)
         ip, sm = _next_iprofl(t1)
         @test ip == 1
         @test sm == 1
 
-        t2 = CSHORE.InfileTokens(String[], ["1.1"], 1)
+        t2 = CSHORE.InfileTokens(String[], ["1.1"], 1, false)
         ip, sm = _next_iprofl(t2)
         @test ip == 1
         @test sm == 0
 
-        t3 = CSHORE.InfileTokens(String[], ["0"], 1)
+        t3 = CSHORE.InfileTokens(String[], ["0"], 1, false)
         ip, sm = _next_iprofl(t3)
         @test ip == 0
     end

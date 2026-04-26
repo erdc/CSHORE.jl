@@ -17,3 +17,8 @@ examples/phase3_output/
 examples/phase4_output/
 examples/phase5_output/
 examples/benchmarks/output/
+
+# FRF Duck multidecadal hindcast cache (raw NetCDFs + digested forcing pulled
+# from chldata.erdc.dren.mil; ~1–5 GB depending on window). Re-fetched lazily
+# by examples/benchmarks/field/frf_duck_hindcast.jl on first run.
+examples/benchmarks/field/data/frf_duck/

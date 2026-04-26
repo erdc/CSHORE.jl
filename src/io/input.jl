@@ -76,6 +76,7 @@ function _tokenize_infile(path::AbstractString)
             isempty(t) && continue
             push!(tokens, String(t))
         end
+        push!(tokens, "\n")   # line sentinel — preserves record boundaries
     end
     return InfileTokens(header, tokens, 1, erdc)
 end
@@ -108,11 +109,30 @@ function _first_numeric_token(line::AbstractString)
 end
 
 function _next_token(t::InfileTokens)
+    # Skip line sentinels ("\n") — normal reads are unaffected by record boundaries.
+    while t.pos ≤ length(t.tokens) && t.tokens[t.pos] == "\n"
+        t.pos += 1
+    end
     t.pos ≤ length(t.tokens) || throw(ArgumentError(
         "infile parser: unexpected end of tokens at position $(t.pos)"))
     s = t.tokens[t.pos]
     t.pos += 1
     return s
+end
+
+"""
+    _skip_rest_of_line(t)
+
+Discard remaining tokens on the current line and advance past the line sentinel.
+Mirrors FORTRAN sequential I/O record-advancing behavior: after a READ is
+satisfied, leftover values on the current record are discarded.
+"""
+function _skip_rest_of_line(t::InfileTokens)
+    while t.pos ≤ length(t.tokens)
+        tok = t.tokens[t.pos]
+        t.pos += 1
+        tok == "\n" && return
+    end
 end
 
 _next_int(t::InfileTokens)   = parse(Int,   _next_token(t))
@@ -166,7 +186,7 @@ The parser is **tolerant** of common writer conventions:
                 grain_sizes=[0.15e-3, 0.30e-3, 0.60e-3],
                 initial_fractions=[0.3, 0.5, 0.2],
                 transport_formula=:size_adaptive),
-            :aeolian  => AeolianConfig(trapping=ContourTrap(z_contour=3.0)),
+            :aeolian  => AeolianConfig(vegetation=ContourVegetation(z_contour=3.0)),
             :thermal  => ThermalConfig(T_init=-5.0),
             :diffusion => DiffusionConfig(),
         ))
@@ -236,15 +256,16 @@ function read_infile(path::AbstractString; strict::Bool=true,
         end
         tanphi = _next_float(t)
         blp    = _next_float(t)
-        if iover == 1
-            rwh = _next_float(t)
-        end
         if iperm == 1
             _next_float(t); _next_float(t); _next_float(t)  # SNP SDP CSTABN (skipped)
         end
         if iprofl == 2 || iclay == 1
             _next_float(t); _next_float(t)  # DEEB DEEF (skipped)
         end
+    end
+    # RWH is read whenever IOVER=1, independent of IPROFL (FORTRAN line 1744)
+    if iover == 1
+        rwh = _next_float(t)
     end
 
     # -------- Wave / SWL time series --------
@@ -387,6 +408,9 @@ function read_infile(path::AbstractString; strict::Bool=true,
         if t.erdc
             fbinp_cols[l][1] = _next_float(t)   # ERDC: fw on first row too
         end
+        # FORTRAN READ(11,*) is record-based: leftover tokens on row 1 (e.g. fw
+        # in non-ERDC files that still write it) are discarded before row 2.
+        _skip_rest_of_line(t)
 
         for j in 2:nb
             xbinp_cols[l][j]   = _next_float(t)
@@ -638,7 +662,12 @@ function build_config(; dx::Float64, bathymetry_x::Vector{Float64},
                        max_dzb_per_step::Float64=0.1,
                        min_depth_wcint::Float64=0.10,
                        facSK::Float64=1.0,
-                       facAS::Float64=0.0)
+                       facAS::Float64=0.0,
+                       ur_sk_ref::Float64=0.20,
+                       f_min::Float64=0.002,
+                       f_sheet::Float64=0.015,
+                       theta_sheet::Float64=1.0,
+                       f_ripple_exp::Float64=0.5)
     np = length(bathymetry_x)
     np == length(bathymetry_z) || throw(DimensionMismatch("bathymetry_x and bathymetry_z must match"))
 
@@ -800,5 +829,8 @@ function build_config(; dx::Float64, bathymetry_x::Vector{Float64},
                          snow=snow,
                          max_dzb_per_step=max_dzb_per_step,
                          min_depth_wcint=min_depth_wcint,
-                         facSK=facSK, facAS=facAS)
+                         facSK=facSK, facAS=facAS,
+                         ur_sk_ref=ur_sk_ref,
+                         f_min=f_min, f_sheet=f_sheet,
+                         theta_sheet=theta_sheet, f_ripple_exp=f_ripple_exp)
 end

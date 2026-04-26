@@ -493,6 +493,21 @@ state has already been populated by `transform_waves!` and the slope
 corrections by the outer `sedtra!` preamble.
 ==============================================================================#
 
+# ---------------------------------------------------------------------------
+# Skewness/asymmetry coupling helpers (ISKEW_SPATIAL)
+#
+# iskew_spatial=0 (default): return the global facSK, facAS scalars verbatim.
+# iskew_spatial=1: weight by tanh(Ur / ur_sk_ref) so that coupling is full
+#   strength in the nonlinear surf zone (high Ur) and tapers toward zero in
+#   the linear shoaling region (low Ur). This prevents a surf-zone-calibrated
+#   facSK from over-driving transport far offshore.
+# ---------------------------------------------------------------------------
+@inline function _skew_coupling(config::CshoreConfig, ur::Float64)
+    config.options.iskew_spatial == 0 && return config.facSK, config.facAS
+    w = tanh(ur / config.ur_sk_ref)
+    return config.facSK * w, config.facAS * w
+end
+
 """
     _transport_kernel(::OriginalCshoreTransport, ...)
 
@@ -516,7 +531,7 @@ surf zone this formula produces little grain-size discrimination because
     gsd50s_k = state.gsd50s_fractions[k]
     wfsgm1_k = ws_k * (sed.sg - 1.0)
 
-    rb = sqrt(gsd50s_k / state.fb2[j, l]) / ustd_j
+    rb = sqrt(max(gsd50s_k / state.fb2[j, l], 0.0)) / ustd_j
     rs = ws_k / ustd_j / state.fb2[j, l]^0.3333
 
     pb_k = 0.5 * (erfcc((rb + us) / SQR2) + erfcc((rb - us) / SQR2))
@@ -540,10 +555,11 @@ surf zone this formula produces little grain-size discrimination because
     # (acceleration skewness, sawtooth wave shape).
     # Sk drives steady onshore transport in the shoaling zone;
     # As captures the "boundary-layer streaming" acceleration effect.
+    # When iskew_spatial=1, facSK/facAS are weighted by tanh(Ur/ur_sk_ref).
     if config.options.iasym > 0
+        fsk_j, fas_j = _skew_coupling(config, state.ursell[j])
         qbx_k += bq * pb_k * state.gslope[j] * ustd_j^3 *
-                 (config.facSK * state.skewness[j] +
-                  config.facAS * state.asymmetry[j])
+                 (fsk_j * state.skewness[j] + fas_j * state.asymmetry[j])
     end
 
     if abs(isedav) ≥ 1
@@ -684,10 +700,11 @@ Key equations:
 
     # Nonlinear wave asymmetry (Ruessink 2012): positive Sk biases bedload
     # onshore; applied as an additive term scaled by bedload magnitude.
+    # When iskew_spatial=1, coupling is weighted by tanh(Ur/ur_sk_ref).
     if config.options.iasym > 0
+        fsk_j, fas_j = _skew_coupling(config, state.ursell[j])
         qbx_k += qb_mag * state.gslope[j] *
-                 (config.facSK * state.skewness[j] +
-                  config.facAS * state.asymmetry[j])
+                 (fsk_j * state.skewness[j] + fas_j * state.asymmetry[j])
     end
 
     # BRF supply limitation
@@ -785,10 +802,11 @@ IANGLE=1 branch (lines 4748-4827). Returns a 7-tuple:
 
     # Nonlinear wave asymmetry (Ruessink 2012): onshore-biased bedload
     # from velocity skewness and acceleration asymmetry.
+    # When iskew_spatial=1, coupling is weighted by tanh(Ur/ur_sk_ref).
     if config.options.iasym > 0
+        fsk_j, fas_j = _skew_coupling(config, state.ursell[j])
         qbx_k += dum * state.gslope[j] *
-                 (config.facSK * state.skewness[j] +
-                  config.facAS * state.asymmetry[j])
+                 (fsk_j * state.skewness[j] + fas_j * state.asymmetry[j])
     end
 
     # BRF supply limitation (FORTRAN lines 4798-4816)

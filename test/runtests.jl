@@ -1522,4 +1522,7 @@ using CSHORE: lwave_dispersion, trapz_integrate, smooth_tridiagonal!,
 
     # Provenance tracking
     include("test_provenance.jl")
+
+    # ERDC USACE testbed benchmarks (Julia vs FORTRAN CSHORE_USACE)
+    include("test_erdc_benchmarks.jl")
 end

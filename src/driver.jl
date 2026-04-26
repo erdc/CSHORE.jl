@@ -113,7 +113,10 @@ function run_simulation!(config::CshoreConfig;
         end
 
         ntimes = ntime(config.boundary)
-        for itime in 1:max(1, ntimes - 1)
+        # ILAB=0 (field mode): timebc has NWAVE+1 entries; NWAVE windows between them.
+        # ILAB=1 (lab mode):   timebc has NWAVE entries;   each entry is its own run.
+        n_steps = config.options.ilab == 1 ? ntimes : ntimes - 1
+        for itime in 1:max(1, n_steps)
             step_bc_window!(state, config, itime; prov_state=prov_state,
                             prov_cfg=provenance)
             if writer !== nothing
@@ -146,8 +149,14 @@ function step_bc_window!(state::CshoreState, config::CshoreConfig, itime::Int;
     state.time  = config.boundary.timebc[itime]
     wave = _current_wave_params(config, itime)
     ntimes = ntime(config.boundary)
-    t_window_end = ntimes ≥ itime + 1 ? config.boundary.timebc[itime + 1] :
-                                         state.time + 3600.0
+    t_window_end = if ntimes ≥ itime + 1
+        config.boundary.timebc[itime + 1]
+    elseif ntimes ≥ 2
+        # Last ILAB=1 step: extrapolate duration from the preceding interval.
+        state.time + (config.boundary.timebc[ntimes] - config.boundary.timebc[ntimes - 1])
+    else
+        state.time + 3600.0
+    end
 
     # Advance the thermal submodel BEFORE the wave / sediment sub-steps so
     # the hardbottom (state.zb_hard) reflects the latest active-layer
@@ -864,6 +873,17 @@ function transform_waves!(state::CshoreState, config::CshoreConfig,
 
         qdisp_jp1 = qdisp_at(jp1)
         lwave!(state, config, jp1, l, hite, wave; qdisp=qdisp_jp1)
+
+        # Spatially-varying friction (IFRICTION_SPATIAL=1): update fb2 at jp1
+        # using the predictor orbital velocity before the corrector loop so that
+        # both tbxsta and dfsta see a consistent Shields-regime friction value.
+        # sigt_pre = cp · (sigite/hite) is the wave orbital velocity scale;
+        # multiply by ctheta for the cross-shore component (normal incidence: =1).
+        if config.options.ifriction_spatial == 1
+            sigt_pre = hite > eps1 ? state.cp[jp1] * sigite / hite : 0.0
+            ustd_pre = sigt_pre * state.ctheta[jp1]
+            _update_fb2_spatial!(state, config, jp1, l, ustd_pre)
+        end
 
         # --- Corrector iteration (lines 623-832) ---
         converged = false

@@ -204,9 +204,15 @@ function dbreak!(state::CshoreState, config::CshoreConfig,
     ab = max(ab, 1.0)
     state.abreak[j] = ab
 
-    # Max breaker height (line 3124)
-    γ = config.gamma
-    hm = 0.88 / state.wkp * tanh(γ * state.wkp * wd / 0.88)
+    # Max breaker height (line 3124).  Ruessink, Walstra & Southgate (2003)
+    # replaces the constant γ with γ(kh) = clamp(a·kh + b, γ_min, γ_max).
+    kh = state.wkp * wd
+    γ = if config.gamma_method === :ruessink2003
+        clamp(config.gamma_a * kh + config.gamma_b, config.gamma_min, config.gamma_max)
+    else
+        config.gamma
+    end
+    hm = 0.88 / state.wkp * tanh(γ * kh / 0.88)
 
     # Fraction of breaking waves (line 3128-3142): Newton iteration on
     #   Qb - (1 - Qb + B·ln Qb)/(B/Qb - 1) = 0, with B = (Hrms/Hm)²
@@ -452,4 +458,38 @@ Returns `(Sk, As) = (0, 0)` for unphysical inputs.
     mean_u3 = 0.75 * r
     Sk = mean_u3 / mean_u2^1.5
     return (Sk, 0.0)
+end
+
+# ---------------------------------------------------------------------------
+# Spatially-varying friction (IFRICTION_SPATIAL=1)
+#
+# Updates state.fb2[j, l] based on the local Shields-parameter regime:
+#
+#   θ = f_min · ustd² / [g · (s−1) · d50]   ← computed from grain-roughness
+#                                               friction (f_min) to avoid the
+#                                               circular dependency on fb2.
+#
+# Three regimes:
+#   θ < θ_cr           → grain roughness only  (fb2 = f_min)
+#   θ_cr ≤ θ < θ_sheet → ripple regime         (fb2 = f_min·(θ/θ_cr)^exp)
+#   θ ≥ θ_sheet        → sheet flow            (fb2 = f_sheet, capped)
+#
+# Called from the driver predictor step (before the corrector loop) so that
+# the updated friction is used consistently in both tbxsta and dfsta.
+# ---------------------------------------------------------------------------
+@inline function _update_fb2_spatial!(state::CshoreState, config::CshoreConfig,
+                                      j::Int, l::Int, ustd_j::Float64)
+    ustd_j <= 1e-10 && return
+    sed      = config.sediment
+    f_min    = config.f_min
+    gsgm1_d  = GRAV * (sed.sg - 1.0) * sed.d50   # g·(s−1)·d50
+    theta    = f_min * ustd_j^2 / gsgm1_d          # grain-roughness Shields
+    theta_cr = sed.shield
+    state.fb2[j, l] = if theta >= config.theta_sheet
+        config.f_sheet
+    elseif theta >= theta_cr
+        f_min * (theta / theta_cr)^config.f_ripple_exp
+    else
+        f_min
+    end
 end
