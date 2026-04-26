@@ -1,19 +1,13 @@
 """
     CSHORE
 
-Julia port of CSHORE USACE (CSHORE_USACE_hardbottom.f) with native multi-fraction
-bed composition.
-
-Port target: `/Users/rdchlntc/Documents/GitHub/cshore-permafrost/src/fortran/CSHORE_USACE_hardbottom.f`
-(6,828 lines, FORTRAN-77, 27 subroutines, 32 COMMON blocks).
+Julia implementation of CSHORE (USACE) with native multi-fraction bed composition.
 
 Design:
-- Each COMMON block becomes a field in `CshoreConfig` (immutable inputs) or
-  `CshoreState` (mutable per-timestep state).
-- Multi-fraction state (`bed_mass[j,layer,k]`) is present from day one; single-grain
-  runs use `nf=1` as a degenerate case — no branching in transport or Exner.
-- The three Python port bug fixes (BUG FIX #24 supply factor, #26 grain sorting,
-  #27 no comp[k] scaling) are enforced by design.
+- Immutable inputs are held in `CshoreConfig`; mutable per-timestep state in
+  `CshoreState`. Multi-fraction state (`bed_mass[j,layer,k]`) is present
+  throughout; single-grain runs use `nf=1` as a degenerate case with no
+  branching in transport or Exner.
 
 Feature scope (in): waves, sediment, Exner, hardbottom (ISEDAV=±1), wet/dry swash,
 overtopping/runup (IOVER=1), vegetation (IVEG=1,2,3), porous beds (IPERM=1).
@@ -32,32 +26,32 @@ using Dates
 using NCDatasets
 using FFTW
 
-# Configuration (immutable inputs — mirrors FORTRAN COMMON blocks read by INPUT)
+# Configuration (immutable inputs)
 include("config.jl")
 
-# Mutable simulation state (mirrors COMMON blocks that evolve in time)
+# Mutable simulation state
 include("state.jl")
 
-# Pure utilities (INTGRL, SMOOTH, EXTRAPO, INTERP1, TSINTP)
+# Pure utilities (integration, smoothing, interpolation)
 include("physics/utilities.jl")
 
 # Physics kernels
-include("physics/waves.jl")           # LWAVE, DBREAK, GBXAGF, dispersion
-include("physics/hydro.jl")           # PARAM, VSTGBY, roller
-include("physics/wetdry.jl")          # WETDRY, TRANWD, PROBWD, GBWD, GDWD
-include("physics/porous.jl")          # POFLOW
-include("physics/vegetation.jl")      # DVEG, PHASEAVEFV
-include("physics/overtopping.jl")     # QORATE, WTRANS, runup
-include("physics/erosion.jl")         # EROSON — grassed dike + sand-over-clay
-include("physics/diffusion.jl")      # Hillslope diffusion (non-wave mass wasting)
-include("physics/wind_shear.jl")     # IWINDSHEAR — Kroy shear over topography + lee mask
-include("physics/aeolian.jl")         # IAEOLIAN — wind-driven sediment transport (DRT-style)
+include("physics/waves.jl")           # wave transformation, breaking, dispersion
+include("physics/hydro.jl")           # wave-averaged hydrodynamics, roller
+include("physics/wetdry.jl")          # wet/dry front, swash probability
+include("physics/porous.jl")          # porous bed flow
+include("physics/vegetation.jl")      # vegetation drag and wave dissipation
+include("physics/overtopping.jl")     # overtopping flux, runup, wave transmission
+include("physics/erosion.jl")         # grassed dike erosion + sand-over-clay
+include("physics/diffusion.jl")       # hillslope diffusion (non-wave mass wasting)
+include("physics/wind_shear.jl")      # Kroy shear perturbation over topography + lee mask
+include("physics/aeolian.jl")         # wind-driven sediment transport (DRT-style)
 
 # Sediment + morphology
-include("sediment/fractions.jl")      # fall velocity, critical shields, hiding/exposure
+include("sediment/fractions.jl")      # fall velocity, critical Shields, hiding/exposure
 include("sediment/composition.jl")    # bed layer mass tracking, grain sorting
-include("sediment/transport.jl")      # SEDTRA + per-fraction wrapper
-include("sediment/exner.jl")          # CHANGE — Exner + limiter
+include("sediment/transport.jl")      # sediment transport per fraction
+include("sediment/exner.jl")          # Exner equation + limiter
 
 # Provenance tracking (optional; included before driver.jl so driver can use types)
 include("provenance.jl")
@@ -117,7 +111,7 @@ export planar_beach, beach_dune_profile, arctic_bluff_profile, rocky_shore_profi
 export sediment_fine_sand, sediment_medium_sand, sediment_coarse_gravel
 export sediment_arctic_mix, sediment_custom
 export spatially_varying_fractions
-# Presets — NbS
+# Presets — vegetation and structures
 export nbs_eelgrass, nbs_kelp, nbs_beach_grass, nbs_dune_grass
 export nbs_log_jam, nbs_breakwater, nbs_nourishment
 export nbs_gravel_revetment

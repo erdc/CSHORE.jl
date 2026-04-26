@@ -1,8 +1,7 @@
 #==============================================================================
 erosion.jl — Cohesive-bed erosion (EROSON).
 
-Port of FORTRAN SUBROUTINE EROSON (lines 6237-6417) and helper function
-GFDWD (lines 6423-6437). Two modes:
+Two modes:
 
 - `IPROFL=2`: grassed-dike erosion. Uses its own time-stepping (DELT from
   DELEM/DMAX stability criterion) and directly updates the bed elevation
@@ -18,16 +17,15 @@ dissipation, both with efficiency factors) amplified by a bed-slope
 factor BSF that tracks local steepness. In the swash zone the forcing
 comes from DFSWD with a separate calibration scheme.
 
-Current scope: everything INSIDE EROSON (both ICLAY=1 and IPROFL=2)
-EXCEPT IPOND=1 (ponded-water interactions) and IWTRAN=1 (landward
-water-body transmission), which are not supported elsewhere in the port.
+Current scope: everything inside EROSON (both ICLAY=1 and IPROFL=2)
+except IPOND=1 (ponded-water interactions) and IWTRAN=1 (landward
+water-body transmission).
 ==============================================================================#
 
 """
     gfdwd(r) -> Float64
 
 Dike-erosion shear-stress function for the wet-dry swash zone.
-Port of FORTRAN FUNCTION GFDWD (lines 6423-6437).
 """
 @inline function gfdwd(r::Float64)
     tr = 3.0 * r
@@ -44,8 +42,7 @@ end
 """
     initialize_erosion!(state, config, l)
 
-Compute time-invariant EROSON constants at `time == 0` for line `l`.
-Mirrors FORTRAN lines 6283-6305. Sets:
+Compute time-invariant EROSON constants at `time == 0` for line `l`. Sets:
 - `fba3[j,l] = fb2[j,l] · √g · AWD³`
 - For ICLAY=1: `epclay = 0`, `bsf = 1`
 - For IPROFL=2: `grs1..grs5` from grass resistance parameters; `dsum = 0`
@@ -64,7 +61,7 @@ function initialize_erosion!(state::CshoreState, config::CshoreConfig, l::Int)
             state.bsf[j] = 1.0
         end
     else
-        # IPROFL=2 dike mode: derived constants from grass resistance (FORTRAN 6290-6301)
+        # IPROFL=2 dike mode: derived constants from grass resistance
         @inbounds for j in 1:jmax
             grsd_j  = state.grsd[j, l]
             grsr_j  = state.grsr[j, l]
@@ -94,7 +91,7 @@ end
 """
     eroson!(state, config, l) -> (iend, dt_used)
 
-Port of FORTRAN SUBROUTINE EROSON. Computes:
+Computes:
 1. BSF (bed-slope amplification) via smoothed inverse-slope function
 2. DSTA (wet zone) and DFSWD (swash) with ED calibration at JWD
 3. Connect DSTA/DFSWD via `tranwd!` and smooth
@@ -143,7 +140,7 @@ function eroson!(state::CshoreState, config::CshoreConfig, l::Int;
         smooth_tridiagonal!(bsf_slice)
     end
 
-    # ---- 2. DSTA in wet zone (FORTRAN lines 6326-6333) ----
+    # ---- 2. DSTA in wet zone ----
     @inbounds for j in 1:jr
         d = if iroll == 1
             deeb * state.rbeta[j] * state.rq[j] + deef * state.dfsta[j]
@@ -153,7 +150,7 @@ function eroson!(state::CshoreState, config::CshoreConfig, l::Int;
         state.dsta[j] = d * state.bsf[j]
     end
 
-    # ---- 3. DFSWD in swash zone with ED calibration (FORTRAN 6334-6349) ----
+    # ---- 3. DFSWD in swash zone with ED calibration ----
     aqwd = config.overtopping.aqwd > 0 ? config.overtopping.aqwd :
            (0.75 * sqrt(π) * (config.overtopping.awd > 0 ? config.overtopping.awd : 1.6) *
             (config.overtopping.awd > 0 ? config.overtopping.awd : 1.6))
@@ -173,7 +170,7 @@ function eroson!(state::CshoreState, config::CshoreConfig, l::Int;
         end
     end
 
-    # ---- 4. Connect and smooth (FORTRAN lines 6351-6363) ----
+    # ---- 4. Connect and smooth ----
     if jdry > jr
         tranwd!(view(state.dsta, :), jr, view(state.dfswd, :), jwd, jdry)
     else
@@ -189,7 +186,7 @@ function eroson!(state::CshoreState, config::CshoreConfig, l::Int;
     dt_used = state.delt
 
     if config.options.iprofl == 2
-        # Compute DELT internally (FORTRAN 6366-6382)
+        # Compute DELT internally
         delem = 0.05    # max dike-erosion increment (m) per step
         dmax = 1e-6
         @inbounds for j in 1:jmax
@@ -206,7 +203,7 @@ function eroson!(state::CshoreState, config::CshoreConfig, l::Int;
         state.delt = delt_local
         dt_used = delt_local
 
-        # Integrate cumulative erosion (FORTRAN 6386-6400)
+        # Integrate cumulative erosion
         @inbounds for j in 1:jmax
             state.dsum[j] += delt_local * state.dsta[j]
             grsd_j = state.grsd[j, l]
@@ -227,8 +224,7 @@ function eroson!(state::CshoreState, config::CshoreConfig, l::Int;
     end
 
     if config.options.iclay == 1
-        # Clay erosion below sand layer (FORTRAN 6405-6413)
-        # Uses state.delt from existing Exner solver
+        # Clay erosion below sand layer — uses state.delt from the Exner solver
         d50 = config.sediment.d50
         @inbounds for j in 1:jmax
             if state.hp[j, l] < d50

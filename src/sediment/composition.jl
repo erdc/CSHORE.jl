@@ -43,21 +43,6 @@ representation of the bed. All layers have **fixed equal target mass**
    layer 3 would slowly empty on average and eventually underflow.
 
 7. Bed elevation: `dz = dm / (ρ_s·(1-n))`, then `zb += dz`.
-
-## Why this replaces the Hirano-style code I had before
-
-The previous Julia implementation (`_rebalance_active_layer!`) had:
-  - separate burial (deposition) and exhumation (erosion) code paths
-    that didn't share structure, producing subtle bugs
-  - a `zb_base` + mass-from-total reconciliation that let small rounding
-    errors compound over thousands of sub-steps
-  - a `prevent_negative_mass!` cleanup at the END of the update that
-    had a zero-before-borrow mass-creation bug
-  - no infinite-reservoir coupling on the deepest layer
-
-The Aeolis approach is a single unified mass-movement loop with no
-split and no reconciliation step. It is 10 years old and used in
-production, so we trust it.
 ==============================================================================#
 
 """
@@ -85,7 +70,7 @@ end
 """
     prevent_negative_mass!(m, dm, pickup, nf, nlayers, jmax)
 
-Port of Aeolis `bed.prevent_negative_mass` (`aeolis/bed.py` lines 353-479).
+Port of Aeolis `bed.prevent_negative_mass`.
 
 Handles two cases that would otherwise cause negative mass in the active
 layer. Modifies `m`, `dm`, `pickup` in place.
@@ -159,8 +144,7 @@ function prevent_negative_mass!(
         # -------- Case 2 --------
         # Deposition larger than one full layer mass. Fill top layers with
         # fresh deposit and shift existing sediment down whole-layers,
-        # until remaining deposit is sub-layer-sized. Direct port of
-        # Aeolis bed.py lines 439-478.
+        # until remaining deposit is sub-layer-sized.
         if dm[j] > 0
             mx = 0.0
             for k in 1:nf
@@ -232,7 +216,7 @@ end
 """
     arrange_layers!(m, dm, d, nlayers, jmax, nf)
 
-Port of Aeolis `bed.arrange_layers` (lines 502-537 of `aeolis/bed.py`).
+Port of Aeolis `bed.arrange_layers`.
 
 Walks the layer stack from top to bottom. At each interface between
 layer `i-1` and layer `i`, moves `dm * d[source_layer]` kg/m² of
@@ -281,9 +265,9 @@ function arrange_layers!(
                     m[j, i, k]     += movement   # loses (adding negative)
                 end
             end
-            # NOTE: the deepest layer has just lost `|dm| * d[nlayers, :]`
-            # mass via the last iteration. `update_bed_composition!` will
-            # refill it from the initial-grain-dist reservoir afterward.
+            # The deepest layer has lost `|dm| * d[nlayers, :]` mass via the
+            # last iteration. `update_bed_composition!` refills it from the
+            # initial-grain-dist reservoir afterward.
         elseif dmj > 0
             # Deposition: source is the shallower layer. Mass flows down.
             for i in 2:nlayers
@@ -293,12 +277,9 @@ function arrange_layers!(
                     m[j, i, k]     += movement   # gains
                 end
             end
-            # CRITICAL: the deepest layer has gained `dm * d[nlayers-1, :]`
-            # on the last iteration. Aeolis then removes that excess by
-            # subtracting `dm * d[nlayers, :]` from it (bed.py line 535).
-            # This is the deposition-side drain that prevents the deepest
-            # layer from inflating without bound. Without this line, my
-            # earlier port leaked +20% into layer 3 over 7 days.
+            # The deepest layer has gained `dm * d[nlayers-1, :]` on the
+            # last iteration. Drain that excess by subtracting `dm * d[nlayers, :]`
+            # from it — prevents the deepest layer from inflating without bound.
             for k in 1:nf
                 m[j, nlayers, k] -= dmj * d[j, nlayers, k]
             end
@@ -311,7 +292,7 @@ end
     update_bed_composition!(state, config, l, dt)
 
 Main per-sub-step update of the multifraction bed state. Direct port of
-Aeolis `bed.update` (`aeolis/bed.py` lines 234-350).
+Aeolis `bed.update`.
 
 Sequence:
   1. Read per-fraction `pickup[j, k]` (kg/m², signed, positive=erosion)
@@ -339,23 +320,17 @@ function update_bed_composition!(state::CshoreState, config::CshoreConfig,
     nlayers = size(state.bed_mass, 2)
 
     # -------- 1. Read pickup --------
-    # `state.pickup_fractions[j, k]` is already in kg/m² per step with
-    # erosion positive (convention handled in sedtra! / compute_timestep!)
+    # `state.pickup_fractions[j, k]` is in kg/m² per step with
+    # erosion positive (Aeolis convention).
     pickup = Matrix{Float64}(undef, jmax_l, nf)
     @inbounds for k in 1:nf, j in 1:jmax_l
         pickup[j, k] = state.pickup_fractions[j, k]
     end
 
-    # NOTE: Boundary cells (j=1 and j=jmax) are now handled by the
-    # face-centered FV divergence in `compute_timestep!`, which gives
-    # them one-sided divergences using only their interior face (the
-    # exterior face being implicitly zero, closed-domain BC). This
-    # ensures Σ pickup = 0 exactly via telescoping. The earlier
-    # re-zeroing at boundaries here was a workaround for the old
-    # node-centered central-difference scheme that produced phantom
-    # fluxes at j=1 and j=jmax from the decay-length padding; the
-    # re-zeroing broke mass conservation in the FV scheme and has
-    # been removed.
+    # Boundary cells (j=1 and j=jmax) receive one-sided divergences from the
+    # face-centered FV scheme in `compute_timestep!`, which enforces the
+    # closed-domain BC via an implicitly zero exterior face. This gives
+    # Σ pickup = 0 exactly via telescoping.
 
     # -------- 2. Net exchange per node --------
     dm = Vector{Float64}(undef, jmax_l)
@@ -371,7 +346,6 @@ function update_bed_composition!(state::CshoreState, config::CshoreConfig,
     m = view(state.bed_mass, 1:jmax_l, :, :)
 
     # -------- 3. Prevent negative mass BEFORE shuffling --------
-    # Cast `m` to a 3D Array slice for the helper (it mutates via indexing)
     m_arr = state.bed_mass    # full (nn, nlayers, nf)
     prevent_negative_mass!(m_arr, dm, pickup, jmax_l, nlayers, nf)
 
@@ -412,8 +386,7 @@ function update_bed_composition!(state::CshoreState, config::CshoreConfig,
 
     # -------- 7. Feed deepest layer from infinite reservoir on erosion --------
     # For erosion cells, add back `-dm * initial_fractions[k]` to the deepest
-    # layer so it doesn't drain. This is Aeolis `aeolis/bed.py` line 320:
-    #   m[ix_ero,-1,:] -= dm[ix_ero,:] * normalize(grain_dist)
+    # layer so it doesn't drain (Aeolis convention).
     init_frac = config.multifraction.initial_fractions
     @inbounds for j in 1:jmax_l
         if dm[j] < 0   # erosion cell
@@ -478,10 +451,6 @@ end
 Zero out floating-point rounding errors in `m[j, il, k]` that are
 smaller in magnitude than `tol_rel × mean_positive_mass`. Larger
 negatives are left alone so they become visible in test assertions.
-
-This is the "tiny-negatives cleanup" in Aeolis (`prevent_tiny_negatives`).
-It does NOT borrow from deeper layers (the old Julia implementation's
-borrow-after-zero was a mass-creation bug).
 """
 function _clip_tiny_negatives!(m::Array{Float64,3}, jmax_l::Int,
                                nlayers::Int, nf::Int; tol_rel::Float64=1e-10)
@@ -508,7 +477,7 @@ end
 
 Return the total bed thickness (m) at node `j`, summed over all layers
 and fractions, divided by `ρs·(1-n)`. This is NOT the bed elevation
-itself — `state.zb[j, l]` is the elevation, tracked separately now.
+itself — `state.zb[j, l]` is the elevation, tracked separately.
 
 Provided as a diagnostic for checking whether the mass and elevation
 trackers stay in sync.
@@ -532,8 +501,7 @@ end
 Compute `state.active_frac[j, k]` — the per-cell virtual active-layer
 fraction used by `sedtra!` for `comp[k]` weighting.
 
-Replaces the previous "raw layer-1 composition" (`bed_mass[j,1,k]/sum`)
-with a Hirano-Ribberink style adaptive active layer:
+Uses a Hirano-Ribberink style adaptive active layer:
 
     DOD(j)   = facDOD × Hrms(j)        (depth of disturbance)
     n_full   = floor(DOD / layer_thickness)
@@ -548,7 +516,7 @@ This is a *virtual* blend — `bed_mass` storage is untouched. Where waves
 are strong the active layer averages over several storage layers, which
 damps the composition jumps that a single `arrange_layers!` shift would
 otherwise inject into `comp[k]`. Where Hrms → 0 the blend collapses back
-to layer 1 and behavior matches the old code.
+to layer 1.
 
 For `nf == 1` the result is trivially `[1.0]`.
 """
@@ -638,9 +606,8 @@ along the cross-shore axis, per fraction, then renormalize each cell to
 sum=1. Kills the short-wavelength composition noise that would otherwise
 couple into the flux divergence in `sedtra!`.
 
-This replaces the per-fraction flux smoothing in `sedtra!` (Option A):
-smoothing composition upstream is cleaner than smoothing fluxes
-downstream, because the fraction field is the *source* of the
+Smoothing composition upstream (the source field) is cleaner than smoothing
+fluxes downstream, because the fraction field is the origin of the
 instability.
 """
 function smooth_active_composition!(state::CshoreState, config::CshoreConfig, l::Int)
@@ -703,17 +670,14 @@ function mix_top_layer!(state::CshoreState, config::CshoreConfig, l::Int)
         # Layer `il` spans depth [(il-1)*layer_h, il*layer_h] below surface.
         n_full = isfinite(DOD) ? floor(Int, DOD / layer_h) : 0
         if n_full == 0
-            n_full = 1   # Aeolis: "at least mix the top layer"
+            n_full = 1   # at least mix the top layer
         end
         n_mix = min(n_full, nlayers)
 
-        # Aeolis uses a linear blend between the per-layer mean and each
-        # layer's own composition, with blend factor `f = min(1, total_thickness / DOD)`.
-        # When DOD > total stack, f = 1 (full mixing). When DOD << stack,
-        # f = total_stack / DOD > 1 but clipped to 1 (still full mix of
-        # the selected layers). We follow Aeolis's formulation:
+        # Linear blend between the per-layer mean and each layer's own
+        # composition, with blend factor `f = min(1, total_thickness / DOD)`.
+        # When DOD > total stack, f = 1 (full mixing).
         #    mass_new = mass_mean * f + mass_old * (1 - f)
-        # where mass_mean is the arithmetic mean over the n_mix top layers.
         f = min(1.0, total_stack_h / DOD)
 
         # Compute per-fraction mean over top n_mix layers
@@ -731,8 +695,7 @@ function mix_top_layer!(state::CshoreState, config::CshoreConfig, l::Int)
         end
         # Total per-layer mass is preserved because the sum of `mean_k * f
         # + old * (1-f)` over the mixed layers equals the sum of the
-        # original masses over those layers (the mean replaces each
-        # layer with the same value, a sum-preserving redistribution).
+        # original masses over those layers.
     end
     return nothing
 end

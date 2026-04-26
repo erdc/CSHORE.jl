@@ -1,19 +1,11 @@
 #==============================================================================
 hydro.jl — Hydrodynamic helpers.
-
-Ports:
-  - PARAM (line 2560-2652) — derived constants, porous-flow, swash-zone params
-  - VSTGBY (line 2830-2858) — longshore velocity [now in waves.jl as pure function]
-  - Cross-shore velocity moments — inline in MAIN (ported into driver.jl)
 ==============================================================================#
 
 """
     DerivedConstants
 
-Scalars computed once by `compute_derived_constants!` from `CshoreConfig`. In
-the FORTRAN these live in /CONSTA/, /PERIOD/, /POROUS/, /SWASHP/ (set by
-SUBROUTINE PARAM, line 2560-2652). In Julia we store them on `CshoreState`
-where they're needed, or compute them inline where they're cheap.
+Scalars computed once by `compute_derived_constants!` from `CshoreConfig`.
 
 This struct is a diagnostic container returned by `compute_derived_constants!`
 for unit tests and debugging.
@@ -47,17 +39,11 @@ end
 """
     compute_derived_constants!(state, config) -> DerivedConstants
 
-Port of FORTRAN SUBROUTINE PARAM (line 2560-2652).
-
-- Sets `state.rbzero = 0.1` (roller slope, line 2769 of LWAVE — in FORTRAN
-  this is DATA-initialized but historically set here).
+- Sets `state.rbzero = 0.1` (roller slope).
 - Computes the deep-water wavenumber `wkpo = (2π/Tp)²/g` using the first
-  wave period in the boundary time series (FORTRAN line 2595 reads /PERIOD/
-  TP which is set from TPBC(1) at input-file time).
-- If `iperm=1` or `infilt=1`: porous-flow constants (α, β1, β2, WPM) from
-  lines 2604-2628.
-- If `iover=1`: swash-zone constants (AWD, EWD, CWD, etc.) from lines
-  2638-2649.
+  wave period in the boundary time series.
+- If `iperm=1` or `infilt=1`: porous-flow constants (α, β1, β2, WPM).
+- If `iover=1`: swash-zone constants (AWD, EWD, CWD, etc.).
 
 The returned `DerivedConstants` struct is a diagnostic — the main data are
 stored on `state` or computed inline as needed.
@@ -74,7 +60,6 @@ function compute_derived_constants!(state::CshoreState, config::CshoreConfig)
         :sqrg2_pi => 2.0 * sqrt(2.0 / π),
     )
 
-    # Porous flow (lines 2604-2628)
     if config.options.iperm == 1 || config.options.infilt == 1
         p = config.porous
         wnu = p === nothing ? 1.0e-6 : p.wnu
@@ -106,7 +91,6 @@ function compute_derived_constants!(state::CshoreState, config::CshoreConfig)
                                 :be2=>be2, :be4=>be4, :wpm=>wpm))
     end
 
-    # Swash-zone constants (lines 2638-2649)
     if config.options.iover == 1
         awd = config.options.iprofl == 1 && config.options.iperm == 0 ? 1.6 : 2.0
         ewd = config.options.iperm == 1 ? 0.01 : 0.015
@@ -118,9 +102,8 @@ function compute_derived_constants!(state::CshoreState, config::CshoreConfig)
         merge!(dc_kwargs, Dict(:awd=>awd, :ewd=>ewd, :cwd=>cwd, :aqwd=>aqwd,
                                 :agwd=>agwd, :auwd=>auwd, :bwd=>bwd))
         # Wire slpot from sediment config into state — this is the overtopping-
-        # driven onshore suspended transport coefficient (FORTRAN SLPOT, read in
-        # the sediment block when IOVER=1). Was previously always 0.0 when using
-        # build_config programmatically.
+        # driven onshore suspended transport coefficient. Was previously always
+        # 0.0 when using build_config programmatically.
         state.slpot = config.sediment.slpot
     end
 
@@ -130,12 +113,11 @@ end
 """
     compute_bed_slope!(state, config, l)
 
-Populate `state.bslope[j, l] = -dzb/dx` (note the sign convention matches
-the FORTRAN — positive bslope means bed *rises* shoreward). Uses central
-differences for interior nodes and one-sided at boundaries.
+Populate `state.bslope[j, l] = -dzb/dx` (note the sign convention — positive
+bslope means bed *rises* shoreward). Uses central differences for interior
+nodes and one-sided at boundaries.
 
-Called once per line before the landward march starts. Mirrors the FORTRAN
-SUBROUTINE BOTTOM bed-slope computation (around line 2271-2559).
+Called once per line before the landward march starts.
 """
 function compute_bed_slope!(state::CshoreState, config::CshoreConfig, l::Int)
     dx = config.grid.dx

@@ -1,16 +1,13 @@
 #==============================================================================
 transport.jl — Sediment transport.
 
-Port target: FORTRAN SUBROUTINE SEDTRA (line 4233-4923).
-
-Scope (Phase 3 & Phase 4):
+Scope:
   - Normal incidence (IANGLE=0) wet zone only
   - IOVER=0 (no overtopping); IPERM=0 (no porous flow)
-  - Multifraction support via a per-fraction loop (Phase 4):
+  - Multifraction support via a per-fraction loop:
       * each fraction uses its own d_k, w_s_k, gsd50s_k, θ_cr_k
-      * BUG FIX #27 (Python port): transport is NOT scaled by surface
-        availability `comp[k]`. Sorting emerges from differential rates,
-        not availability gating.
+      * transport is NOT scaled by surface availability `comp[k]`; sorting
+        emerges from differential rates, not availability gating
   - Single-grain case is `nf=1` — the same loop body with one iteration.
 ==============================================================================#
 
@@ -54,7 +51,7 @@ struct SizeAdaptiveTransport <: TransportMethod
 end
 SizeAdaptiveTransport() = SizeAdaptiveTransport(2.0e-3)
 
-"""Watanabe (2008) parametric formula (ised=0) — TODO future."""
+"""Watanabe (2008) parametric formula (ised=0) — not yet implemented."""
 struct WatanabeTransport <: TransportMethod end
 
 # Select transport method from config symbol
@@ -75,8 +72,8 @@ default_transport(nf::Int) = OriginalCshoreTransport()
 """
     sedtra!(state, config, l; method=OriginalCshoreTransport())
 
-Port of FORTRAN SUBROUTINE SEDTRA (line 4233-4466), restricted to the
-normally-incident wet-zone branch.
+Compute per-fraction sediment transport rates along line `l`, restricted to
+the normally-incident wet-zone branch.
 
 Populates along line `l`:
 - `state.gslope[j]` — smoothed bed-slope correction for bedload
@@ -94,8 +91,6 @@ function sedtra!(state::CshoreState, config::CshoreConfig, l::Int;
                  method::TransportMethod=_select_transport(config.multifraction.transport_formula))
     iangle = config.options.iangle
     iroll  = config.options.iroll
-    # IOVER=1: transport extends to JDRY using PWET, HWD, UMEAWD
-    # (currently we compute transport to jr; extending to jdry is future work)
 
     jmax_l = state.jmax[l]
     jr     = state.jr
@@ -117,7 +112,7 @@ function sedtra!(state::CshoreState, config::CshoreConfig, l::Int;
     bslop1 = -tanphi * (gslmax - 1.0) / gslmax
     bslop2 =  tanphi * (gslmax + 1.0) / (gslmax + 2.0)
 
-    # ---- Slope corrections (FORTRAN lines 4320-4353) --------------------
+    # ---- Slope corrections -----------------------------------------------
     gslraw = Vector{Float64}(undef, jmax_l)
     aslraw = Vector{Float64}(undef, jmax_l)
     @inbounds for j in 1:jmax_l
@@ -151,7 +146,6 @@ function sedtra!(state::CshoreState, config::CshoreConfig, l::Int;
     fill!(view(state.q_total, 1:jmax_l), 0.0)
     qraw_total = zeros(Float64, jmax_l)  # summed-over-k total, smoothed at end
 
-    # Decay-length padding (FORTRAN lines 4393-4394).
     # Guard against NaN/Inf in cp[1] (can arise at near-zero depth on fine
     # grids) by falling back to a physical 2 m decay length so that the
     # Int conversion never overflows.
@@ -159,10 +153,9 @@ function sedtra!(state::CshoreState, config::CshoreConfig, l::Int;
     jdecay = max(1, round(Int, (isfinite(decayl) ? decayl : 2.0) / config.grid.dx))
 
     # ---- Per-node, per-fraction loop ------------------------------------
-    # Skip nodes with negligible bed shear. Default gate is "wave action"
-    # (ustd > 1e-10). With IV_TRANSPORT=1, also let nodes with a non-
-    # trivial alongshore current pass — those carry current-driven bed
-    # shear that the SvrTransport / SizeAdaptive(SvrTransport) kernels
+    # Skip nodes with negligible bed shear. With IV_TRANSPORT=1, also let
+    # nodes with a non-trivial alongshore current pass — those carry
+    # current-driven bed shear that the SvrTransport / SizeAdaptive kernels
     # use for entrainment.
     iv_transport = config.options.iv_transport
     @inbounds for j in 1:jr
@@ -172,12 +165,12 @@ function sedtra!(state::CshoreState, config::CshoreConfig, l::Int;
             continue
         end
 
-        # Surface-layer availability (comp[k]) — read from the virtual
-        # adaptive active layer computed in `active_layer_fractions!`
-        # (fractional Hirano-Ribberink blend over facDOD×Hrms depth),
-        # after `smooth_active_composition!` has killed high-frequency
-        # composition noise. Falls back to initial_fractions only when
-        # the whole stack is empty (shouldn't happen in practice).
+        # Surface-layer availability (comp[k]) from the virtual adaptive
+        # active layer computed in `active_layer_fractions!` (fractional
+        # Hirano-Ribberink blend over facDOD×Hrms depth), after
+        # `smooth_active_composition!` has killed high-frequency composition
+        # noise. Falls back to initial_fractions only when the whole stack
+        # is empty.
         qraw_acc = 0.0
         for k in 1:nf
             comp_k = state.active_frac[j, k]
@@ -233,7 +226,7 @@ function sedtra!(state::CshoreState, config::CshoreConfig, l::Int;
         end
     end
 
-    # ---- Swash-zone transport (FORTRAN SEDTRA lines 4469-4660) -----------
+    # ---- Swash-zone transport -----------------------------------------------
     # When overtopping is active and the swash zone extends past the wave
     # runup limit, compute transport from jwd to jdry using the BDJ swash
     # hydrodynamics (pwet, hwd, uswd, umeawd, ustdwd) and the PROBWD
@@ -251,7 +244,7 @@ function sedtra!(state::CshoreState, config::CshoreConfig, l::Int;
         qo_l = state.qo[l]
         hwdmin = 0.001
 
-        # HDIP: dip-adjusted depth for suspended sediment (FORTRAN 4483-4513)
+        # HDIP: dip-adjusted depth for suspended sediment.
         # Captures ponding depth in depressions behind the crest.
         hdip = Vector{Float64}(undef, jmax_l)
         @inbounds for j in 1:jmax_l; hdip[j] = max(state.h[j], hwdmin); end
@@ -284,7 +277,6 @@ function sedtra!(state::CshoreState, config::CshoreConfig, l::Int;
             ws_k     = state.ws_fractions[k]
             gsd50s_k = state.gsd50s_fractions[k]
 
-            # Critical velocities (FORTRAN lines 4532-4539)
             csedia_k = 2.0 * d_k
             # Swash transport arrays (local scratch)
             pbwd = Vector{Float64}(undef, jmax_l)
@@ -301,24 +293,20 @@ function sedtra!(state::CshoreState, config::CshoreConfig, l::Int;
                 pw_j = state.pwet[j]
                 pw_j = max(pw_j, 1e-10)
 
-                # Critical velocity for bedload/suspended (FORTRAN 4532-4539)
                 fb2_j = max(state.fb2[j, l], 1e-10)
                 ucb = d_k < csedia_k ? sqrt(gsd50s_k / fb2_j) : gsd50s_k
                 ucs = ws_k / fb2_j^0.333333
 
-                # PROBWD (FORTRAN line 4537-4541)
                 pwagh = pw_j / max(agwd_val * GRAV * hj, 1e-20)
                 pbwd[j] = probwd(pw_j, pwagh, state.uswd[j], ucb)
                 pswd[j] = probwd(pw_j, pwagh, state.uswd[j], ucs)
                 pswd[j] = min(pswd[j], pbwd[j])
 
-                # Suspended volume + bedload with calibration factors
                 slope_fac = sqrt(1.0 + state.bslope[j, l]^2)
                 vswd[j] = vbf * pswd[j] * slope_fac
                 qbxwd[j] = blds_k * pbwd[j] * state.gslope[j] * state.ustd[j]^3
 
-                # Calibration matching at jwd (FORTRAN lines 4545-4565):
-                # Force swash values to match wet-zone values at transition.
+                # Force swash values to match wet-zone values at the jwd transition.
                 if j == jwd
                     if vswd[j] > 1e-20
                         vbf = state.vs[j, k] / vswd[j]
@@ -342,12 +330,11 @@ function sedtra!(state::CshoreState, config::CshoreConfig, l::Int;
                     qbxwd[j] *= brf
                 end
 
-                # Suspended transport (FORTRAN line 4584)
                 qsxwd[j] = state.aslope[j] * state.umean[j] * vswd[j]
 
-                # SLPOT: overtopping-driven onshore suspended transport
-                # (FORTRAN lines 4585-4596). This is the primary mechanism
-                # for overwash sedimentation and barrier rollover.
+                # SLPOT: overtopping-driven onshore suspended transport.
+                # This is the primary mechanism for overwash sedimentation
+                # and barrier rollover.
                 if slpot_val > 0.0
                     hdip_j = max(hdip[j], hwdmin)
                     qsxwd[j] += slpot_val * vswd[j] * qo_l / hdip_j
@@ -355,7 +342,6 @@ function sedtra!(state::CshoreState, config::CshoreConfig, l::Int;
             end
 
             # TRANWD: blend wet-zone (1:jr) and swash (jwd:jdry) transport
-            # arrays via the existing tranwd! function (FORTRAN lines 4649-4659)
             jd = min(jdry, jmax_l)
             if jd > jr
                 tranwd!(view(state.pb,  :, k), jr, view(pbwd,  :), jwd, jd)
@@ -401,7 +387,6 @@ function sedtra!(state::CshoreState, config::CshoreConfig, l::Int;
 
     else
         # No swash transport — flat extrapolation past the runup node
-        # (FORTRAN EXTRAPO, 4458-4463)
         if jr < jmax_l
             @inbounds for k in 1:nf
                 qb_jr = state.qbx[jr, k]
@@ -420,7 +405,7 @@ function sedtra!(state::CshoreState, config::CshoreConfig, l::Int;
         end
     end
 
-    # Landward-boundary consistency (FORTRAN 4882-4885)
+    # Landward-boundary consistency
     if jmax_l ≥ 2
         @inbounds for k in 1:nf
             state.qbx[jmax_l, k] = state.qbx[jmax_l - 1, k]
@@ -434,14 +419,11 @@ function sedtra!(state::CshoreState, config::CshoreConfig, l::Int;
         qraw_total[jmax_l] = qraw_total[jmax_l - 1]
     end
 
-    # NOTE: Per-fraction flux smoothing (previous Option A damping) has
-    # been removed. Composition noise is now damped upstream by
-    # `smooth_active_composition!`, which operates on the source field
-    # (the fraction distribution), not the downstream fluxes. The
-    # FORTRAN-parity single-grain `SMOOTH(QRAW → Q)` call below still
-    # runs on the total transport as before.
+    # Composition noise is damped upstream by `smooth_active_composition!`,
+    # which operates on the fraction distribution rather than the downstream
+    # fluxes. The FORTRAN-parity SMOOTH on the total transport still runs below.
 
-    # Smooth q_total (FORTRAN line 4920: SMOOTH(QRAW → Q))
+    # Smooth q_total (FORTRAN SMOOTH(QRAW → Q))
     state.q_total[1:jmax_l] .= qraw_total
     smooth_tridiagonal!(view(state.q_total, 1:jmax_l))
 
@@ -540,8 +522,7 @@ surf zone this formula produces little grain-size discrimination because
 
     slope_fac = sqrt(1.0 + state.bslope[j, l]^2)
     # When roller is active, roller dissipation (rbeta*rq) replaces wave
-    # breaking dissipation (dbsta) as the suspended sediment stirring term
-    # (FORTRAN lines 4378-4381).
+    # breaking dissipation (dbsta) as the suspended sediment stirring term.
     db_eff = config.options.iroll == 1 ? state.rbeta[j] * state.rq[j] : state.dbsta[j]
     vs_k = ps_k * (efff * state.dfsta[j] + effb * db_eff) / wfsgm1_k
     vs_k *= slope_fac
@@ -719,7 +700,7 @@ Key equations:
     qbx_k *= comp_k
     qsx_k *= comp_k
 
-    # Probabilities (for diagnostics — not used in formula but stored)
+    # Probabilities (diagnostic — not used in formula but stored)
     pb_k = Ueff > Ucr ? 1.0 : 0.0
     ps_k = pb_k
     vs_k = abs(qsx_k) / max(abs(state.umean[j]), 1e-10)
@@ -730,8 +711,7 @@ end
 """
     _transport_kernel_oblique(state, config, j, l, k, comp_k, bld, effb, efff, bedlm, isedav)
 
-Oblique-incidence sediment transport kernel. Port of FORTRAN SEDTRA
-IANGLE=1 branch (lines 4748-4827). Returns a 7-tuple:
+Oblique-incidence sediment transport kernel for IANGLE=1. Returns a 7-tuple:
   `(qbx_k, qsx_k, qby_k, qsy_k, pb_k, ps_k, vs_k)`
 """
 @inline function _transport_kernel_oblique(
@@ -743,7 +723,6 @@ IANGLE=1 branch (lines 4748-4827). Returns a 7-tuple:
     mf  = config.multifraction
     sed = config.sediment
 
-    # Per-fraction quantities
     d_k      = mf.grain_sizes[k]
     ws_k     = state.ws_fractions[k]
     gsd50s_k = state.gsd50s_fractions[k]
@@ -753,20 +732,20 @@ IANGLE=1 branch (lines 4748-4827). Returns a 7-tuple:
     cth    = state.ctheta[j]
     sth    = state.stheta[j]
 
-    # Oblique velocity projection (FORTRAN lines 4757-4758)
+    # Oblique velocity projection
     us_j   = state.usta[j]
     vs_j   = state.vsta[j]
     wsta   = us_j * cth + vs_j * sth      # projected along wave dir
     vcus   = vs_j * cth - us_j * sth      # cross-wave component
     vcus2  = vcus * vcus
 
-    # Sigt for oblique = ustd / ctheta (FORTRAN line 4750)
+    # Sigt for oblique = ustd / ctheta
     sigt = ustd_j / max(abs(cth), 1e-10)
 
     rb = sqrt(gsd50s_k / state.fb2[j, l]) / sigt
     rs = ws_k / sigt / state.fb2[j, l]^0.3333
 
-    # Oblique threshold (FORTRAN lines 4759-4772)
+    # Oblique threshold
     fs = rs * rs - vcus2
     if fs < 0.0
         ps_k = 1.0
@@ -784,14 +763,12 @@ IANGLE=1 branch (lines 4748-4827). Returns a 7-tuple:
     end
     ps_k = min(ps_k, pb_k)
 
-    # Suspended volume (FORTRAN line 4775)
-    # Roller: use rbeta*rq instead of dbsta when iroll=1 (FORTRAN lines 4774-4777)
+    # When roller is active, roller dissipation (rbeta*rq) replaces dbsta.
     slope_fac = sqrt(1.0 + state.bslope[j, l]^2)
     db_eff = config.options.iroll == 1 ? state.rbeta[j] * state.rq[j] : state.dbsta[j]
     vs_k = ps_k * (efff * state.dfsta[j] + effb * db_eff) / wfsgm1_k
     vs_k *= slope_fac
 
-    # Bedload (FORTRAN lines 4782-4796)
     bq = bld * (0.5 + state.qbreak[j])
     vsta2 = vs_j * vs_j
     twos  = 2.0 * sth
@@ -809,7 +786,7 @@ IANGLE=1 branch (lines 4748-4827). Returns a 7-tuple:
                  (fsk_j * state.skewness[j] + fas_j * state.asymmetry[j])
     end
 
-    # BRF supply limitation (FORTRAN lines 4798-4816)
+    # BRF supply limitation
     if abs(isedav) ≥ 1
         dum_hp = state.hp[j, l]
         brf = dum_hp ≥ d_k ? 1.0 : (dum_hp / d_k)^bedlm
@@ -869,7 +846,6 @@ does not suspend in the water column).
     # Critical Shields (Soulsby 1997 curve)
     tau_cr = state.theta_cr_fractions[k]
 
-    # Excess Shields
     excess = tau_star - tau_cr
     if excess ≤ 0.0
         return 0.0, 0.0, 0.0, 0.0, 0.0

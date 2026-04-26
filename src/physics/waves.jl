@@ -1,23 +1,12 @@
 #==============================================================================
 waves.jl — Wave transformation routines.
-
-Ports:
-  - LWAVE (line 2659-2785) — dispersion + refraction + roller kinematics
-  - DBREAK (line 3085-3162) — wave breaking fraction & dissipation [STUB]
-  - GBXAGF (line 2794-2829) — friction coefficients Gbx, Gf [STUB]
-  - DISPERSION (line 6699-6725) — standalone dispersion solver [DONE via lwave_dispersion]
-  - FINDHV2HTOMEME (line 6545-6698) — Ursell-number → H²/H mapping [STUB]
-
-Signature differs from FORTRAN: pure functions that mutate `state` in-place
-instead of using COMMON blocks.
 ==============================================================================#
 
 """
     WaveParams
 
 Offshore-boundary wave parameters interpolated from the BC time series at the
-current model time. Mirrors the FORTRAN scalars passed around in the main
-time loop (`TP`, `WKPO`, `ANGLE`).
+current model time.
 """
 Base.@kwdef struct WaveParams
     tp::Float64        # period (s)
@@ -30,8 +19,6 @@ end
 """
     lwave_dispersion(wd, wkpo, tp; qdisp=0.0, x0=nothing, tol=1e-7) -> (wkp, x, wn, cp, wt)
 
-Pure dispersion kernel extracted from LWAVE (lines 2688-2728 of the FORTRAN).
-
 Solves the linear wave dispersion relation ω² = g·k·tanh(k·h) via Newton
 iteration in the non-dimensional variable `x = k·h`, returning
 
@@ -41,11 +28,10 @@ iteration in the non-dimensional variable `x = k·h`, returning
     cp   = ω/k       phase velocity (m/s)
     wt   = 2π/ω      local period (s; equal to `tp` with no current)
 
-`qdisp` is a current-flux correction (passed to LWAVE as QDISP in the FORTRAN;
-zero for the common IWCINT=0 case).
+`qdisp` is a current-flux correction (zero for the common IWCINT=0 case).
 
 `x0` is an optional initial guess — pass the previous node's `k·h` during the
-landward march for faster convergence, as the FORTRAN does (lines 2690-2694).
+landward march for faster convergence.
 """
 function lwave_dispersion(wd::Float64, wkpo::Float64, tp::Float64;
                           qdisp::Float64=0.0, x0::Union{Nothing,Float64}=nothing,
@@ -56,7 +42,6 @@ function lwave_dispersion(wd::Float64, wkpo::Float64, tp::Float64;
 
     if qdisp == 0.0
         # No current — direct Newton on F(x) = x - D·coth(x)
-        # FORTRAN line 2695-2700
         for _ in 1:max_iter
             coth = 1.0 / tanh(x)
             xnew = x - (x - D * coth) / (1.0 + D * (coth^2 - 1.0))
@@ -69,7 +54,6 @@ function lwave_dispersion(wd::Float64, wkpo::Float64, tp::Float64;
         af = PI2 / tp
     else
         # With current — Newton on F(x) = x - D·C²·coth(x), C = 1 - B·x
-        # FORTRAN line 2712-2720
         B = tp * qdisp / PI2 / wd / wd
         for _ in 1:max_iter
             coth = 1.0 / tanh(x)
@@ -97,8 +81,6 @@ end
 """
     lwave!(state, config, j, l, wd, wave, qdisp=0.0)
 
-Port of FORTRAN SUBROUTINE LWAVE (line 2659-2785).
-
 Populates `state.cp[j]`, `state.wn[j]`, `state.stheta[j]`, `state.ctheta[j]`,
 `state.fsx/fsy/fe` for node `j` along line `l`. Updates `state.wkp` (scalar)
 and — on j=1 — also sets `state.wkpsin` (the Snell invariant `k·sin θ`).
@@ -119,17 +101,16 @@ function lwave!(state::CshoreState, config::CshoreConfig,
     state.wn[j] = disp.wn
     state.wt[j] = disp.wt
 
-    # Radiation-stress & energy-flux coefficients (lines 2729-2731)
+    # Radiation-stress & energy-flux coefficients
     fsx = 2.0 * disp.wn - 0.5
     fsy = 0.0
     fe  = disp.wn * disp.cp * disp.wt
 
     if config.options.iangle == 0
-        # Normally incident — skip refraction (lines 2734-2737)
         state.stheta[j] = 0.0
         state.ctheta[j] = 1.0
     else
-        # Oblique incidence — Snell's law (lines 2746-2760)
+        # Oblique incidence — Snell's law
         if j == 1
             line_angle = length(config.bathymetry.agline) ≥ l ? config.bathymetry.agline[l] : 0.0
             dum = wave.angle - line_angle
@@ -151,14 +132,14 @@ function lwave!(state::CshoreState, config::CshoreConfig,
     end
 
     if config.options.iwcint == 1
-        fe += disp.wt * state.qwx / wd  # line 2766
+        fe += disp.wt * state.qwx / wd
     end
 
     state.fsx = fsx
     state.fsy = fsy
     state.fe  = fe
 
-    # Roller kinematics (lines 2770-2782)
+    # Roller kinematics
     if config.options.iroll == 1
         if config.options.iangle == 0
             state.rx[j] = disp.cp / GRAV
@@ -181,30 +162,23 @@ end
 """
     dbreak!(state, config, j, l, whrms, wd, wt_j)
 
-Port of FORTRAN SUBROUTINE DBREAK (line 3085-3156).
-
 Computes at node `j`:
-- `state.abreak[j]` — steep-slope dissipation factor (eq. 3102-3103)
-- `state.qbreak[j]` — fraction of breaking waves (Newton iteration, 3131-3137)
-- `state.dbsta[j]`  — time-averaged normalized breaking dissipation (3144)
-
-Also updates `state.sismax = 1.0` (line 3150).
+- `state.abreak[j]` — steep-slope dissipation factor
+- `state.qbreak[j]` — fraction of breaking waves (Newton iteration)
+- `state.dbsta[j]`  — time-averaged normalized breaking dissipation
 
 Arguments:
-- `whrms` — local Hrms used for the breaking criterion (`HRMS(J)` or the
-  predictor/corrector `HRMITE`)
-- `wd`    — local mean water depth (`H(J)`, `HITE`, etc.)
-- `wt_j`  — local wave period at node `j` (`WT(J)` from the FORTRAN, equal
-  to `tp` in the common IWCINT=0 case)
+- `whrms` — local Hrms used for the breaking criterion
+- `wd`    — local mean water depth
+- `wt_j`  — local wave period at node `j` (equal to `tp` in the common IWCINT=0 case)
 """
 function dbreak!(state::CshoreState, config::CshoreConfig,
                  j::Int, l::Int, whrms::Float64, wd::Float64, wt_j::Float64)
-    # Steep-slope factor (line 3102-3103)
     ab = (PI2 / (state.wkp * wd)) * state.bslope[j, l] * state.ctheta[j] / 3.0
     ab = max(ab, 1.0)
     state.abreak[j] = ab
 
-    # Max breaker height (line 3124).  Ruessink, Walstra & Southgate (2003)
+    # Max breaker height. Ruessink, Walstra & Southgate (2003)
     # replaces the constant γ with γ(kh) = clamp(a·kh + b, γ_min, γ_max).
     kh = state.wkp * wd
     γ = if config.gamma_method === :ruessink2003
@@ -214,7 +188,7 @@ function dbreak!(state::CshoreState, config::CshoreConfig,
     end
     hm = 0.88 / state.wkp * tanh(γ * kh / 0.88)
 
-    # Fraction of breaking waves (line 3128-3142): Newton iteration on
+    # Fraction of breaking waves: Newton iteration on
     #   Qb - (1 - Qb + B·ln Qb)/(B/Qb - 1) = 0, with B = (Hrms/Hm)²
     if whrms > 1e-10
         B = (whrms / hm)^2
@@ -241,32 +215,24 @@ function dbreak!(state::CshoreState, config::CshoreConfig,
         hm = whrms
     end
 
-    # Normalized dissipation rate (line 3144)
+    # Normalized dissipation rate
     state.dbsta[j] = 0.25 * ab * state.qbreak[j] * hm * hm / wt_j
 
-    # sismax is a scalar on state (line 3150)
-    # (The full FORTRAN has a commented-out transmission-over-breakwater branch
-    #  that is not used in the standard model.)
     return state
 end
 
 """
     friction_coefficients(ctheta, usigt, stheta, vsigt, iangle) -> (gbx, gf)
 
-Port of FORTRAN SUBROUTINE GBXAGF (line 2794-2823).
+Pure function — computes bottom friction coefficients `gbx` and `gf` from
+wave angle and normalized velocity amplitudes.
 
-Pure function (does not mutate state) — the FORTRAN version writes into the
-GBX/GF COMMON arrays, but the Julia port computes and returns the scalars
-so the caller can store them wherever appropriate.
-
-For `iangle = 0` (normal incidence) the routine uses the closed-form
-expression involving `erfc(usigt/√2)` (line 2814-2820). For `iangle = 1`
-(oblique) it uses the approximate formulas (2804-2810).
+For `iangle = 0` (normal incidence) uses the closed-form expression involving
+`erfc(usigt/√2)`. For `iangle = 1` (oblique) uses the approximate formulas.
 """
 function friction_coefficients(ctheta::Float64, usigt::Float64,
                                stheta::Float64, vsigt::Float64, iangle::Int)
     if iangle == 1
-        # Oblique approximate form (2804-2810)
         rm  = -usigt * ctheta - vsigt * stheta
         afm = abs(vsigt * ctheta - usigt * stheta)
         dum = usigt * usigt + vsigt * vsigt
@@ -274,10 +240,7 @@ function friction_coefficients(ctheta::Float64, usigt::Float64,
         gf  = SQRG2_PI + (1.0 + dum) * afm + SQRG1_PI * (dum + 2.0 * rm * rm)
         return (gbx, gf)
     else
-        # Normal incidence analytical form (2814-2820)
-        # Note: SQRG1 in FORTRAN /CONSTA/ is √(2/π) (set in PARAM line 2593),
-        # NOT √g as the symbol name might suggest. We use `SQRG1_PI` and
-        # `SQRG2_PI` below to avoid clashing with `SQRG1 = √g` in config.jl.
+        # Note: SQRG1_PI = √(2/π) — a Gaussian-friction constant, not √g.
         c1 = 1.0 - erfcc(usigt / SQR2)                     # = erf(usigt/√2)
         c2 = SQRG1_PI * exp(-usigt * usigt / 2.0)
         c3 = 1.0 + usigt * usigt
@@ -287,19 +250,16 @@ function friction_coefficients(ctheta::Float64, usigt::Float64,
     end
 end
 
-# Gaussian-friction constants. FORTRAN PARAM sets SQRG1 = √(2/π), SQRG2 = 2√(2/π).
-# We use distinct symbols from the physics-constants `SQRG1 = √g` in config.jl.
+# Gaussian-friction constants. SQRG1_PI = √(2/π), SQRG2_PI = 2√(2/π).
+# Distinct from the physics-constant `SQRG1 = √g` in config.jl.
 const SQRG1_PI = sqrt(2.0 / π)
 const SQRG2_PI = 2.0 * SQRG1_PI
 
 """
     longshore_vstgby(ctheta, usigt, stheta, gby) -> vsigt
 
-Port of FORTRAN SUBROUTINE VSTGBY (line 2830-2855).
-
 Pure function. Computes `vsigt = VMEAN/SIGT` from the longshore shear stress
-factor `gby`, given the wave angle and cross-shore `usigt`. The FORTRAN
-neglects `usigt*stheta`.
+factor `gby`, given the wave angle and cross-shore `usigt`.
 
 For `gby == 0` returns 0 directly (the common case when `iangle == 0` and
 hence no longshore current is driven).

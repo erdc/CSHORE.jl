@@ -1,10 +1,9 @@
 #==============================================================================
 porous.jl — Porous-layer flow (IPERM=1).
 
-Port of FORTRAN SUBROUTINE POFLOW (lines 3872-3915). Computes the mean
-and oscillatory discharge velocity, water flux, and energy dissipation
-within a permeable layer (e.g., gravel beach, rubble-mound revetment)
-using the Forchheimer resistance equation.
+Computes the mean and oscillatory discharge velocity, water flux, and
+energy dissipation within a permeable layer (e.g., gravel beach,
+rubble-mound revetment) using the Forchheimer resistance equation.
 
 The porous layer acts as:
   - An energy sink (DPSTA added to total dissipation in the energy equation)
@@ -14,8 +13,6 @@ The porous layer acts as:
 
 """
     porous_flow!(state, config, j, l, pkhsig, dedx)
-
-Port of FORTRAN SUBROUTINE POFLOW (lines 3872-3915).
 
 Computes porous-layer velocity moments and dissipation at node `j`:
 - `state.upmean[j]` — mean horizontal discharge velocity (m/s)
@@ -40,7 +37,7 @@ function porous_flow!(state::CshoreState, config::CshoreConfig,
         return nothing
     end
 
-    # Forchheimer resistance coefficients (same as PARAM, lines 2604-2628)
+    # Forchheimer resistance coefficients
     p = config.porous
     wnu = p === nothing ? 1.0e-6 : p.wnu
     snp = p === nothing ? 0.4 : p.snp
@@ -54,19 +51,18 @@ function porous_flow!(state::CshoreState, config::CshoreConfig,
     besta2 = β2 / GRAV
 
     # Standard deviation of porous velocity (Forchheimer resistance)
-    # FORTRAN lines 3893-3896
     a_coef = 1.9 * besta1
     b2_val = besta2 / state.wt[j]
     b_coef = alsta + 1.9 * b2_val
     state.upstd[j] = 0.5 * (sqrt(b_coef^2 + 4.0 * a_coef * pkhsig) - b_coef) / a_coef
 
-    # Mean porous velocity from pressure gradient (FORTRAN lines 3897-3899)
-    sqrg1 = sqrt(2.0 / π)   # √(2/π), same as SQRG1 in FORTRAN
+    # Mean porous velocity from pressure gradient
+    sqrg1 = sqrt(2.0 / π)   # √(2/π)
     a_fric = sqrg1 * (b2_val + besta1 * state.upstd[j])
     c_cos2 = state.ctheta[j]^2
     state.upmean[j] = -dedx / (alsta + a_fric * (1.0 + c_cos2))
 
-    # Stability clipping: limit |UPMEAN/UPSTD| ≤ 0.5 (FORTRAN lines 3901-3904)
+    # Stability clipping: limit |UPMEAN/UPSTD| ≤ 0.5
     upstd_j = state.upstd[j]
     if upstd_j > 0.0
         ratio = state.upmean[j] / upstd_j
@@ -77,10 +73,10 @@ function porous_flow!(state::CshoreState, config::CshoreConfig,
         end
     end
 
-    # Water flux through porous layer (FORTRAN line 3905)
+    # Water flux through porous layer
     state.qp[j] = state.upmean[j] * hp_j
 
-    # Energy dissipation (FORTRAN lines 3907-3909)
+    # Energy dissipation
     a2 = state.upmean[j]^2
     b2 = state.upstd[j]^2
     state.dpsta[j] = hp_j * (alsta * (a2 + b2) + a_fric * (2.0 * b2 + a2 * (1.0 + 2.0 * c_cos2)))

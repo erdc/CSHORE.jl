@@ -5,9 +5,6 @@ Implements slope-dependent, thermally-controlled diffusion:
   dz/dt = d/dx[ D(S,T) · dz/dx ]
 
 where D increases nonlinearly with slope and is zero in frozen ground.
-
-Port of cshore-permafrost/src/julia/HillslopeDiffusion.jl, adapted for
-CSHORE.jl state/config conventions.
 ==============================================================================#
 
 """
@@ -127,9 +124,9 @@ function apply_hillslope_diffusion!(state::CshoreState, config::CshoreConfig,
 
     for _isub in 1:n_sub
         # Face flux: q[j+½] = -D_face · (zb[j+1] - zb[j]) / dx
-        # This is standard geomorphic diffusion (Culling 1960). The negative
-        # sign ensures flux is always DOWNSLOPE: material moves from high
-        # to low. The divergence then erodes peaks and fills valleys.
+        # Standard geomorphic diffusion (Culling 1960). The negative sign
+        # ensures flux is always downslope: material moves from high to low.
+        # The divergence then erodes peaks and fills valleys.
         #
         # Source limitation: each face flux is clamped so the source cell
         # (the higher one) cannot export more sediment than it has above

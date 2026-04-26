@@ -38,21 +38,14 @@ Thermal processes are slow (hours–days) compared with wave sub-steps
 typically 1-hour to daily. Within each thermal call the solver auto-sub-steps
 for Fourier-number stability: `dt_th ≤ 0.4 · dz² / α_max`.
 
-## Minimum-viable scope
+## Implementation
 
-What this first pass does:
 - Single-line (`l=1`) support — multi-line would loop trivially.
-- `n_rep` representative columns, linear interpolation along x.
-- Fixed-depth 1D grid (`nz × dz` meters).
-- Enthalpy-free latent-heat via temperature clamping + ice fraction.
+- Fixed-depth 1D grid (`nz × dz` meters) per cross-shore node.
+- Latent heat handled via temperature clamping + ice-fraction counter.
 - Explicit Euler time stepping with CFL sub-stepping.
-
-What's deliberately out of scope for now:
-- 2D thermal slab, non-uniform vertical grid, implicit solver
-- Radiative / turbulent surface energy balance (we take T_air and T_water as
-  given; the user is responsible for deriving them from atmospheric forcing)
-- Soil moisture advection, variable porosity by depth
-- n-factor corrections, snow cover, insolation
+- T_air and T_water are prescribed boundary conditions; atmospheric
+  energy balance is the caller's responsibility.
 ==============================================================================#
 
 """
@@ -64,13 +57,6 @@ and the per-shore-node active-layer thickness vector `ALT`. `x_rep` holds
 the representative stations' x-coordinates.
 """
 mutable struct ThermalState
-    # Per-shore-node thermal columns. One 1D temperature column and one
-    # ice-fraction column per cross-shore node, tracked explicitly so
-    # that erosion at ANY node can be reflected by a column-shift on the
-    # next thermal call. (Earlier designs used a small number of
-    # "representative" columns with linear ALT interpolation; that broke
-    # the erosion-shrinks-ALT invariant at non-rep nodes, producing
-    # runaway clamp failures when erosion was concentrated between reps.)
     T::Matrix{Float64}          # (nz_max, nn) °C  — only 1:nz_node[j] valid per column
     ice_frac::Matrix{Float64}   # (nz_max, nn) 1=fully frozen, 0=fully thawed
     ALT::Vector{Float64}        # (nn,) active layer thickness at every x-node
@@ -80,7 +66,7 @@ mutable struct ThermalState
     # UP before the heat advance, making the effective ALT shrink
     # physically when erosion strips the near-surface.
     z_top_last::Vector{Float64}
-    # --- NbS thermal intervention fields (per-node, set at init) ---
+    # --- Thermal intervention fields (per-node, set at init) ---
     # Surface thermal resistance from sod/moss insulation (m²·K/W).
     # Acts as a series resistance between the atmosphere and the top cell,
     # reducing heat flux into the ground. 0.0 = no insulation.
@@ -173,7 +159,7 @@ function initialize_thermal_state(thconfig::ThermalConfig, state::CshoreState)
     ALT = zeros(Float64, nn)
     z_top_last = copy(state.zb[:, 1])
 
-    # NbS intervention vectors: copy from config if provided, else zeros.
+    # Thermal intervention vectors: copy from config if provided, else zeros.
     R_insulation = if !isempty(thconfig.R_insulation)
         length(thconfig.R_insulation) >= nn ?
             thconfig.R_insulation[1:nn] : vcat(thconfig.R_insulation, zeros(nn - length(thconfig.R_insulation)))

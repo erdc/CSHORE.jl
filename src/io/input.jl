@@ -1,13 +1,10 @@
 #==============================================================================
 io/input.jl — Input file parsing.
 
-Port target: FORTRAN SUBROUTINE INPUT (line 1406-2270) — by far the largest
-subroutine in the FORTRAN source (~865 lines of FORMAT-heavy I/O). This module
-will parse a FORTRAN `.infile` into a `CshoreConfig`.
-
-Strategy: line-oriented parser that mirrors the FORTRAN READ statements in
-order. Because FORMAT specifiers are irregular, we'll use `split` on
-whitespace for numeric reads and capture comment/header lines verbatim.
+Parses a FORTRAN CSHORE `.infile` into a `CshoreConfig`. Uses a line-oriented
+token stream that mirrors the FORTRAN READ statement order; FORMAT specifiers
+are irregular so numeric tokens are split on whitespace and comment/header
+lines are captured verbatim.
 ==============================================================================#
 
 # ----------------------------------------------------------------------------
@@ -142,9 +139,8 @@ _next_floats(t::InfileTokens, n::Int) = [_next_float(t) for _ in 1:n]
 """
     _next_iprofl(t) -> (iprofl::Int, ismooth::Int)
 
-Decode the FORTRAN ISMOOTH-in-IPROFL convention (line 1510 of
-`CSHORE_USACE_hardbottom.f`). IPROFL is read as a float; `1.1` encodes
-`iprofl=1, ismooth=0`; `1.0` encodes `iprofl=1, ismooth=1`.
+Decode the ISMOOTH-in-IPROFL encoding convention. IPROFL is read as a float;
+`1.1` encodes `iprofl=1, ismooth=0`; `1.0` encodes `iprofl=1, ismooth=1`.
 """
 function _next_iprofl(t::InfileTokens)
     raw = _next_float(t)
@@ -161,9 +157,8 @@ end
 
 Parse a FORTRAN CSHORE USACE `.infile` and return a validated `CshoreConfig`.
 
-Implements the read order of FORTRAN SUBROUTINE INPUT (lines 1406-2270 of
-`CSHORE_USACE_hardbottom.f`). All reads use free-format (whitespace-separated)
-semantics matching FORTRAN's `READ(11, *)`.
+All reads use free-format (whitespace-separated) semantics matching the
+FORTRAN `READ(11, *)` read order.
 
 The parser is **tolerant** of common writer conventions:
 - Inline annotations like `  1   ->ILINE` are stripped
@@ -209,7 +204,7 @@ function read_infile(path::AbstractString; strict::Bool=true,
     isfile(path) || throw(ArgumentError("read_infile: file not found: $path"))
     t = _tokenize_infile(path)
 
-    # -------- Flags (FORTRAN lines 1485-1659) --------
+    # -------- Flags --------
     iline = _next_int(t)
     iqydy = iline > 2 ? _next_int(t) : 0
 
@@ -263,7 +258,7 @@ function read_infile(path::AbstractString; strict::Bool=true,
             _next_float(t); _next_float(t)  # DEEB DEEF (skipped)
         end
     end
-    # RWH is read whenever IOVER=1, independent of IPROFL (FORTRAN line 1744)
+    # RWH is read whenever IOVER=1, independent of IPROFL
     if iover == 1
         rwh = _next_float(t)
     end
@@ -545,9 +540,9 @@ function read_infile(path::AbstractString; strict::Bool=true,
         idiss=idiss, ifv=ifv, iweibull=0,
     )
     sed = make_sediment(
-        d50=d50_mm * 1e-3,   # .infile gives mm; make_sediment expects m
+        d50=d50_mm * 1e-3,   # infile stores mm; convert to m
         sg=sg,
-        sporo=0.4,   # FORTRAN default — not read from infile
+        sporo=0.4,   # not read from infile; use default
         shield=0.05,
         blp=blp,
         tanphi=tanphi,

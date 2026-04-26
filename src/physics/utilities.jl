@@ -1,17 +1,12 @@
 #==============================================================================
 utilities.jl — Pure utility routines ported from CSHORE_USACE_hardbottom.f
-
-Covers: INTGRL (5196), SMOOTH (5225), EXTRAPO (5257), INTERP1 (6478),
-TSINTP (5969), ERFCC (2859).
 ==============================================================================#
 
 """
     trapz_integrate(y, dx) -> Float64
 
-Mirrors FORTRAN SUBROUTINE INTGRL (line 5196-5224).
-
-Trapezoidal integration with uniform spacing `dx`. Equivalent to the
-FORTRAN version, which accumulates (y[j] + y[j+1])*dx/2.
+Trapezoidal integration with uniform spacing `dx`. Accumulates
+(y[j] + y[j+1])*dx/2 over all intervals.
 """
 function trapz_integrate(y::AbstractVector{Float64}, dx::Float64)
     n = length(y)
@@ -26,13 +21,10 @@ end
 """
     smooth_tridiagonal!(v, nsmooth=1)
 
-Mirrors FORTRAN SUBROUTINE SMOOTH (line 5225-5256).
-
 In-place 3-point weighted smoothing: `v[j] ← (v[j-1] + 2·v[j] + v[j+1])/4`.
 Boundary nodes are preserved. `nsmooth` repeats the pass.
 
-The FORTRAN version uses this on `DELZB` inside `CHANGE` (Exner solver) to
-stabilize the bed update.
+Used on `DELZB` inside the Exner solver to stabilize the bed update.
 """
 function smooth_tridiagonal!(v::AbstractVector{Float64}, nsmooth::Int=1)
     n = length(v)
@@ -54,8 +46,6 @@ end
 """
     extrapolate_boundary!(v)
 
-Mirrors FORTRAN SUBROUTINE EXTRAPO (line 5257-5284).
-
 Linearly extrapolates the two boundary nodes of `v` from the interior slope:
 `v[1] = 2·v[2] - v[3]`, `v[n] = 2·v[n-1] - v[n-2]`.
 
@@ -73,10 +63,8 @@ end
 """
     interp1(x, y, xq) -> Float64
 
-Mirrors FORTRAN SUBROUTINE INTERP1 (line 6478-6544).
-
 1D linear interpolation of `y(x)` at query point `xq`. Extrapolates with the
-boundary values (flat extrapolation — matches FORTRAN behavior).
+boundary values (flat extrapolation).
 
 Assumes `x` is sorted ascending.
 """
@@ -113,11 +101,9 @@ end
 """
     time_series_interp(t_in, v_in, t) -> Float64
 
-Mirrors FORTRAN SUBROUTINE TSINTP (line 5969-6001).
-
 Piecewise-constant-within-interval time-series interpolation used for boundary
-conditions (HRMSBC, TPBC, etc.). Matches FORTRAN's convention: for `t` in
-`[t_in[i], t_in[i+1])`, returns `v_in[i]` (the left endpoint value).
+conditions (HRMSBC, TPBC, etc.). For `t` in `[t_in[i], t_in[i+1])`, returns
+`v_in[i]` (the left endpoint value).
 
 Out-of-range queries return the nearest endpoint value.
 """
@@ -148,8 +134,6 @@ end
 """
     erfcc(x)
 
-Mirrors FORTRAN FUNCTION ERFCC (line 2859-2878) — complementary error function.
-Delegates to `SpecialFunctions.erfc`. Kept as a thin wrapper for traceability
-when cross-checking against FORTRAN output.
+Complementary error function. Thin wrapper around `SpecialFunctions.erfc`.
 """
 erfcc(x::Real) = erfc(x)

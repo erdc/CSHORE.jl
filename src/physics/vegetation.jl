@@ -1,24 +1,17 @@
 #==============================================================================
 vegetation.jl — Vegetation drag and dissipation (IVEG=1,2,3).
 
-Ports:
-  - DVEG (FORTRAN line 2879-3077) — vegetation wave dissipation
-    * IDISS=1: Mendez & Losada (2004) — implemented
-    * IDISS=2,3: Chen & Zhao (2012) — deferred (needs spectral infrastructure)
-  - IVEG=1,2 friction enhancement — VEGCV multiplier on TBXSTA/DFSTA
-    (FORTRAN lines 479-484, 671-676, 907-912)
-  - PHASEAVEFV (FORTRAN line 6726-6826) — phase-averaged vegetation drag
-    * IFV=1: simple stream-stress approach — implemented
-    * IFV=2,3: parametric/hybrid models — deferred
+- IVEG=1,2 friction enhancement — VEGCV multiplier on TBXSTA/DFSTA
+- IVEG=3 momentum stress — (1 + VEGCDM/VEGCD · min(VEGH, h) · VEGFB) · TBXSTA
+- Wave dissipation (IDISS=1): Mendez & Losada (2004)
+- Phase-averaged vegetation drag (IFV=1): simple stream-stress approach
 ==============================================================================#
 
 """
     veg_dissipation!(state, config, j, l)
 
 Compute vegetation-induced wave energy dissipation rate `dvegsta[j]`.
-Currently implements IDISS=1 only: Mendez & Losada (2004).
-
-Port of FORTRAN SUBROUTINE DVEG (lines 2921-2926).
+Implements IDISS=1: Mendez & Losada (2004).
 """
 function veg_dissipation!(state::CshoreState, config::CshoreConfig, j::Int, l::Int)
     veg = config.vegetation::VegetationInput
@@ -44,7 +37,7 @@ function veg_dissipation!(state::CshoreState, config::CshoreConfig, j::Int, l::I
     hrms = state.hrms[j]
     t = state.wt[j]        # local wave period
 
-    # Mendez & Losada (2004) — FORTRAN DVEG IDISS=1 (lines 2921-2926)
+    # Mendez & Losada (2004) dissipation formula:
     #   Dv = (0.5/√π/g) · Cd · bv · Nv · (k·g·T/4π)³ ·
     #        (sinh³(k·αh) + 3·sinh(k·αh)) · Hrms³ / (3k·cosh³(k·h))
     kd = k * d
@@ -97,8 +90,6 @@ end
 
 Apply vegetation friction enhancement for IVEG=1 or IVEG=2.
 Multiplies `tbxsta[j]` and `dfsta[j]` by `VEGCV = 1 + min(vegd, h) * vegfb`.
-
-Port of FORTRAN IVEG=1,2 blocks at lines 479-484, 671-676, 907-912.
 """
 function apply_veg_friction!(state::CshoreState, config::CshoreConfig, j::Int, l::Int)
     veg = config.vegetation::VegetationInput
@@ -120,11 +111,10 @@ end
 """
     veg_momentum_stress(state, config, j, l) -> Float64
 
-Compute the vegetation-enhanced stream stress for the momentum equation
-when IVEG=3. Returns the multiplier for TBXSTA at node j.
+Compute the vegetation-enhanced stream stress multiplier for the momentum
+equation when IVEG=3. Returns the multiplier for TBXSTA at node j:
 
-Port of FORTRAN line 734:
-  `(1 + VEGCDM/VEGCD * min(VEGH, h) * VEGFB) * TBXSTA`
+    (1 + VEGCDM/VEGCD * min(VEGH, h) * VEGFB) * TBXSTA
 """
 function veg_momentum_multiplier(state::CshoreState, config::CshoreConfig, j::Int, l::Int)
     veg = config.vegetation::VegetationInput
@@ -139,8 +129,6 @@ end
 
 """
     initialize_vegetation_bounds!(state, config)
-
-Port of FORTRAN lines 2407-2411, 2541-2544 and 2467-2471.
 
 Sets the fixed elevation bounds for vegetation at the start of a simulation.
 The bounds do not change even as the bed evolves — they anchor the window in
@@ -181,8 +169,6 @@ end
 
 """
     check_vegetation_uprooting!(state, config, l)
-
-Port of FORTRAN lines 1200-1220.
 
 After each morphodynamic sub-step, recompute the effective vegetation
 height `state.vegh[j, l]` based on the current bed elevation `state.zb[j, l]`

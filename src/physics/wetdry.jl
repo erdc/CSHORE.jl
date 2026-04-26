@@ -1,22 +1,20 @@
 #==============================================================================
 wetdry.jl — Wet/dry swash zone dynamics.
 
-Port of FORTRAN SUBROUTINE WETDRY (lines 5285-5865) and helper functions.
 Computes swash zone hydrodynamics: probability of wet (PWET), swash depth
 (HWD), swash velocity (USWD/UMEAWD), and overtopping flux (QOTF).
 
-Current scope: IPERM=0,1; INFILT=0,1 (mutually exclusive); no ponding
-(IPOND=0); no landward transmission (IWTRAN=0).  INFILT=1 models
-infiltration of overtopping water into a sand bed landward of the
-dune crest, reducing swash momentum and cumulative water flux.
+Scope: IPERM=0,1; INFILT=0,1 (mutually exclusive); no ponding (IPOND=0);
+no landward transmission (IWTRAN=0).  INFILT=1 models infiltration of
+overtopping water into a sand bed landward of the dune crest, reducing
+swash momentum and cumulative water flux.
 ==============================================================================#
 
 """
     probwd(pw, a, us, uc) -> Float64
 
-Swash-zone probability of sediment motion. Port of FORTRAN SUBROUTINE
-PROBWD (lines 5945-5959). Unlike the wet-zone `erfc`-based formula, this
-uses an exponential decay scaled by the wetting probability `pw`:
+Swash-zone probability of sediment motion. Uses an exponential decay scaled
+by the wetting probability `pw`:
 
 - `|us| ≤ uc`: P = pw · exp(-a·(uc-us)²)  (sub-critical: exponential decay)
 - `us > uc`:   P = pw                       (super-critical: full mobilization)
@@ -42,7 +40,6 @@ end
     gbwd(r) -> Float64
 
 Bottom shear stress function for wet-dry zone.
-Port of FORTRAN FUNCTION GBWD (lines 5866-5876).
 """
 function gbwd(r::Float64)
     if r ≥ 0.0
@@ -57,7 +54,6 @@ end
     gdwd(r, x) -> Float64
 
 Vegetation drag function for wet-dry zone.
-Port of FORTRAN FUNCTION GDWD (lines 5880-5907).
 """
 function gdwd(r::Float64, x::Float64)
     ex = exp(-x)
@@ -85,8 +81,6 @@ end
     tranwd!(f1, jr, f2, js, je)
 
 Connect wave-field vector `f1[1:jr]` with swash-field vector `f2[js:je]`.
-Port of FORTRAN SUBROUTINE TRANWD (lines 5913-5939).
-
 Overwrites `f1[jr+1:je]` (or blends the overlap if `jr ≥ js`).
 """
 function tranwd!(f1::AbstractVector, jr::Int, f2::AbstractVector, js::Int, je::Int)
@@ -114,12 +108,9 @@ end
     wetdry!(state, config, itime, l, iteqo)
 
 Compute swash-zone hydrodynamics from `JWD` to `JDRY`.
-Port of FORTRAN SUBROUTINE WETDRY (lines 5285-5865).
 
 Sets: `state.pwet`, `state.hwd`, `state.uswd`, `state.umeawd`,
 `state.ustdwd`, `state.sigwd`, `state.qotf`, `state.jwd`, `state.jdry`.
-
-Current scope: IPERM=0, IPOND=0, INFILT=0, IWTRAN=0.
 """
 function wetdry!(state::CshoreState, config::CshoreConfig, itime::Int, l::Int, iteqo::Int)
     dx     = config.grid.dx
@@ -141,7 +132,7 @@ function wetdry!(state::CshoreState, config::CshoreConfig, itime::Int, l::Int, i
     # when IPERM=1 the PorousInput controls it; otherwise fall back to any
     # value that may already be on the OvertoppingConfig.
     wpm = if config.options.infilt == 1
-        # Forchheimer coefficients for sand (FORTRAN PARAM lines 2612-2628)
+        # Forchheimer coefficients for sand
         d50_sand = config.sediment.d50
         poro = 1.0 - config.sediment.sporo1   # sand porosity (sporo1 = 1-n)
         C_s  = 1.0 - poro
@@ -183,7 +174,7 @@ function wetdry!(state::CshoreState, config::CshoreConfig, itime::Int, l::Int, i
     state.hwd[jwd] = h1
     bgh3 = bwd * GRAV * h1^3
 
-    # Surf similarity correction factor (BDJ 2011→2014)
+    # Surf similarity correction factor
     ssp_50 = 1.0
     a_corr = 1.0
     correct = gamma / SQR8
@@ -262,7 +253,7 @@ function wetdry!(state::CshoreState, config::CshoreConfig, itime::Int, l::Int, i
         end
 
         if iupslp
-            # ---- UPSLOPE MARCH (lines 5424-5566) ----
+            # ---- UPSLOPE MARCH ----
             if lstart == 1
                 h2 = state.hwd[j]
                 bn12 = bnwd * (h1 / max(h2, 1e-12))^w1
@@ -271,7 +262,6 @@ function wetdry!(state::CshoreState, config::CshoreConfig, itime::Int, l::Int, i
 
                 dum_qwx = qwx - qs
                 r = abs(dum_qwx) < 1e-3 ? 0.0 : cwd * qs / dum_qwx
-                # Friction gradient (BDJ killed friction → DG = 0)
                 dg_arr[j] = 0.0
                 lstart = 0
             end
@@ -310,7 +300,7 @@ function wetdry!(state::CshoreState, config::CshoreConfig, itime::Int, l::Int, i
                 state.uswd[jp1] = qs_new / max(state.hwd[jp1], 1e-12)
                 dum_qwx2 = qwx - qs_new
                 r = abs(dum_qwx2) < 1e-3 ? 0.0 : cwd * qs_new / dum_qwx2
-                dg_arr[jp1] = 0.0  # friction killed (BDJ 2014)
+                dg_arr[jp1] = 0.0
 
                 dum_iter = 0.5 * (dg_arr[j] + dg_arr[jp1])
                 if abs(dum_iter - dgjp1) ≤ 1e-5
@@ -334,7 +324,7 @@ function wetdry!(state::CshoreState, config::CshoreConfig, itime::Int, l::Int, i
                 # Accept last iteration values
             end
         else
-            # ---- DOWNSLOPE MARCH (lines 5567-5745) ----
+            # ---- DOWNSLOPE MARCH ----
             if lstart == 2
                 pci = 1.0 / max(pc_peak, 1e-12)
                 qwc2 = qwc^2
@@ -352,7 +342,6 @@ function wetdry!(state::CshoreState, config::CshoreConfig, itime::Int, l::Int, i
 
             dzb = state.zb[jc_peak, l] - state.zb[jp1, l]
 
-            # Initial WPGH for infiltration (FORTRAN lines 5603-5617).
             # INFILT=1, IPERM=0: infiltration reduces swash momentum via a
             # water-pressure gradient term WPGH added to dgjp1. Inside the
             # iteration loop, WPGH is recomputed with the latest HWD.
@@ -377,7 +366,7 @@ function wetdry!(state::CshoreState, config::CshoreConfig, itime::Int, l::Int, i
                 end
                 y = state.hwd[j] / hc_peak
 
-                # Newton iteration for depth (lines 5629-5640)
+                # Newton iteration for depth
                 for _newton in 1:20
                     dum_inv = 1.0 / max(y * y, 1e-12)
                     f_val = y - 1.0 + ab_ds * (dum_inv - 1.0) - c_ds
@@ -413,7 +402,7 @@ function wetdry!(state::CshoreState, config::CshoreConfig, itime::Int, l::Int, i
 
                 qwave = aqwd * state.hwd[jp1] * sqrt(GRAV * state.hwd[jp1] / max(state.pwet[jp1], 1e-12))
                 # INFILT=1, IPERM=0: recompute WPGH and accumulate QP with
-                # the latest HWD(JP1). FORTRAN lines 5691-5703.
+                # the latest HWD(JP1).
                 if infilt_active
                     if jp1 > jcrest
                         state.qp[jp1] = state.qp[j] +
@@ -440,7 +429,6 @@ function wetdry!(state::CshoreState, config::CshoreConfig, itime::Int, l::Int, i
                 dg_arr[jp1] = agwd * dx * state.fb2[jp1, l] * gbwd(r)
 
                 # Trapezoidal average of friction gradient + WPGH
-                # (FORTRAN line 5725: DUM = 0.5*(DG(J)+DG(JP1)) + WPGH)
                 dum_iter = 0.5 * (dg_arr[j] + dg_arr[jp1]) + wpgh_infilt
                 if abs(dum_iter - dgjp1) ≤ 1e-5
                     g_arr[jp1] = g_arr[j] + dum_iter
@@ -455,7 +443,7 @@ function wetdry!(state::CshoreState, config::CshoreConfig, itime::Int, l::Int, i
             end
         end
 
-        # ---- Velocity moments at jp1 (lines 5749-5766) ----
+        # ---- Velocity moments at jp1 ----
         state.umeawd[jp1] = auwd * sqrt(GRAV * state.pwet[jp1] * state.hwd[jp1]) +
                              state.pwet[jp1] * state.uswd[jp1]
         state.sigwd[jp1] = correct * state.hwd[jp1] * sqrt(max(2.0 / max(state.pwet[jp1], 1e-12) -
@@ -480,14 +468,14 @@ function wetdry!(state::CshoreState, config::CshoreConfig, itime::Int, l::Int, i
             state.vstdwd[jp1] = awd * sqrt(GRAV * state.hwd[jp1] * max(dum_vs, 0.0)) * abs(state.stheta[jp1])
         end
 
-        # Termination checks (lines 5773-5792)
+        # Termination checks
         if state.hwd[jp1] < hwdmin
             state.jdry = jp1
             _finalize_qotf!(state, config, l, aqwd, jcrest)
             return nothing
         end
 
-        # Flatness check (BDJ): if depth barely changing on downslope
+        # If depth barely changes on downslope, treat as dry
         if (jp1 - jwd > 6) && jp1 > 5
             dh_dx = (state.hwd[jp1] - state.hwd[jp1 - 5]) / (5.0 * dx)
             if dh_dx > -1e-6 && state.hwd[jp1] < 1e4 * hwdmin &&
@@ -511,7 +499,6 @@ end
     _finalize_qotf!(state, config, l, aqwd, jcrest)
 
 Compute the combined overtopping flux `state.qotf` at the crest node.
-Port of FORTRAN WETDRY lines 5798-5818.
 """
 function _finalize_qotf!(state::CshoreState, config::CshoreConfig, l::Int,
                           aqwd::Float64, jcrest::Int)

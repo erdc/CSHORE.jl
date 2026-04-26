@@ -32,10 +32,6 @@ BMI step granularity: one "update" advances the simulation by one boundary-
 condition window (`config.boundary.timebc[itime]` → `timebc[itime+1]`). Sub-
 stepping within a BC window is handled internally by the adaptive CFL-based
 Exner solver.
-
-BUG FIX #24 is honored: `step_bc_window!` runs `_apply_supply_factor!` and
-sets `state.supply_factor_applied` exactly once per sub-step internally, so
-the BMI-wrapped driver is safe to call from any external coupler.
 ==============================================================================#
 
 import BasicModelInterface as BMI
@@ -99,10 +95,8 @@ end
 # use grid 0 for their first axis but carry extra data per node — BMI
 # consumers use `get_var_nbytes` to size their buffers correctly.
 #
-# BUG FIX #26 and BUG FIX #27 are enforced inside the physics (transport.jl,
-# composition.jl, exner.jl); the BMI layer just exposes the resulting state
-# arrays. Couplers that mutate `bed_mass` directly bypass the grain-sorting
-# machinery — document this clearly.
+# The BMI layer exposes state arrays directly. Couplers that mutate
+# `bed_mass` directly bypass the grain-sorting machinery.
 
 const _BMI_VAR_GETTERS = Dict{String, Function}()
 const _BMI_VAR_UNITS   = Dict{String, String}()
@@ -161,14 +155,12 @@ BMI.get_component_name(::CshoreBMI) = "CSHORE.jl"
 """
     BMI.initialize(::Type{CshoreBMI}, config_file) -> CshoreBMI
 
-Stub — programmatic `CshoreBMI(cfg)` is the recommended entry point for
-Phase 5 prep. A proper TOML / FORTRAN `.infile` parser is parked as a
-Phase 1 follow-up.
+Stub — programmatic `CshoreBMI(cfg)` is the recommended entry point.
+File-based initialization (TOML / `.infile` parser) is not yet implemented.
 """
 function BMI.initialize(::Type{CshoreBMI}, config_file::AbstractString)
     error("BMI.initialize(CshoreBMI, \"$config_file\"): file-based initialization " *
-          "not yet implemented. Use `CshoreBMI(cfg)` with a programmatic config " *
-          "for now (see examples/phase5_bmi_example.jl).")
+          "not yet implemented. Use `CshoreBMI(cfg)` with a programmatic config.")
 end
 
 function BMI.update(m::CshoreBMI)

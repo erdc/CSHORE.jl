@@ -1,11 +1,8 @@
 #==============================================================================
 aeolian.jl — Wind-driven sediment transport (IAEOLIAN=1).
 
-Phase 1: DRT-style Kawamura (1951) transport with Delgado-Fernández (2011)
-fetch limitation, extended for multifraction sand and contour-based vegetation capture.
-
-Reference: Dune Response Tool (https://github.com/erdc/dune-response-tool),
-specifically the `drt_accretion.m` file. The Julia port:
+Kawamura (1951) transport with Delgado-Fernández (2011) fetch limitation,
+extended for multifraction sand and contour-based vegetation capture.
 
 - Operates per cross-shore line, on the dry beach above SWL + runup_buffer.
 - Computes the friction velocity u* from a 10 m wind speed via a log-law
@@ -18,16 +15,11 @@ specifically the `drt_accretion.m` file. The Julia port:
 - Applies fetch limitation: F = beach_width / |cos θ_w|, multiplied by
   sin(π F / 2 Fc) when F < Fc = a · u_w + b. Cross-shore projection by cos.
 - Vegetation capture is delegated to an `AeolianVegetationModel`. `ContourVegetation`
-  (DRT-parity) deposits 100% above z_contour with optional exponential ramp-up.
+  deposits 100% above z_contour with optional exponential ramp-up.
 
 Bed change is applied to `state.zb` directly. Losses exiting the domain
 landward / seaward are accumulated in `state.ae_loss_landward / _seaward`
 for mass-balance bookkeeping.
-
-PHASE 2 hooks (left as TODO comments):
-- DensityVegetation with continuous capture efficiency
-- Time-varying surface moisture from wave-action wet/dry cycle
-- Sheltering from non-erodible (coarse) fractions
 ==============================================================================#
 
 """
@@ -208,9 +200,8 @@ function step_aeolian!(state::CshoreState, config::CshoreConfig,
         # ------------------------------------------------------------
         # Seaward edge of the truly-dry beach is taken directly from
         # CSHORE's own tracker — `state.jdry` when IOVER=1 (post-swash
-        # march), `state.jswl` otherwise. No Stockdon-style parametric
-        # formula is layered on top: we trust whatever the wave model
-        # said. See `_aeolian_runup_node` for full source priority.
+        # march), `state.jswl` otherwise. See `_aeolian_runup_node` for
+        # full source priority.
         swl = _aeolian_interp(bc.swlbc, bc.timebc, state.time)
         i_runup = _aeolian_runup_node(state, config, l, swl)
         i_runup == 0 && continue   # no usable dry-beach line
@@ -227,14 +218,12 @@ function step_aeolian!(state::CshoreState, config::CshoreConfig,
         end
 
         # Deposition zone start. Equals i_contour_start by default. With
-        # `veg_deposition_center > 0` (DRT MorphologyResolving's
-        # VegDepositionCenter) the deposition footprint is shifted landward
-        # of the vegetation contour by that many meters: cells in
+        # `veg_deposition_center > 0` the deposition footprint is shifted
+        # landward of the vegetation contour by that many meters: cells in
         # [i_contour_start, i_dep_start) become a vegetation-protected
-        # bypass zone (no entrainment, no deposition — wind passes through
-        # cleanly). Useful when the seaward vegetation edge marks where
-        # wind starts to slow but the actual sand capture (denser
-        # back-dune vegetation, higher canopy, etc.) sits further inland.
+        # bypass zone (no entrainment, no deposition). Useful when the
+        # seaward vegetation edge marks where wind starts to slow but the
+        # actual sand capture sits further inland.
         i_dep_start = i_contour_start
         if i_contour_start <= jmax && cfg.veg_deposition_center > 0.0
             x_dep_target = state.xb[i_contour_start] + cfg.veg_deposition_center
@@ -262,8 +251,7 @@ function step_aeolian!(state::CshoreState, config::CshoreConfig,
         # per-fraction Kawamura entrainment below multiplies the local
         # u* by √(τ/τ₀) so cells over the dune crest see speed-up and
         # lee-shadowed cells see no transport. With IWINDSHEAR=0 the
-        # tau_perturbation array stays at 1.0 → uniform u*, FORTRAN
-        # parity preserved.
+        # tau_perturbation array stays at 1.0 → uniform u*.
         compute_wind_shear!(state, config, l, swl;
                              wind_direction = onshore ? :onshore : :offshore)
 
@@ -272,7 +260,7 @@ function step_aeolian!(state::CshoreState, config::CshoreConfig,
         # ------------------------------------------------------------
         beach_width = (active_hi - active_lo + 1) * dx
         # Effective fetch over erodible bed (oblique winds traverse a longer
-        # path before crossing the active zone). Same form as DRT.
+        # path before crossing the active zone).
         fetch = beach_width / abs_cos_w
         Fc = cfg.fetch_critical_a * u10 + cfg.fetch_critical_b
         fetch_factor = if Fc <= 0
@@ -290,17 +278,13 @@ function step_aeolian!(state::CshoreState, config::CshoreConfig,
         # ------------------------------------------------------------
         # Per-cell roughness from surface D50; per-fraction threshold from d_k.
         # Q_k(j) is the equilibrium-capacity sand-mass flux at cell j (kg/m/s).
-        # We assume each cell carries its capacity (no spatial saturation
-        # ramp-up beyond the global fetch_factor) — this is DRT-equivalent.
         @inbounds for j in active_lo:active_hi
             d50_local = _surface_d50(state, j, mf)
             z0 = max(cfg.z0_factor * d50_local, 1e-6)
             ust_uniform = u10 * cfg.karman / log(cfg.z_meas / z0)
             # Apply per-cell shear-stress perturbation (IWINDSHEAR=1).
-            # τ_pert is 1.0 everywhere when IWINDSHEAR=0, so this is a
-            # no-op for FORTRAN-parity runs. In lee-separation cells the
-            # perturbation is 0 → ust = 0 → no transport (which is what
-            # we want — bubble shadow).
+            # τ_pert is 1.0 everywhere when IWINDSHEAR=0. In lee-separation
+            # cells the perturbation is 0 → ust = 0 → no transport.
             ust = ust_uniform * sqrt(state.tau_perturbation[j])
             state.ust[j] = ust
             # Per-cell moisture: dynamic when cfg.dry_time > 0, else
@@ -310,11 +294,8 @@ function step_aeolian!(state::CshoreState, config::CshoreConfig,
             # and the cell has a finite hardbottom (state.zb_hard > -Inf),
             # state.hp[j,l] gives the available sand depth above hardbottom.
             # We damp the per-fraction capacity by `(hp/d_k)^bedlm` so the
-            # aeolian kernel cannot erode below the hardbottom (revetment,
-            # bedrock, or permafrost active-layer base for arctic runs).
-            # When hp >= d_k the BRF is 1 (no reduction); when hp = 0 the
-            # cell is fully armored. Same form as the wave-driven SEDTRA
-            # branch — see transport.jl line 339.
+            # aeolian kernel cannot erode below the hardbottom. When hp >= d_k
+            # the BRF is 1 (no reduction); when hp = 0 the cell is fully armored.
             isedav = config.options.isedav
             apply_brf = abs(isedav) ≥ 1
             hp_j = apply_brf ? state.hp[j, l] : Inf
@@ -406,13 +387,11 @@ function step_aeolian!(state::CshoreState, config::CshoreConfig,
         #
         #   • Wet zone (below runup, with offshore wind):
         #         Q decays as  Q' = Q · exp(-Δx / L_dune)
-        #     (vegetation isn't relevant in the wet bed; the wave bed
-        #      eats the deposit on the next BC window.)
+        #     (the wave bed eats the deposit on the next BC window.)
         #
         # Bed change per cell:  Δz = -(Q_out - Q_in) · dt / (dx · sporo1).
         # Q_out > Q_in → erosion. Q_out < Q_in → deposition. Q_out = Q_in →
-        # bypass (no net change, which is what the user wants on uniform
-        # sand surfaces).
+        # bypass (no net change).
         L_sat  = cfg.saturation_length
         L_dune = cfg.dune_decay_length
         inv_dx_sporo = 1.0 / (dx * sporo1)
@@ -421,11 +400,9 @@ function step_aeolian!(state::CshoreState, config::CshoreConfig,
         # Onshore wind: march from `active_lo` landward to `jmax`. Anything
         # leaving at j = jmax is recorded as landward loss.
         # Offshore wind: start at the most landward dry cell (or active_hi
-        # if there's a deposition zone; we don't entrain inside it with
-        # offshore wind — vegetation roots hold the bed). March seaward,
-        # crossing the active beach (entrainment), then into the wet zone
-        # (deposition), and finally exit at j = 1 if anything is still
-        # airborne.
+        # if there's a deposition zone). March seaward, crossing the active
+        # beach (entrainment), then into the wet zone (deposition), and
+        # finally exit at j = 1 if anything is still airborne.
         if onshore
             j_first = max(1, active_lo)
             march_step = +1
@@ -453,15 +430,14 @@ function step_aeolian!(state::CshoreState, config::CshoreConfig,
             in_dep   = !in_active && (j >= i_dep_start)
             below_runup = j < active_lo
             # Cells in [i_contour_start, i_dep_start) are vegetation-protected
-            # bypass — no entrainment, no deposition. Falls through to the
-            # final `else` branch below (q passes through unchanged).
+            # bypass — no entrainment, no deposition.
 
             # Triangular / right-triangle deposition kernels: deposit the entire
             # incoming saturated flux in a fixed-length footprint at the
-            # seaward edge of the deposition zone (DRT MorphologyResolving
-            # Style 1/2 parity). This is a one-shot pre-deposition done before
-            # the per-fraction loop so the per-fraction code can be a no-op
-            # in the deposition zone for these shapes.
+            # seaward edge of the deposition zone. This is a one-shot
+            # pre-deposition done before the per-fraction loop so the
+            # per-fraction code can be a no-op in the deposition zone for
+            # these shapes.
             if onshore && in_dep && !triangle_applied &&
                cfg.deposition_shape in (:triangular, :right_triangle, :gaussian)
                 _apply_triangular_deposit!(state, cfg, l, j, dx, dt, sporo1,
@@ -505,8 +481,6 @@ function step_aeolian!(state::CshoreState, config::CshoreConfig,
                     q_k[k] = q_new
                 else
                     # Bypass cell: no change to load, no bed change.
-                    # (e.g. deposition zone with offshore wind, or anywhere a
-                    #  zone we don't model traverses.)
                 end
             end
 
@@ -536,7 +510,7 @@ function step_aeolian!(state::CshoreState, config::CshoreConfig,
             state.ae_loss_seaward  += residual_vol
         end
 
-        # ---- Hardbottom clamp (revetment / bedrock / permafrost ALT) ----
+        # ---- Hardbottom clamp (revetment / bedrock) ----
         # Belt-and-suspenders: even with the BRF damper above, numerical
         # accumulation could nudge zb fractionally below zb_hard. Clamp
         # back to zb_hard and zero out any per-fraction surface mass for
@@ -645,12 +619,11 @@ end
     _apply_triangular_deposit!(state, cfg, l, j_seaward, dx, dt, sporo1,
                                 q_k, jmax)
 
-DRT MorphologyResolving Style 1 / Style 2 deposition kernel. Applies the
-entire current per-fraction load `q_k` (m²/s sand-vol) as a triangular
-bed-elevation footprint of total base length `L = cfg.dune_decay_length`
-starting at cell `j_seaward`. Style 1 (`:triangular`) places the peak at
-L/3 from the seaward edge; Style 2 (`:right_triangle`) places the peak at
-the seaward edge with linear fall-off to L.
+Applies the entire current per-fraction load `q_k` (m²/s sand-vol) as a
+triangular bed-elevation footprint of total base length `L = cfg.dune_decay_length`
+starting at cell `j_seaward`. `:triangular` places the peak at L/3 from the
+seaward edge; `:right_triangle` places the peak at the seaward edge with
+linear fall-off to L.
 
 Mass-conserving: ∫ Δz(x) dx over [0, L] = (Σₖ q_k) · dt / sporo1, so the
 total deposited bed-elevation-volume per unit alongshore length matches
@@ -683,9 +656,9 @@ function _apply_triangular_deposit!(state::CshoreState, cfg::AeolianConfig,
 
     L_dep = cfg.dune_decay_length
     n_dep = max(1, ceil(Int, L_dep / dx))
-    # Style 1: peak at L/3 from seaward edge. Style 2 (right triangle):
-    # peak at seaward edge (xpk = 0). :gaussian uses the Style-1 triangle
-    # then smooths.
+    # :triangular places peak at L/3 from seaward edge. :right_triangle
+    # places peak at the seaward edge (xpk = 0). :gaussian uses the
+    # triangular shape then smooths.
     xpk = cfg.deposition_shape == :right_triangle ? 0.0 : (L_dep / 3.0)
 
     # Total deposited bed-elevation × cross-shore-length (m²) per unit alongshore
@@ -696,7 +669,7 @@ function _apply_triangular_deposit!(state::CshoreState, cfg::AeolianConfig,
     h_peak = 2.0 * bed_vol_per_m / L_dep
 
     # Build the triangle into a scratch array first; this lets us apply
-    # Gaussian smoothing (Style 3) before depositing.
+    # Gaussian smoothing before depositing.
     h_profile = zeros(Float64, n_dep)
     for kshift in 0:(n_dep - 1)
         x_local = (kshift + 0.5) * dx
@@ -709,7 +682,7 @@ function _apply_triangular_deposit!(state::CshoreState, cfg::AeolianConfig,
         end
     end
 
-    # Optional Gaussian smoothing (DRT MorphologyResolving Style 3).
+    # Optional Gaussian smoothing.
     # Convolve with a discrete Gaussian truncated at ±3σ, then RESCALE
     # the result so the total area exactly matches the pre-smoothing
     # area. This guarantees mass conservation regardless of how the
@@ -741,10 +714,7 @@ function _apply_triangular_deposit!(state::CshoreState, cfg::AeolianConfig,
         end
     end
 
-    # Drain the per-fraction load. We don't currently distinguish per-fraction
-    # deposition cells; the bed_mass active-layer update at the next BC window
-    # will absorb the new bed surface composition. (Phase 2 hook: track
-    # per-fraction deposition explicitly for cleaner bed_mass accounting.)
+    # Drain the per-fraction load.
     @inbounds for k in 1:nf
         q_k[k] = 0.0
     end
@@ -810,19 +780,17 @@ Return the seaward index of the truly-dry beach (the first cell at or
 landward of CSHORE's runup line, plus an optional `runup_buffer`
 elevation offset). Returns 0 when no dry cells exist.
 
-Source: CSHORE's own wet/dry tracker, taken as fact (no Stockdon-style
-parametric formula on top):
+Source priority (CSHORE's own wet/dry tracker, taken as fact):
 
   • If `IOVER=1`: `state.jdry` — set by the wet/dry / overtopping march
-    (PROBWD wave-by-wave swash), gives the seaward edge of the truly
-    dry zone after accounting for swash uprush.
+    (wave-by-wave swash), gives the seaward edge of the truly dry zone
+    after accounting for swash uprush.
   • If `IOVER=0`: `state.jswl[l]` — the still-water-level crossing node.
-    The wet/dry march never runs in this mode, so SWL itself is the best
+    The wet/dry march never runs in this mode, so SWL is the best
     available runup proxy.
 
 `runup_buffer` (default 0) is an extra elevation buffer above the cell
-returned by the source above. For most users, leave it at 0 and trust
-the wave model.
+returned by the source above.
 """
 function _aeolian_runup_node(state::CshoreState, config::CshoreConfig,
                               l::Int, swl::Float64)

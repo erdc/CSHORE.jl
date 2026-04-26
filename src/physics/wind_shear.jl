@@ -8,9 +8,9 @@ smaller in the lee shadow (separation), and unchanged in the wet zone
 
 Two pieces:
 
-  1. **Kroy / Sauermann / Herrmann (2002) "minimal-model" perturbation**
-     (used by DUNA, Roelvink): an analytical Hilbert-transform of the
-     local bed slope plus a local-slope term:
+  1. **Kroy / Sauermann / Herrmann (2002) "minimal-model" perturbation**:
+     an analytical Hilbert-transform of the local bed slope plus a
+     local-slope term:
 
          τ/τ₀(x) = 1 + α [ H[∂z/∂x](x) + β · ∂z/∂x(x) ]
 
@@ -24,26 +24,23 @@ Two pieces:
      `WindShearConfig.kroy_solver`:
 
        :direct (default) — discrete real-space convolution, O(N²):
-           `H[f](x_i) ≈ (1/π) Σ_{j ≠ i} f(x_j) · dx / (x_i - x_j)`,
-         matching the DUNA `kroy.m` implementation. Runs in ms for
-         typical CSHORE grids (≤ ~500 nodes). Direct convolution has
-         no boundary artifacts since it never assumes periodicity.
+           `H[f](x_i) ≈ (1/π) Σ_{j ≠ i} f(x_j) · dx / (x_i - x_j)`.
+         Direct convolution has no boundary artifacts since it never
+         assumes periodicity.
 
        :fft — O(N log N) via the spectral identity that the Hilbert
          transform is multiplication by `−i · sign(k)` in Fourier
          space. Uses `FFTW.jl` (real-valued FFT). For high-resolution
-         decadal runs (N ≳ 500), this is materially faster. Comes with
-         a small caveat: zero-padded (non-periodic) FFT can introduce
-         edge ringing in the slope field. We mitigate by linearly
-         extending the input outside the domain before the FFT, which
-         removes the boundary discontinuity that drives Gibbs artifacts.
-         The default τ smoothing (`tau_smooth_sigma`, when used) is
-         identical for both methods.
+         decadal runs (N ≳ 500), this is materially faster. Zero-padded
+         (non-periodic) FFT can introduce edge ringing in the slope
+         field; we mitigate by linearly extending the input outside the
+         domain before the FFT, which removes the boundary discontinuity
+         that drives Gibbs artifacts.
 
-  2. **Lee separation mask** (used by both AeoLiS and DUNA): project a
-     constant-slope plane downwind of every landward-facing brink (where
-     the bed transitions from rising to falling). Cells under that plane
-     are inside the recirculation bubble; their τ is collapsed to 0.
+  2. **Lee separation mask**: project a constant-slope plane downwind of
+     every landward-facing brink (where the bed transitions from rising
+     to falling). Cells under that plane are inside the recirculation
+     bubble; their τ is collapsed to 0.
 
 The output `τ/τ₀(x)` is multiplied by the uniform u* in the aeolian
 kernel, giving a per-cell `u*(x) = u*_uniform · √(τ/τ₀)`.
@@ -113,8 +110,8 @@ end
 """
     _hilbert_direct(f) -> Vector
 
-Discrete Hilbert transform via direct O(N²) convolution. Matches the
-DUNA `kroy.m` implementation: `H[f](x_i) ≈ (1/π) · Σ_{j ≠ i} f(x_j) / (i − j)`
+Discrete Hilbert transform via direct O(N²) convolution:
+`H[f](x_i) ≈ (1/π) · Σ_{j ≠ i} f(x_j) / (i − j)`
 (the `dx` cancels because `(x_i - x_j) = (i-j)·dx` and we have a `dx`
 in the numerator from the Σ over cells).
 """
@@ -174,11 +171,8 @@ end
     aeolis_kroy_alpha_beta(L, z0; karman=0.4) -> (α, β)
 
 Compute Kroy 2002 self-consistent `(α, β)` from a feature length-scale
-`L` (m) and roughness `z0` (m). Mirrors AEOLIS's `Kroy2002` class
-(see `aeolis-python/aeolis/wind.py:605-625`).
-
-In dimensionless form with `Φ = L/z₀` and `φ = ℓ_inner/z₀`, the inner
-layer satisfies the implicit relation
+`L` (m) and roughness `z0` (m). In dimensionless form with `Φ = L/z₀`
+and `φ = ℓ_inner/z₀`, the inner layer satisfies the implicit relation
 
     φ · log(φ) = 2κ² · Φ
 
@@ -189,9 +183,8 @@ layer satisfies the implicit relation
     β = π / fact
 
 For typical coastal foredune scales (L ≈ 10–30 m, z₀ ≈ 1e-5–1e-4 m),
-`α ≈ 3–5` and `β ≈ 0.20–0.25`, very close to DUNA's calibrated
-hardcoded `(3.0, 0.2)`. The AEOLIS formulation gives a principled
-parameter dependence on the feature scale rather than a single
+`α ≈ 3–5` and `β ≈ 0.20–0.25`. The self-consistent formulation gives a
+principled parameter dependence on the feature scale rather than a single
 calibrated number, useful when running across very different dune
 geometries with the same model.
 """
@@ -340,13 +333,10 @@ end
 """
     apply_wet_mask!(zb_eff::Vector, swl::Float64)
 
-In-place: replace any cell where `zb_eff < swl` with `swl`. This is the
-"masking out bathymetry" step: submerged bars / scour holes don't enter
-the shear perturbation calculation, so the wind sees an effectively flat
-water surface at the SWL elevation over wet cells.
-
-(This is what DUNA does at `duna.m:113` — it passes `max(zb, zs)` to
-`kroy.m` rather than the raw bed.)
+In-place: replace any cell where `zb_eff < swl` with `swl`. Submerged
+bars and scour holes are excluded from the shear perturbation calculation
+so the wind sees an effectively flat water surface at the SWL elevation
+over wet cells.
 """
 function apply_wet_mask!(zb_eff::Vector{Float64}, swl::Float64)
     @inbounds for i in eachindex(zb_eff)
@@ -368,8 +358,8 @@ boolean `state.lee_zone` mask. Both are read by the aeolian kernel
 when computing local `u*(x) = u*_uniform · √(τ/τ₀)`.
 
 When `iwindshear == 0`, fills `tau_perturbation` with 1.0 and clears
-`lee_zone`, so downstream code sees the FORTRAN-parity uniform u*
-without needing to special-case anything.
+`lee_zone`, so downstream code sees a uniform u* without needing to
+special-case anything.
 """
 function compute_wind_shear!(state::CshoreState, config::CshoreConfig,
                               l::Int, swl::Float64;
@@ -398,10 +388,9 @@ function compute_wind_shear!(state::CshoreState, config::CshoreConfig,
 
     # Choose α, β based on shear_method.
     α, β = if cfg_ws.shear_method == :aeolis_kroy
-        # AEOLIS-style: self-consistent (α, β) from Kroy 2002 implicit
-        # solve. Roughness z0 is taken from the surface-D50 weighting
-        # (the same path the aeolian kernel uses), with a fallback to
-        # 2/30 · sediment.d50 if the active layer hasn't been populated.
+        # Self-consistent (α, β) from Kroy 2002 implicit solve. Roughness
+        # z0 is taken from the surface-D50 weighting (the same path the
+        # aeolian kernel uses), with a fallback to 2/30 · sediment.d50.
         nf = nfractions(config.multifraction)
         d50_local = if nf > 0
             d_k_sum = 0.0
@@ -419,7 +408,7 @@ function compute_wind_shear!(state::CshoreState, config::CshoreConfig,
         α_ae, β_ae = aeolis_kroy_alpha_beta(cfg_ws.aeolis_length_scale, z0)
         α_ae, β_ae
     else
-        # DUNA-style: hardcoded user-specified (α, β).
+        # User-specified (α, β).
         cfg_ws.kroy_alpha, cfg_ws.kroy_beta
     end
 

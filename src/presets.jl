@@ -2,8 +2,8 @@
 presets.jl — High-level helpers for common CSHORE setups.
 
 Reduces the typical 30+ lines of build_config boilerplate to 3-5 lines.
-Provides profile builders, sediment presets, NbS presets, wave forcing
-builders, and a single-function `quick_run` entry point.
+Provides profile builders, sediment presets, vegetation/structure presets,
+wave forcing builders, and a single-function `quick_run` entry point.
 ==============================================================================#
 
 # ============================================================================
@@ -272,7 +272,7 @@ function spatially_varying_fractions(x::Vector{Float64}, z::Vector{Float64},
 end
 
 # ============================================================================
-# NbS presets — return VegetationInput or profile modifications
+# Vegetation and structure presets — return VegetationInput or profile modifications
 # ============================================================================
 
 """
@@ -455,7 +455,7 @@ function _make_range_veg(x; x_start, x_end, cd, n, dia, ht,
 end
 
 # ============================================================================
-# Porous NbS — permeable revetments and gravel beaches
+# Porous layer presets — permeable revetments and gravel beaches
 # ============================================================================
 
 """
@@ -509,7 +509,7 @@ function nbs_gravel_revetment(x::Vector{Float64}, z::Vector{Float64};
 end
 
 # ============================================================================
-# Thermal NbS — interventions that modify the heat equation
+# Thermal intervention presets — permafrost management via the heat equation
 # ============================================================================
 
 """
@@ -756,7 +756,7 @@ Run a complete CSHORE simulation in one function call.
 # Waves
 `:constant`, `:storm`, `:seasonal`
 
-# NbS (vector of symbols, combined)
+# Vegetation / structures (vector of symbols, combined)
 `:eelgrass`, `:kelp`, `:beach_grass`, `:dune_grass`, `:log_jam`, `:breakwater`, `:nourishment`,
 `:gravel_revetment`, `:cobble_revetment`, `:rubble_mound`,
 `:thermosyphon`, `:sod_insulation`, `:snow`
@@ -808,7 +808,7 @@ function quick_run(;
     else error("Unknown waves: $waves")
     end
 
-    # 4. NbS
+    # 4. Vegetation / structures
     veg = nothing
     hardbottom_z = nothing
     iveg = 0
@@ -884,7 +884,7 @@ function quick_run(;
     end
 
     # 6. Build config and run
-    # Auto-set iperm if a porous NbS was selected
+    # Auto-set iperm if a porous revetment preset was selected
     if porous_cfg !== nothing; iperm = 1; end
     opts = OptionFlags(iprofl=1, iveg=iveg, idiss=idiss, iperm=iperm,
                         isedav=(hardbottom_z !== nothing || porous_z_vec !== nothing ? 1 : 0))

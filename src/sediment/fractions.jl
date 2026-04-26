@@ -1,15 +1,8 @@
 #==============================================================================
 fractions.jl — Per-fraction grain-size helpers.
 
-These are the multi-fraction additions not present in the FORTRAN. They are
-ported from the Python reference:
-  - _compute_fall_velocity         (cshore_python.py 1003-1018)
-  - _compute_critical_shields      (cshore_python.py 1438-1501)
-  - _compute_hiding_exposure_factor (cshore_python.py 1375-1436)
-
 Conventions:
-- `d` is grain diameter in **meters** throughout (not mm). The Python version
-  uses mm in the public API and converts internally; we use SI consistently.
+- `d` is grain diameter in **meters** throughout (not mm).
 ==============================================================================#
 
 """
@@ -22,8 +15,7 @@ Inputs:
 - `config`  : CshoreConfig — used for `sediment.sg` (specific gravity) and
               a hard-coded kinematic viscosity ν = 1e-6 m²/s (20°C water).
 
-Returns settling velocity (m/s). Ported from Python `_compute_fall_velocity`
-(cshore_python.py 1003-1018):
+Returns settling velocity (m/s).
 - Stokes drag for d_star < 1
 - Soulsby transitional formula for 1 ≤ d_star < 100
 - Turbulent drag for d_star ≥ 100
@@ -58,10 +50,7 @@ If `multifraction.use_size_dependent_shields` is `false`, returns the constant
 Otherwise uses the Soulsby 1997 fit:
     θ_cr = 0.30 / (1 + 1.2·d_*) + 0.055 · (1 − exp(−0.020·d_*))
 
-where d_* = d · ((s−1)g/ν²)^(1/3). See Python `_compute_critical_shields`
-(cshore_python.py 1438-1501).
-
-Ported from Python cshore_python.py:1438-1501.
+where d_* = d · ((s−1)g/ν²)^(1/3).
 """
 function critical_shields(d::Float64, config::CshoreConfig)
     if !config.multifraction.use_size_dependent_shields
@@ -79,9 +68,8 @@ end
 Egiazaroff-style or Ashida-Michiue hiding-exposure correction for mixed-size
 beds. Returns a multiplier on θ_cr for fraction `k`.
 
-Ported from Python `_compute_hiding_exposure_factor` (cshore_python.py
-1375-1436). Disabled by default when `use_size_dependent_shields=true`
-to avoid double-counting size dependence (the Shields curve already has it).
+Disabled by default when `use_size_dependent_shields=true` to avoid
+double-counting size dependence (the Shields curve already has it).
 
 Fine grains (d_k/d_mean < 0.4) hide below coarse ones and are harder to move;
 coarse grains are more exposed and easier to move — but the sign convention
@@ -110,8 +98,7 @@ Per-fraction suspended-sediment adaptation time.
 
     T_adapt_k = h / w_s(d_k)
 
-clipped to [5, 500] seconds and scaled by `tadapt_multiplier`. Ported from
-Python `_compute_grainsize_dependent_tadapt` (cshore_python.py 1118-1159).
+clipped to [5, 500] seconds and scaled by `tadapt_multiplier`.
 """
 function grainsize_tadapt(d::Float64, h::Float64, config::CshoreConfig)
     ws = fall_velocity(d, config)

@@ -1,8 +1,7 @@
 #==============================================================================
 state.jl — Mutable simulation state.
 
-Each field maps to a FORTRAN COMMON block entry from CSHORE_USACE_hardbottom.f
-(lines 145-206). Field names follow FORTRAN conventions for traceability.
+Field names follow FORTRAN conventions for traceability.
 Multi-fraction arrays (`bed_mass`, `ps`, `pb`, `qbx`, `qsx`, `concentration`)
 have a trailing fraction dimension `k` even in single-grain mode (nf=1).
 ==============================================================================#
@@ -21,7 +20,7 @@ mutated in-place by the time loop. Shape conventions:
 - 3D (nx, nlayers, nf): `bed_mass` — the multifraction bed composition.
 """
 mutable struct CshoreState
-    # ----- /BPROFL/ discretized bathymetry (line 155-156) -----
+    # ----- /BPROFL/ discretized bathymetry -----
     xb::Vector{Float64}          # (nn,) x-coordinates (shared across lines)
     zb::Matrix{Float64}          # (nn, nl) bed elevation — updated directly by
                                  # update_bed_composition! (mass-is-primary, but
@@ -38,14 +37,14 @@ mutable struct CshoreState
     jmax::Vector{Int}            # (nl,) max wet node index per line
     jswl::Vector{Int}            # (nl,) SWL intersection node
 
-    # ----- /PREDIC/ wave variables (line 152) -----
+    # ----- /PREDIC/ wave variables -----
     hrms::Vector{Float64}        # (nn,)
     sigma::Vector{Float64}
     h::Vector{Float64}           # total depth (swl + setup - zb)
     wsetup::Vector{Float64}
     sigsta::Vector{Float64}
 
-    # ----- /LINEAR/ linear wave (line 158-159) + /PERIOD/ WT(NN) (line 148) -----
+    # ----- /LINEAR/ linear wave + /PERIOD/ -----
     wkp::Float64                 # offshore wavenumber (scalar)
     cp::Vector{Float64}          # (nn,) phase speed
     wn::Vector{Float64}          # (nn,) Cg/Cp
@@ -56,12 +55,12 @@ mutable struct CshoreState
     fsx::Float64; fsy::Float64; fe::Float64
     qwx::Float64; qwy::Float64
 
-    # ----- /FRICTN/ friction (line 160) -----
+    # ----- /FRICTN/ friction -----
     gbx::Vector{Float64}
     gby::Vector{Float64}
     gf::Vector{Float64}
 
-    # ----- /WBREAK/ wave breaking (line 161) -----
+    # ----- /WBREAK/ wave breaking -----
     qbreak::Vector{Float64}
     dbsta::Vector{Float64}
     abreak::Vector{Float64}
@@ -74,28 +73,28 @@ mutable struct CshoreState
     skewness::Vector{Float64}   # (nn,) Sk in [-0.86, 0.86]
     asymmetry::Vector{Float64}  # (nn,) As in [-0.86, 0.86]
 
-    # ----- /CRSMOM/ + /LOGMOM/ + /ENERGY/ (163-165) -----
+    # ----- /CRSMOM/ + /LOGMOM/ + /ENERGY/ -----
     sxxsta::Vector{Float64}; tbxsta::Vector{Float64}
     sxysta::Vector{Float64}; tbysta::Vector{Float64}
     # ----- /WIND/ wind shear stress (per BC window) -----
     twxsta::Float64             # wind stress x-component (ρ_air/ρ_w · Cd · W10² · cos(θ) / g)
     twysta::Float64             # wind stress y-component (ρ_air/ρ_w · Cd · W10² · sin(θ) / g)
     efsta::Vector{Float64};  dfsta::Vector{Float64}
-    dvegsta::Vector{Float64}  # /VEGDISS/ line 162
+    dvegsta::Vector{Float64}  # /VEGDISS/
 
-    # ----- /VELOCY/ horizontal velocities (line 167-168) -----
+    # ----- /VELOCY/ horizontal velocities -----
     umean::Vector{Float64}; ustd::Vector{Float64}; usta::Vector{Float64}
     vmean::Vector{Float64}; vstd::Vector{Float64}; vsta::Vector{Float64}
 
-    # ----- /RUNUP/ (line 166) -----
+    # ----- /RUNUP/ -----
     xr::Float64; zr::Float64; ssp::Float64; jr::Int
 
-    # ----- /ROLLER/ (line 176) -----
+    # ----- /ROLLER/ -----
     rbzero::Float64
     rbeta::Vector{Float64}; rq::Vector{Float64}
     rx::Vector{Float64}; ry::Vector{Float64}; re::Vector{Float64}
 
-    # ----- /SEDOUT/ sediment output — PER-FRACTION (line 171-172) -----
+    # ----- /SEDOUT/ sediment output — PER-FRACTION -----
     ps::Matrix{Float64}          # (nn, nf) suspension probability
     vs::Matrix{Float64}          # (nn, nf) suspended volume
     pb::Matrix{Float64}          # (nn, nf) bedload probability
@@ -108,7 +107,7 @@ mutable struct CshoreState
     q::Matrix{Float64}           # (nn, nf) per-fraction total transport (qbx+qsx)/sporo1
     q_total::Vector{Float64}     # (nn,) summed over fractions, smoothed — feeds CHANGE
 
-    # ----- /SEDVOL/ cumulative volumes per line (line 173-174) -----
+    # ----- /SEDVOL/ cumulative volumes per line -----
     vbx::Matrix{Float64}         # (nn, nl)
     vsx::Matrix{Float64}
     vby::Matrix{Float64}
@@ -116,11 +115,11 @@ mutable struct CshoreState
     vy::Matrix{Float64}
     dzx::Matrix{Float64}
 
-    # ----- /PROCOM/ morph bookkeeping (line 175) -----
+    # ----- /PROCOM/ morph bookkeeping -----
     delt::Float64
     delzb::Matrix{Float64}       # (nn, nl)
 
-    # ----- /POROUS/ porous flow state (line 177-179) -----
+    # ----- /POROUS/ porous flow state -----
     zp::Matrix{Float64}          # (nn, nl)
     hp::Matrix{Float64}
     upmean::Vector{Float64}
@@ -156,7 +155,7 @@ mutable struct CshoreState
     # ----- Vegetation uprooting state (IVEG=1,3 and IPROFL=1) -----
     # Dynamic canopy height that evolves with bed change. Initially copied
     # from VegetationInput.vegh; shrinks when bed buries vegetation,
-    # zeroed when roots are exposed. FORTRAN /VEGETA/ VEGH, UPROOT.
+    # zeroed when roots are exposed.
     vegh::Matrix{Float64}        # (nn, nl) effective canopy height above current bed
     vegzd::Matrix{Float64}       # (nn, nl) fixed upper elevation (zb0 + vegh_initial)
     vegzr::Matrix{Float64}       # (nn, nl) fixed lower elevation (zb0 - vegrh/vegrd)
@@ -221,12 +220,12 @@ mutable struct CshoreState
     vmean_prev::Vector{Float64}    # (nn,) vmean from the previous outer
                                    # iteration of transform_waves!
 
-    # ----- /OVERTF/ overtopping (line 180) -----
+    # ----- /OVERTF/ overtopping -----
     qo::Vector{Float64}          # (nl,) overtopping rate per line
     qotf::Float64; sprate::Float64; slpot::Float64
     jcrest::Vector{Int}          # (nl,) crest node per line
 
-    # ----- /SWASHY/ wet/dry swash (line 185-187) -----
+    # ----- /SWASHY/ wet/dry swash -----
     pwet::Vector{Float64}
     uswd::Vector{Float64}; hwd::Vector{Float64}; sigwd::Vector{Float64}
     umeawd::Vector{Float64}; ustdwd::Vector{Float64}
@@ -235,7 +234,7 @@ mutable struct CshoreState
     h1::Float64
     jwd::Int; jdry::Int
 
-    # ----- Multifraction bed composition (NEW — not in FORTRAN) -----
+    # ----- Multifraction bed composition -----
     bed_mass::Array{Float64,3}   # (nn, nlayers, nf) kg/m²
     thlyr::Matrix{Float64}       # (nn, nlayers)
     concentration::Matrix{Float64}  # (nn, nf)
@@ -248,14 +247,14 @@ mutable struct CshoreState
     tadapt_fractions::Vector{Float64}   # (nf,) adaptation time
     theta_cr_fractions::Vector{Float64} # (nf,) critical Shields per fraction
 
-    # ----- /SERIES/ time-series accumulators (line 192) -----
+    # ----- /SERIES/ time-series accumulators -----
     tsqo::Vector{Float64}; tsqbx::Vector{Float64}; tsqsx::Vector{Float64}
 
     # ----- Current step bookkeeping -----
     time::Float64
     itime::Int
 
-    # Assertion flag — enforces BUG FIX #24 (supply factor applied once per step)
+    # Enforces that the supply factor is applied exactly once per step
     supply_factor_applied::Bool
 
     # ----- Thermal / permafrost submodel (optional) -----
@@ -441,18 +440,17 @@ function initialize_state(config::CshoreConfig)
     # When `use_size_dependent_shields` is true (default, physically
     # correct for graded beds), this uses the Soulsby (1997) curve which
     # varies with d_k. When false, it falls back to the constant
-    # `config.sediment.shield` (FORTRAN single-grain behavior with
-    # SHIELD=0.05 for all fractions).
+    # `config.sediment.shield` (single-grain behavior with SHIELD=0.05
+    # for all fractions).
     #
     # `gsd50s_fractions[k]` — velocity² representing the critical shear
-    # stress for fraction k, per FORTRAN SUBROUTINE INPUT line 1736:
-    # `(s-1)*g*d_k*θ_cr_k`. For single-grain FORTRAN parity, the FORTRAN
-    # uses a CONSTANT 0.05; for multifraction physical correctness we
-    # use the per-fraction Soulsby value. SEDTRA uses `rb_k =
-    # sqrt(gsd50s_k/fb2)/ustd` as the grain-specific initiation parameter,
-    # so per-fraction `θ_cr_k` gives per-fraction threshold behavior —
-    # this is what produces the grain-size discrimination in the surf
-    # zone that the FORTRAN single-grain formula loses.
+    # stress for fraction k: `(s-1)*g*d_k*θ_cr_k`. For single-grain
+    # parity, FORTRAN uses a constant 0.05; for multifraction physical
+    # correctness we use the per-fraction Soulsby value. SEDTRA uses
+    # `rb_k = sqrt(gsd50s_k/fb2)/ustd` as the grain-specific initiation
+    # parameter, so per-fraction `θ_cr_k` gives per-fraction threshold
+    # behavior — this is what produces grain-size discrimination in the
+    # surf zone that the single-grain formula loses.
     s = config.sediment.sg
     for k in 1:nf
         d_k = config.multifraction.grain_sizes[k]
@@ -470,11 +468,7 @@ end
 
 Populate `state.zb`, `state.xb`, `state.fb2` from `config.bathymetry` by
 interpolating raw input points onto the uniform grid. Mirrors FORTRAN
-SUBROUTINE BOTTOM (lines 2271-2559).
-
-NOTE: Current implementation is a simple linear interpolation. The FORTRAN
-version has special handling for sloped porous beds and hardbottom clamping
-that should be ported in Phase 1.4.
+SUBROUTINE BOTTOM.
 """
 function apply_initial_bathymetry!(state::CshoreState, config::CshoreConfig)
     dx = config.grid.dx
@@ -526,7 +520,6 @@ function apply_initial_bathymetry!(state::CshoreState, config::CshoreConfig)
     # Initialize bed_mass from initial fractions
     init_bed_mass!(state, config)
 
-    # EROSON initialization (IPROFL=2 or ICLAY=1)
     # ZB0: initial bed surface (used by IPROFL=2 to compute cumulative erosion)
     if config.options.iprofl >= 1
         @inbounds for l in 1:config.options.iline, j in 1:state.jmax[l]
