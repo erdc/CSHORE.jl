@@ -13,8 +13,8 @@ function cshore_jl(varargin)
 %
 % FUNCTION REFERENCE (also callable as standalone functions at bottom of file)
 %   cshore_jl_run(toml_file, opts)        run a .cshore TOML configuration
-%   cshore_infile_to_toml(infile, toml)   convert FORTRAN infile → TOML
-%   cshore_read_nc(nc_file)               read NetCDF output → struct
+%   cshore_infile_to_toml(infile, toml)   convert FORTRAN infile -> TOML
+%   cshore_read_nc(nc_file)               read NetCDF output -> struct
 %   cshore_benchmark_erdc(opts)           run ERDC testbed benchmark suite
 %   cshore_example_standard(opts)         standard single-fraction run
 %   cshore_example_multifraction(opts)    multi-grain-size run with sorting
@@ -32,7 +32,7 @@ function cshore_jl(varargin)
 %   opts.verbose        true/false print progress   (default: true)
 %
 % REQUIREMENTS
-%   - Julia ≥ 1.9 with CSHORE.jl installed, or a compiled CSHORE.jl executable
+%   - Julia >= 1.9 with CSHORE.jl installed, or a compiled CSHORE.jl executable
 %   - MATLAB netcdf functions (built-in since R2012b)
 %
 % See also: cshore_jl_run, cshore_infile_to_toml, cshore_read_nc
@@ -44,15 +44,15 @@ function cshore_jl(varargin)
     end
     extra = varargin(2:end);
 
-    opts = _default_opts();
+    opts = default_opts();
     if ~isempty(extra) && isstruct(extra{end})
-        opts = _merge_opts(opts, extra{end});
+        opts = merge_opts(opts, extra{end});
         extra = extra(1:end-1);
     end
 
     switch lower(mode)
         case 'demo'
-            fprintf('\n=== CSHORE.jl MATLAB interface — running all examples ===\n\n');
+            fprintf('\n=== CSHORE.jl MATLAB interface -- running all examples ===\n\n');
             cshore_example_standard(opts);
             cshore_example_multifraction(opts);
             cshore_example_provenance(opts);
@@ -99,19 +99,19 @@ function result = cshore_jl_run(toml_file, opts)
 %   The output NetCDF is written to the same directory as toml_file unless
 %   opts.outdir is set.
 
-    if nargin < 2; opts = _default_opts(); end
+    if nargin < 2; opts = default_opts(); end
 
     [toml_dir, toml_base] = fileparts(toml_file);
     if isempty(toml_dir); toml_dir = pwd; end
-    outdir = _ensure_dir(opts.outdir, toml_dir);
+    outdir = ensure_dir(opts.outdir, toml_dir);
     nc_file = fullfile(outdir, [toml_base '_out.nc']);
 
     % Write the Julia runner script that reads the TOML and saves NetCDF
     runner_jl = fullfile(outdir, [toml_base '_runner.jl']);
-    _write_julia_runner(runner_jl, toml_file, nc_file);
+    write_julia_runner(runner_jl, toml_file, nc_file);
 
     % Execute
-    _julia_exec(runner_jl, opts);
+    julia_exec(runner_jl, opts);
 
     % Read output
     if ~exist(nc_file, 'file')
@@ -122,12 +122,12 @@ function result = cshore_jl_run(toml_file, opts)
     result.toml_file = toml_file;
 
     if opts.verbose
-        fprintf('  → output: %s\n', nc_file);
+        fprintf('  -> output: %s\n', nc_file);
     end
 end
 
 % =========================================================================
-%  INFILE → TOML CONVERTER
+%  INFILE -> TOML CONVERTER
 % =========================================================================
 
 function toml_path = cshore_infile_to_toml(infile_path, toml_path, opts)
@@ -150,7 +150,7 @@ function toml_path = cshore_infile_to_toml(infile_path, toml_path, opts)
     if nargin < 3; opts = _default_opts(); end
 
     if opts.verbose
-        fprintf('Converting infile: %s\n  → %s\n', infile_path, toml_path);
+        fprintf('Converting infile: %s\n  -> %s\n', infile_path, toml_path);
     end
 
     p = _parse_infile(infile_path);
@@ -300,7 +300,7 @@ function p = _parse_infile(path)
         if pos <= length(tokens); pos = pos + 1; end  % consume \n
     end
 
-    % ── Flags (mirrors FORTRAN INPUT lines) ─────────────────────────────
+    % -- Flags (mirrors FORTRAN INPUT lines) -----------------------------
     p.iline   = nexti();
     p.iprofl  = nexti();
     p.isedav  = nexti();
@@ -320,19 +320,19 @@ function p = _parse_infile(path)
     p.ismooth = nexti();
     p.iasym   = nexti();
 
-    % ── Grid ─────────────────────────────────────────────────────────────
+    % -- Grid -------------------------------------------------------------
     p.dx     = nextf();
     p.gamma  = nextf();
     p.sismax = nextf();
     p.eps1   = nextf();
     p.eps2   = nextf();
 
-    % ── Sediment (only if iprofl ≥ 1) ────────────────────────────────────
+    % -- Sediment (only if iprofl >= 1) ------------------------------------
     p.d50    = NaN; p.sg = 2.65; p.sporo = 0.4;
     p.shield = 0.05; p.blp = 2e-3; p.tanphi = 0.63;
     p.effb   = 0.005; p.efff = 0.005; p.slp = 0.2; p.slpot = 0.1;
     if p.iprofl >= 1
-        p.d50    = nextf() * 1e-3;   % infile in mm → convert to m
+        p.d50    = nextf() * 1e-3;   % infile in mm -> convert to m
         p.sg     = nextf();
         p.sporo  = nextf();
         p.shield = nextf();
@@ -344,13 +344,13 @@ function p = _parse_infile(path)
         p.slpot  = nextf();
     end
 
-    % ── Overtopping crest height ──────────────────────────────────────────
+    % -- Overtopping crest height ------------------------------------------
     p.rwh = NaN;
     if p.iover == 1
         p.rwh = nextf();
     end
 
-    % ── Wave boundary conditions ──────────────────────────────────────────
+    % -- Wave boundary conditions ------------------------------------------
     nw = p.nwave;
     p.timebc = zeros(nw, 1);
     p.hrmsbc = zeros(nw, 1);
@@ -392,7 +392,7 @@ function p = _parse_infile(path)
         end
     end
 
-    % ── Bathymetry ────────────────────────────────────────────────────────
+    % -- Bathymetry --------------------------------------------------------
     nb = nexti();
     p.x  = zeros(nb, 1);
     p.z  = zeros(nb, 1);
@@ -423,7 +423,7 @@ function p = _parse_infile(path)
         p.fw_scalar = median(fw_vals);
     end
 
-    % ── Clay / dike layers (if present) ──────────────────────────────────
+    % -- Clay / dike layers (if present) ----------------------------------
     p.iclay = 0;
     % (Additional optional blocks for ICLAY, vegetation, etc. are omitted;
     %  the TOML converter will use defaults for features not in the infile.)
@@ -466,22 +466,22 @@ function s = cshore_read_nc(nc_file)
 %   Fields always present:
 %     s.x         cross-shore coordinate (m)            [nx]
 %     s.time      simulation time (s)                   [nt]
-%     s.zb        bed elevation (m)                     [nx × nt]
-%     s.hrms      RMS wave height (m)                   [nx × nt]
-%     s.h         water depth (m)                       [nx × nt]
-%     s.wsetup    wave setup (m)                        [nx × nt]
-%     s.umean     mean cross-shore velocity (m/s)       [nx × nt]
-%     s.ustd      RMS orbital velocity (m/s)            [nx × nt]
-%     s.qbreak    wave breaking probability             [nx × nt]
-%     s.q_total   total volumetric transport (m²/s)     [nx × nt]
+%     s.zb        bed elevation (m)                     [nx x nt]
+%     s.hrms      RMS wave height (m)                   [nx x nt]
+%     s.h         water depth (m)                       [nx x nt]
+%     s.wsetup    wave setup (m)                        [nx x nt]
+%     s.umean     mean cross-shore velocity (m/s)       [nx x nt]
+%     s.ustd      RMS orbital velocity (m/s)            [nx x nt]
+%     s.qbreak    wave breaking probability             [nx x nt]
+%     s.q_total   total volumetric transport (m^2/s)     [nx x nt]
 %
 %   Additional fields if present in file:
-%     s.qbx       per-fraction bedload (m²/s)           [nx × nt × nf]
-%     s.qsx       per-fraction suspended load (m²/s)    [nx × nt × nf]
-%     s.bed_mass  bed layer mass (kg/m²)                [nx × nt × nlayers × nf]
-%     s.d50_surface  surface median grain size (m)      [nx × nt]
-%     s.ALT       active-layer thickness (m)            [nx × nt]
-%     s.zb_hard   hardbottom elevation (m)              [nx × nt]
+%     s.qbx       per-fraction bedload (m^2/s)           [nx x nt x nf]
+%     s.qsx       per-fraction suspended load (m^2/s)    [nx x nt x nf]
+%     s.bed_mass  bed layer mass (kg/m^2)                [nx x nt x nlayers x nf]
+%     s.d50_surface  surface median grain size (m)      [nx x nt]
+%     s.ALT       active-layer thickness (m)            [nx x nt]
+%     s.zb_hard   hardbottom elevation (m)              [nx x nt]
 
     vars_1d = {'x', 'time'};
     vars_2d = {'zb', 'hrms', 'h', 'wsetup', 'sigma', 'umean', 'ustd', ...
@@ -527,7 +527,7 @@ function s = cshore_read_nc(nc_file)
 end
 
 % =========================================================================
-%  BENCHMARK RUNNER — ERDC USACE TESTBED
+%  BENCHMARK RUNNER -- ERDC USACE TESTBED
 % =========================================================================
 
 function results = cshore_benchmark_erdc(opts)
@@ -560,7 +560,7 @@ function results = cshore_benchmark_erdc(opts)
         'lstf',           'LSTF laboratory',          0.0;
     };
 
-    fprintf('\nERDC USACE testbed — MATLAB/Julia vs FORTRAN CSHORE_USACE\n');
+    fprintf('\nERDC USACE testbed -- MATLAB/Julia vs FORTRAN CSHORE_USACE\n');
     fprintf('%s\n', repmat('=', 1, 72));
     fprintf('  %-28s  %8s  %8s  %8s  %8s\n', 'Case', 'Hrms(m)', 'setup(m)', ...
             'dzb(m)', 'umean(m/s)');
@@ -602,7 +602,7 @@ function results = cshore_benchmark_erdc(opts)
             ft_zb     = ref_ob(:, 2);
             ft_umean  = ref_ox(:, 2);
 
-            % Initial bed for Δzb comparison
+            % Initial bed for deltazb comparison
             p = _parse_infile(infile);
             zb0_interp = interp1(p.x, p.z, sim.x, 'linear', 'extrap');
 
@@ -678,7 +678,7 @@ function result = cshore_example_standard(opts)
     result = cshore_jl_run(toml, opts);
 
     if opts.plot
-        _plot_standard(result, 'Standard planar beach — 1 day');
+        _plot_standard(result, 'Standard planar beach -- 1 day');
     end
 end
 
@@ -725,7 +725,7 @@ function result = cshore_example_multifraction(opts)
     s = _set(s, 'bathymetry.file', 'bathy.csv');
     s = _set(s, 'boundary.bc_file', 'waves.csv');
 
-    % Multifraction block — key new capability
+    % Multifraction block -- key new capability
     s = _set(s, 'multifraction.grain_sizes',    [0.15e-3, 0.25e-3, 0.50e-3]);
     s = _set(s, 'multifraction.initial_fractions', [0.3, 0.5, 0.2]);
     s = _set(s, 'multifraction.fractions_file', 'fractions.csv');
@@ -740,7 +740,7 @@ function result = cshore_example_multifraction(opts)
     result = cshore_jl_run(toml, opts);
 
     if opts.plot
-        _plot_multifraction(result, 'Multifraction — 3 grain sizes, 7 days');
+        _plot_multifraction(result, 'Multifraction -- 3 grain sizes, 7 days');
     end
 end
 
@@ -768,7 +768,7 @@ function result = cshore_example_provenance(opts)
     _write_csv(fullfile(outdir, 'waves.csv'), {'time','hrms','tp','swl'}, ...
                [t, ones(nt,1), 8*ones(nt,1), zeros(nt,1)]);
 
-    % Provenance: label offshore (x < 200 m) and nearshore (x ≥ 200 m)
+    % Provenance: label offshore (x < 200 m) and nearshore (x >= 200 m)
     % The source mask is written as a CSV: one column per source region,
     % 1 where that node belongs to the region, 0 elsewhere.
     src = zeros(length(x), 2);
@@ -783,7 +783,7 @@ function result = cshore_example_provenance(opts)
     s = _set(s, 'bathymetry.file', 'bathy.csv');
     s = _set(s, 'boundary.bc_file', 'waves.csv');
 
-    % Provenance block — pass mask and source names to the Julia runner
+    % Provenance block -- pass mask and source names to the Julia runner
     s = _set(s, 'provenance.active',       true);
     s = _set(s, 'provenance.source_file',  'provenance_mask.csv');
     s = _set(s, 'provenance.source_names', {'offshore', 'nearshore'});
@@ -792,7 +792,7 @@ function result = cshore_example_provenance(opts)
     result = cshore_jl_run(toml, opts);
 
     if opts.plot && isfield(result, 'bed_mass_source')
-        _plot_provenance(result, 'Provenance — offshore vs nearshore mixing');
+        _plot_provenance(result, 'Provenance -- offshore vs nearshore mixing');
     end
 end
 
@@ -802,7 +802,7 @@ function result = cshore_example_thermal(opts)
 % Simulates a 30-day summer thaw event on an ice-rich bluff. Demonstrates:
 %   - [thermal] TOML section: heat equation parameters, initial T profile
 %   - thermal_bc_file: time series of T_air, T_water driving the column model
-%   - zb_hard evolution driven by active-layer thickening (ALT deepens → hardbottom lowers)
+%   - zb_hard evolution driven by active-layer thickening (ALT deepens -> hardbottom lowers)
 %   - [diffusion] section: slope-dependent hillslope diffusion gated by ALT
 %   - options.isedav = 1: hardbottom supply limitation in wave transport
 
@@ -821,12 +821,12 @@ function result = cshore_example_thermal(opts)
     z_bluff = linspace(0.5, 6, length(x_bluff))';
     z = [z_shelf; z_bluff];
 
-    % Thermal forcing: warm summer (T_air peaks at +12°C, T_water at +5°C)
+    % Thermal forcing: warm summer (T_air peaks at +12 degC, T_water at +5 degC)
     days = 30;
     nt   = days + 1;
     t    = linspace(0, days*86400, nt)';
-    T_air   = 6 + 6 * sin(pi * (0:days)' / days);   % 0→12→0 °C arc
-    T_water = 2 + 3 * sin(pi * (0:days)' / days);   % 2→5→2 °C arc
+    T_air   = 6 + 6 * sin(pi * (0:days)' / days);   % 0->12->0  degC arc
+    T_water = 2 + 3 * sin(pi * (0:days)' / days);   % 2->5->2  degC arc
 
     _write_csv(fullfile(outdir, 'bathy.csv'), {'x','z'}, [x, z]);
     _write_csv(fullfile(outdir, 'waves.csv'), {'time','hrms','tp','swl'}, ...
@@ -853,7 +853,7 @@ function result = cshore_example_thermal(opts)
     s = _set(s, 'thermal.k_thawed',   0.8);
     s = _set(s, 'thermal.thermal_bc_file', 'thermal_bc.csv');
 
-    % Hillslope diffusion (thermally gated — only active where thawed)
+    % Hillslope diffusion (thermally gated -- only active where thawed)
     s = _set(s, 'diffusion.active',          true);
     s = _set(s, 'diffusion.D_base',          0.1);
     s = _set(s, 'diffusion.thermal_control', true);
@@ -863,7 +863,7 @@ function result = cshore_example_thermal(opts)
     result = cshore_jl_run(toml, opts);
 
     if opts.plot
-        _plot_thermal(result, 'Arctic permafrost — 30-day summer thaw');
+        _plot_thermal(result, 'Arctic permafrost -- 30-day summer thaw');
     end
 end
 
@@ -935,7 +935,7 @@ function result = cshore_example_aeolian(opts)
     result = cshore_jl_run(toml, opts);
 
     if opts.plot
-        _plot_aeolian(result, 'Aeolian dune growth — 1-year seasonal cycle');
+        _plot_aeolian(result, 'Aeolian dune growth -- 1-year seasonal cycle');
     end
 end
 
@@ -956,7 +956,7 @@ function result = cshore_example_arctic_combined(opts)
     _ensure_dir(outdir);
     toml = fullfile(outdir, 'arctic.cshore');
 
-    % Barrier island profile: lagoon → beach → berm → dune
+    % Barrier island profile: lagoon -> beach -> berm -> dune
     x = (0:2:400)';
     z = zeros(length(x), 1);
     for i = 1:length(x)
@@ -976,7 +976,7 @@ function result = cshore_example_arctic_combined(opts)
     hrms   = 0.6 + 0.3*sin(phase);
     tp     = 6   + 2*sin(phase);
     swl    = 0.3*sin(phase*2);     % semi-diurnal tide proxy
-    T_air  = -2  + 8*sin(phase);   % spring thaw arc: -2 to +6 °C
+    T_air  = -2  + 8*sin(phase);   % spring thaw arc: -2 to +6  degC
     T_water = 0  + 3*sin(phase);
     w10    = 5   + 3*cos(phase);
     wangle = 15 * ones(nt, 1);
@@ -1035,7 +1035,7 @@ function result = cshore_example_arctic_combined(opts)
     result = cshore_jl_run(toml, opts);
 
     if opts.plot
-        _plot_arctic(result, 'Arctic barrier island — thermal + aeolian + multifraction, 60 days');
+        _plot_arctic(result, 'Arctic barrier island -- thermal + aeolian + multifraction, 60 days');
     end
 end
 
@@ -1092,14 +1092,14 @@ function _plot_multifraction(r, ttl)
             plot(r.x, r.qbx(:, end, k), 'Color', colors(k,:), 'LineWidth', 1.5, ...
                  'DisplayName', labels{min(k,length(labels))});
         end
-        legend; xlabel('x (m)'); ylabel('q_{bx} (m²/s)'); title('Bedload by fraction');
+        legend; xlabel('x (m)'); ylabel('q_{bx} (m^2/s)'); title('Bedload by fraction');
 
         nexttile; hold on; grid on;
         for k = 1:nf
             plot(r.x, r.qsx(:, end, k), 'Color', colors(k,:), 'LineWidth', 1.5, ...
                  'DisplayName', labels{min(k,length(labels))});
         end
-        legend; xlabel('x (m)'); ylabel('q_{sx} (m²/s)'); title('Suspended load by fraction');
+        legend; xlabel('x (m)'); ylabel('q_{sx} (m^2/s)'); title('Suspended load by fraction');
     end
 
     sgtitle(ttl);
@@ -1234,7 +1234,7 @@ function _write_julia_runner(runner_path, toml_file, nc_file)
 % Write a minimal Julia script that reads a .cshore TOML and saves NetCDF.
 
     fid = fopen(runner_path, 'w');
-    fprintf(fid, '# Auto-generated by cshore_jl.m — do not edit\n');
+    fprintf(fid, '# Auto-generated by cshore_jl.m -- do not edit\n');
     fprintf(fid, 'using CSHORE\n\n');
 
     % Provenance: check TOML for provenance block and pass if present
@@ -1325,7 +1325,7 @@ function s = _toml_struct()
 end
 
 function s = _set(s, dotpath, val)
-% Set a nested field using dot notation ('section.field' → s.section.field).
+% Set a nested field using dot notation ('section.field' -> s.section.field).
     parts = strsplit(dotpath, '.');
     if length(parts) == 1
         s.(parts{1}) = val;
