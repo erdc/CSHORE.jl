@@ -1,5 +1,5 @@
-function cshore_jl(varargin)
-% CSHORE_JL  MATLAB interface to CSHORE.jl.
+function cshorejl(varargin)
+% CSHOREJL  MATLAB interface to CSHORE.jl.
 %
 % Converts FORTRAN .infile format to CSHORE.jl native TOML, drives the Julia
 % model (directly via the Julia CLI or via a compiled executable), reads
@@ -7,26 +7,26 @@ function cshore_jl(varargin)
 % extended physics.
 %
 % QUICK START
-%   cshore_jl('demo')                    % run all built-in examples
-%   cshore_jl('benchmark')               % run ERDC USACE testbed
-%   cshore_jl('convert', 'mycase/infile')% convert a FORTRAN infile to .cshore
+%   cshorejl('demo')                    % run all built-in examples
+%   cshorejl('benchmark')               % run ERDC USACE testbed
+%   cshorejl('convert', 'mycase/infile')% convert a FORTRAN infile to .cshore
 %
 % FUNCTION REFERENCE (also callable as standalone functions at bottom of file)
-%   cshore_jl_run(toml_file, opts)        run a .cshore TOML configuration
-%   cshore_infile_to_toml(infile, toml)   convert FORTRAN infile -> TOML
-%   cshore_read_nc(nc_file)               read NetCDF output -> struct
-%   cshore_benchmark_erdc(opts)           run ERDC testbed benchmark suite
-%   cshore_example_standard(opts)         standard single-fraction run
-%   cshore_example_multifraction(opts)    multi-grain-size run with sorting
-%   cshore_example_provenance(opts)       sediment provenance tracking
-%   cshore_example_thermal(opts)          permafrost / Arctic coast
-%   cshore_example_aeolian(opts)          wind-driven aeolian transport
-%   cshore_example_arctic_combined(opts)  aeolian + thermal + diffusion
+%   cshorejlrun(tomlfile, opts)        run a .cshore TOML configuration
+%   cshoreinfiletotoml(infile, toml)   convert FORTRAN infile -> TOML
+%   cshorereadnc(ncfile)               read NetCDF output -> struct
+%   cshorebenchmarkerdc(opts)           run ERDC testbed benchmark suite
+%   cshoreexamplestandard(opts)         standard single-fraction run
+%   cshoreexamplemultifraction(opts)    multi-grain-size run with sorting
+%   cshoreexampleprovenance(opts)       sediment provenance tracking
+%   cshoreexamplethermal(opts)          permafrost / Arctic coast
+%   cshoreexampleaeolian(opts)          wind-driven aeolian transport
+%   cshoreexamplearcticcombined(opts)  aeolian + thermal + diffusion
 %
 % OPTIONS STRUCT (pass as last argument to any function)
-%   opts.julia_exe      path to julia binary        (default: 'julia')
-%   opts.julia_project  --project= path             (default: auto-detect)
-%   opts.exe            path to compiled executable (overrides julia_exe)
+%   opts.juliaexe      path to julia binary        (default: 'julia')
+%   opts.juliaproject  --project= path             (default: auto-detect)
+%   opts.exe            path to compiled executable (overrides juliaexe)
 %   opts.outdir         output directory            (default: tempdir)
 %   opts.plot           true/false show plots       (default: true)
 %   opts.verbose        true/false print progress   (default: true)
@@ -35,7 +35,7 @@ function cshore_jl(varargin)
 %   - Julia >= 1.9 with CSHORE.jl installed, or a compiled CSHORE.jl executable
 %   - MATLAB netcdf functions (built-in since R2012b)
 %
-% See also: cshore_jl_run, cshore_infile_to_toml, cshore_read_nc
+% See also: cshorejlrun, cshoreinfiletotoml, cshorereadnc
 
     if nargin == 0
         mode = 'demo';
@@ -44,42 +44,42 @@ function cshore_jl(varargin)
     end
     extra = varargin(2:end);
 
-    opts = default_opts();
+    opts = defaultopts();
     if ~isempty(extra) && isstruct(extra{end})
-        opts = merge_opts(opts, extra{end});
+        opts = mergeopts(opts, extra{end});
         extra = extra(1:end-1);
     end
 
     switch lower(mode)
         case 'demo'
             fprintf('\n=== CSHORE.jl MATLAB interface -- running all examples ===\n\n');
-            cshore_example_standard(opts);
-            cshore_example_multifraction(opts);
-            cshore_example_provenance(opts);
-            cshore_example_thermal(opts);
-            cshore_example_aeolian(opts);
-            cshore_example_arctic_combined(opts);
+            cshoreexamplestandard(opts);
+            cshoreexamplemultifraction(opts);
+            cshoreexampleprovenance(opts);
+            cshoreexamplethermal(opts);
+            cshoreexampleaeolian(opts);
+            cshoreexamplearcticcombined(opts);
 
         case 'benchmark'
-            cshore_benchmark_erdc(opts);
+            cshorebenchmarkerdc(opts);
 
         case 'convert'
             if isempty(extra)
-                error('cshore_jl: convert requires an infile path argument');
+                error('cshorejl: convert requires an infile path argument');
             end
             infile = extra{1};
-            [dir_, base_] = fileparts(infile);
-            toml_out = fullfile(dir_, [base_ '.cshore']);
-            cshore_infile_to_toml(infile, toml_out, opts);
+            [dir, base] = fileparts(infile);
+            tomlout = fullfile(dir, [base '.cshore']);
+            cshoreinfiletotoml(infile, tomlout, opts);
 
         case 'run'
             if isempty(extra)
-                error('cshore_jl: run requires a .cshore file path argument');
+                error('cshorejl: run requires a .cshore file path argument');
             end
-            cshore_jl_run(extra{1}, opts);
+            cshorejlrun(extra{1}, opts);
 
         otherwise
-            error('cshore_jl: unknown mode ''%s''. Use demo|benchmark|convert|run.', mode);
+            error('cshorejl: unknown mode ''%s''. Use demo|benchmark|convert|run.', mode);
     end
 end
 
@@ -87,42 +87,42 @@ end
 %  CORE RUNNER
 % =========================================================================
 
-function result = cshore_jl_run(toml_file, opts)
-% CSHORE_JL_RUN  Run a .cshore TOML file through CSHORE.jl.
+function result = cshorejlrun(tomlfile, opts)
+% CSHOREJLRUN  Run a .cshore TOML file through CSHORE.jl.
 %
-%   result = cshore_jl_run(toml_file)
-%   result = cshore_jl_run(toml_file, opts)
+%   result = cshorejlrun(tomlfile)
+%   result = cshorejlrun(tomlfile, opts)
 %
 %   Returns a struct with fields from the NetCDF output (x, time, zb, hrms,
 %   h, wsetup, umean, etc.) plus the path to the raw .nc file.
 %
-%   The output NetCDF is written to the same directory as toml_file unless
+%   The output NetCDF is written to the same directory as tomlfile unless
 %   opts.outdir is set.
 
-    if nargin < 2; opts = default_opts(); end
+    if nargin < 2; opts = defaultopts(); end
 
-    [toml_dir, toml_base] = fileparts(toml_file);
-    if isempty(toml_dir); toml_dir = pwd; end
-    outdir = ensure_dir(opts.outdir, toml_dir);
-    nc_file = fullfile(outdir, [toml_base '_out.nc']);
+    [tomldir, tomlbase] = fileparts(tomlfile);
+    if isempty(tomldir); tomldir = pwd; end
+    outdir = ensuredir(opts.outdir, tomldir);
+    ncfile = fullfile(outdir, [tomlbase 'out.nc']);
 
     % Write the Julia runner script that reads the TOML and saves NetCDF
-    runner_jl = fullfile(outdir, [toml_base '_runner.jl']);
-    write_julia_runner(runner_jl, toml_file, nc_file);
+    runnerjl = fullfile(outdir, [tomlbase 'runner.jl']);
+    writejuliarunner(runnerjl, tomlfile, ncfile);
 
     % Execute
-    julia_exec(runner_jl, opts);
+    juliaexec(runnerjl, opts);
 
     % Read output
-    if ~exist(nc_file, 'file')
-        error('cshore_jl_run: expected output file not found: %s', nc_file);
+    if ~exist(ncfile, 'file')
+        error('cshorejlrun: expected output file not found: %s', ncfile);
     end
-    result = cshore_read_nc(nc_file);
-    result.nc_file  = nc_file;
-    result.toml_file = toml_file;
+    result = cshorereadnc(ncfile);
+    result.ncfile  = ncfile;
+    result.tomlfile = tomlfile;
 
     if opts.verbose
-        fprintf('  -> output: %s\n', nc_file);
+        fprintf('  -> output: %s\n', ncfile);
     end
 end
 
@@ -130,105 +130,105 @@ end
 %  INFILE -> TOML CONVERTER
 % =========================================================================
 
-function toml_path = cshore_infile_to_toml(infile_path, toml_path, opts)
-% CSHORE_INFILE_TO_TOML  Convert a FORTRAN CSHORE .infile to .cshore TOML.
+function tomlpath = cshoreinfiletotoml(infilepath, tomlpath, opts)
+% CSHOREINFILETOTOML  Convert a FORTRAN CSHORE .infile to .cshore TOML.
 %
-%   toml_path = cshore_infile_to_toml(infile_path)
-%   toml_path = cshore_infile_to_toml(infile_path, toml_path)
-%   toml_path = cshore_infile_to_toml(infile_path, toml_path, opts)
+%   tomlpath = cshoreinfiletotoml(infilepath)
+%   tomlpath = cshoreinfiletotoml(infilepath, tomlpath)
+%   tomlpath = cshoreinfiletotoml(infilepath, tomlpath, opts)
 %
 %   Parses the FORTRAN free-format infile (the same format accepted by
-%   CSHORE_USACE) and writes an equivalent .cshore TOML file that CSHORE.jl
-%   can read with read_cshorejl().
+%   CSHOREUSACE) and writes an equivalent .cshore TOML file that CSHORE.jl
+%   can read with readcshorejl().
 %
 %   Companion CSV files (bathy.csv, waves.csv) are written alongside the TOML.
 
-    if nargin < 2 || isempty(toml_path)
-        [d, b] = fileparts(infile_path);
-        toml_path = fullfile(d, [b '.cshore']);
+    if nargin < 2 || isempty(tomlpath)
+        [d, b] = fileparts(infilepath);
+        tomlpath = fullfile(d, [b '.cshore']);
     end
-    if nargin < 3; opts = _default_opts(); end
+    if nargin < 3; opts = defaultopts(); end
 
     if opts.verbose
-        fprintf('Converting infile: %s\n  -> %s\n', infile_path, toml_path);
+        fprintf('Converting infile: %s\n  -> %s\n', infilepath, tomlpath);
     end
 
-    p = _parse_infile(infile_path);
-    outdir = fileparts(toml_path);
+    p = parseinfile(infilepath);
+    outdir = fileparts(tomlpath);
     if isempty(outdir); outdir = pwd; end
 
     % Write companion CSV files
-    bathy_csv = fullfile(outdir, 'bathy.csv');
-    bc_csv    = fullfile(outdir, 'waves.csv');
-    _write_bathy_csv(bathy_csv, p);
-    _write_bc_csv(bc_csv, p);
+    bathycsv = fullfile(outdir, 'bathy.csv');
+    bccsv    = fullfile(outdir, 'waves.csv');
+    writebathycsv(bathycsv, p);
+    writebccsv(bccsv, p);
 
     % Write TOML
-    fid = fopen(toml_path, 'w');
-    _toml_comment(fid, sprintf('Generated from: %s', infile_path));
-    _toml_comment(fid, sprintf('Converted by cshore_jl on %s', datestr(now)));
+    fid = fopen(tomlpath, 'w');
+    tomlcomment(fid, sprintf('Generated from: %s', infilepath));
+    tomlcomment(fid, sprintf('Converted by cshorejl on %s', datestr(now)));
     fprintf(fid, '\n');
 
     % [options]
     fprintf(fid, '[options]\n');
-    _toml_int(fid, 'iprofl',   p.iprofl);
-    _toml_int(fid, 'iangle',   p.iangle);
-    _toml_int(fid, 'iroll',    p.iroll);
-    _toml_int(fid, 'iover',    p.iover);
-    _toml_int(fid, 'ilab',     p.ilab);
-    _toml_int(fid, 'iveg',     p.iveg);
-    _toml_int(fid, 'iperm',    p.iperm);
-    _toml_int(fid, 'iwind',    p.iwind);
-    _toml_int(fid, 'iwcint',   p.iwcint);
-    _toml_int(fid, 'itide',    p.itide);
-    _toml_int(fid, 'ismooth',  p.ismooth);
-    _toml_int(fid, 'iasym',    p.iasym);
+    tomlint(fid, 'iprofl',   p.iprofl);
+    tomlint(fid, 'iangle',   p.iangle);
+    tomlint(fid, 'iroll',    p.iroll);
+    tomlint(fid, 'iover',    p.iover);
+    tomlint(fid, 'ilab',     p.ilab);
+    tomlint(fid, 'iveg',     p.iveg);
+    tomlint(fid, 'iperm',    p.iperm);
+    tomlint(fid, 'iwind',    p.iwind);
+    tomlint(fid, 'iwcint',   p.iwcint);
+    tomlint(fid, 'itide',    p.itide);
+    tomlint(fid, 'ismooth',  p.ismooth);
+    tomlint(fid, 'iasym',    p.iasym);
     if isfield(p, 'iclay') && p.iclay > 0
-        _toml_int(fid, 'iclay', p.iclay);
+        tomlint(fid, 'iclay', p.iclay);
     end
     fprintf(fid, '\n');
 
     % [grid]
     fprintf(fid, '[grid]\n');
-    _toml_float(fid, 'dx', p.dx);
+    tomlfloat(fid, 'dx', p.dx);
     fprintf(fid, '\n');
 
     % [bathymetry]
     fprintf(fid, '[bathymetry]\n');
     fprintf(fid, 'file = "bathy.csv"\n');
-    if isfield(p, 'fw_scalar') && ~isnan(p.fw_scalar)
-        _toml_float(fid, 'friction', p.fw_scalar);
+    if isfield(p, 'fwscalar') && ~isnan(p.fwscalar)
+        tomlfloat(fid, 'friction', p.fwscalar);
     end
     fprintf(fid, '\n');
 
     % [sediment]
     fprintf(fid, '[sediment]\n');
-    _toml_float(fid, 'd50',      p.d50);
-    _toml_float(fid, 'sg',       p.sg);
-    _toml_float(fid, 'porosity', p.sporo);
-    _toml_float(fid, 'shield',   p.shield);
+    tomlfloat(fid, 'd50',      p.d50);
+    tomlfloat(fid, 'sg',       p.sg);
+    tomlfloat(fid, 'porosity', p.sporo);
+    tomlfloat(fid, 'shield',   p.shield);
     if isfield(p, 'tanphi') && ~isnan(p.tanphi)
-        _toml_float(fid, 'tanphi', p.tanphi);
+        tomlfloat(fid, 'tanphi', p.tanphi);
     end
     if isfield(p, 'blp') && ~isnan(p.blp)
-        _toml_float(fid, 'blp', p.blp);
+        tomlfloat(fid, 'blp', p.blp);
     end
     fprintf(fid, '\n');
 
     % [boundary]
     fprintf(fid, '[boundary]\n');
-    fprintf(fid, 'bc_file = "waves.csv"\n');
+    fprintf(fid, 'bcfile = "waves.csv"\n');
     fprintf(fid, '\n');
 
     % [overtopping] if present
     if p.iover == 1 && isfield(p, 'rwh') && ~isnan(p.rwh)
         fprintf(fid, '[overtopping]\n');
-        _toml_float(fid, 'rcrest', p.rwh);
+        tomlfloat(fid, 'rcrest', p.rwh);
         fprintf(fid, '\n');
     end
 
     % Gamma / breaking
-    _toml_float(fid, 'gamma', p.gamma);
+    tomlfloat(fid, 'gamma', p.gamma);
     fprintf(fid, '\n');
 
     fclose(fid);
@@ -243,7 +243,7 @@ end
 %  INFILE PARSER
 % =========================================================================
 
-function p = _parse_infile(path)
+function p = parseinfile(path)
 % Internal FORTRAN .infile parser.
 % Reads numeric tokens line by line in the same order as CSHORE SUBROUTINE INPUT.
 
@@ -256,15 +256,15 @@ function p = _parse_infile(path)
     fclose(fid);
 
     % Detect ERDC annotation style (-->) vs standard (->)
-    all_text = strjoin(lines, '\n');
-    is_erdc = contains(all_text, '-->');
+    alltext = strjoin(lines, '\n');
+    iserdc = contains(alltext, '-->');
 
     % Strip annotations and build flat token list with line sentinels
     % (mirrors the Julia InfileTokens logic)
-    nlines_header = _infile_first_int(lines{1});
-    body_start = 2 + nlines_header;
+    nlinesheader = infilefirstint(lines{1});
+    bodystart = 2 + nlinesheader;
     tokens = {};  % cell array of strings; '\n' marks line boundaries
-    for i = body_start:length(lines)
+    for i = bodystart:length(lines)
         line = lines{i};
         % Cut at annotation marker
         idx = strfind(line, '->');
@@ -293,7 +293,7 @@ function p = _parse_infile(path)
     function x = nextf()
         x = str2double(nextok());
     end
-    function skip_line()
+    function skipline()
         while pos <= length(tokens) && ~strcmp(tokens{pos}, '\n')
             pos = pos + 1;
         end
@@ -397,30 +397,30 @@ function p = _parse_infile(path)
     p.x  = zeros(nb, 1);
     p.z  = zeros(nb, 1);
     p.fw = zeros(nb, 1);
-    p.fw_scalar = NaN;
+    p.fwscalar = NaN;
 
     for i = 1:nb
         p.x(i) = nextf();
         p.z(i) = nextf();
-        if i == 1 || is_erdc
+        if i == 1 || iserdc
             % FORTRAN reads fw on each row for ERDC files; on row 1 only for others
             % (remaining rows are read in a separate loop). Mirror record-advancing logic.
             p.fw(i) = nextf();
-            skip_line();   % discard any remaining tokens on this record
+            skipline();   % discard any remaining tokens on this record
         end
     end
 
     % Non-ERDC: fw for rows 2..nb read in a second pass
-    if ~is_erdc && nb > 1
+    if ~iserdc && nb > 1
         for i = 2:nb
             p.fw(i) = nextf();
         end
     end
 
     % Scalar friction estimate (median of non-zero values)
-    fw_vals = p.fw(p.fw > 0);
-    if ~isempty(fw_vals)
-        p.fw_scalar = median(fw_vals);
+    fwvals = p.fw(p.fw > 0);
+    if ~isempty(fwvals)
+        p.fwscalar = median(fwvals);
     end
 
     % -- Clay / dike layers (if present) ----------------------------------
@@ -433,7 +433,7 @@ end
 %  CSV WRITERS
 % =========================================================================
 
-function _write_bathy_csv(path, p)
+function writebathycsv(path, p)
     fid = fopen(path, 'w');
     fprintf(fid, 'x,z,friction\n');
     for i = 1:length(p.x)
@@ -442,7 +442,7 @@ function _write_bathy_csv(path, p)
     fclose(fid);
 end
 
-function _write_bc_csv(path, p)
+function writebccsv(path, p)
     fid = fopen(path, 'w');
     fprintf(fid, 'time,hrms,tp,swl,wangle\n');
     n = length(p.timebc);
@@ -458,10 +458,10 @@ end
 %  NETCDF OUTPUT READER
 % =========================================================================
 
-function s = cshore_read_nc(nc_file)
-% CSHORE_READ_NC  Read CSHORE.jl NetCDF output into a MATLAB struct.
+function s = cshorereadnc(ncfile)
+% CSHOREREADNC  Read CSHORE.jl NetCDF output into a MATLAB struct.
 %
-%   s = cshore_read_nc('output.nc')
+%   s = cshorereadnc('output.nc')
 %
 %   Fields always present:
 %     s.x         cross-shore coordinate (m)            [nx]
@@ -473,55 +473,55 @@ function s = cshore_read_nc(nc_file)
 %     s.umean     mean cross-shore velocity (m/s)       [nx x nt]
 %     s.ustd      RMS orbital velocity (m/s)            [nx x nt]
 %     s.qbreak    wave breaking probability             [nx x nt]
-%     s.q_total   total volumetric transport (m^2/s)     [nx x nt]
+%     s.qtotal   total volumetric transport (m^2/s)     [nx x nt]
 %
 %   Additional fields if present in file:
 %     s.qbx       per-fraction bedload (m^2/s)           [nx x nt x nf]
 %     s.qsx       per-fraction suspended load (m^2/s)    [nx x nt x nf]
-%     s.bed_mass  bed layer mass (kg/m^2)                [nx x nt x nlayers x nf]
-%     s.d50_surface  surface median grain size (m)      [nx x nt]
+%     s.bedmass  bed layer mass (kg/m^2)                [nx x nt x nlayers x nf]
+%     s.d50surface  surface median grain size (m)      [nx x nt]
 %     s.ALT       active-layer thickness (m)            [nx x nt]
-%     s.zb_hard   hardbottom elevation (m)              [nx x nt]
+%     s.zbhard   hardbottom elevation (m)              [nx x nt]
 
-    vars_1d = {'x', 'time'};
-    vars_2d = {'zb', 'hrms', 'h', 'wsetup', 'sigma', 'umean', 'ustd', ...
-               'qbreak', 'q_total', 'd50_surface', 'ALT', 'zb_hard', ...
-               'T_surface'};
-    vars_nd = {'qbx', 'qsx', 'qby', 'qsy', 'bed_mass', 'bed_mass_source', ...
-               'T_profile'};
+    vars1d = {'x', 'time'};
+    vars2d = {'zb', 'hrms', 'h', 'wsetup', 'sigma', 'umean', 'ustd', ...
+               'qbreak', 'qtotal', 'd50surface', 'ALT', 'zbhard', ...
+               'Tsurface'};
+    varsnd = {'qbx', 'qsx', 'qby', 'qsy', 'bedmass', 'bedmasssource', ...
+               'Tprofile'};
 
     s = struct();
-    info = ncinfo(nc_file);
-    var_names = {info.Variables.Name};
+    info = ncinfo(ncfile);
+    varnames = {info.Variables.Name};
 
-    for v = vars_1d
+    for v = vars1d
         vn = v{1};
-        if ismember(vn, var_names)
-            s.(vn) = double(ncread(nc_file, vn));
+        if ismember(vn, varnames)
+            s.(vn) = double(ncread(ncfile, vn));
         end
     end
-    for v = vars_2d
+    for v = vars2d
         vn = v{1};
-        if ismember(vn, var_names)
-            s.(vn) = double(ncread(nc_file, vn));
+        if ismember(vn, varnames)
+            s.(vn) = double(ncread(ncfile, vn));
         end
     end
-    for v = vars_nd
+    for v = varsnd
         vn = v{1};
-        if ismember(vn, var_names)
-            s.(vn) = double(ncread(nc_file, vn));
+        if ismember(vn, varnames)
+            s.(vn) = double(ncread(ncfile, vn));
         end
     end
 
     % Convenience: final-time-step profiles
     if isfield(s, 'zb') && ~isempty(s.time)
-        s.zb_final   = s.zb(:, end);
-        s.hrms_final = s.hrms(:, end);
+        s.zbfinal   = s.zb(:, end);
+        s.hrmsfinal = s.hrms(:, end);
         if isfield(s, 'umean')
-            s.umean_final = s.umean(:, end);
+            s.umeanfinal = s.umean(:, end);
         end
         if isfield(s, 'wsetup')
-            s.setup_final = s.wsetup(:, end);
+            s.setupfinal = s.wsetup(:, end);
         end
     end
 end
@@ -530,101 +530,101 @@ end
 %  BENCHMARK RUNNER -- ERDC USACE TESTBED
 % =========================================================================
 
-function results = cshore_benchmark_erdc(opts)
-% CSHORE_BENCHMARK_ERDC  Run the 8 ERDC USACE testbed cases.
+function results = cshorebenchmarkerdc(opts)
+% CSHOREBENCHMARKERDC  Run the 8 ERDC USACE testbed cases.
 %
-%   results = cshore_benchmark_erdc()
-%   results = cshore_benchmark_erdc(opts)
+%   results = cshorebenchmarkerdc()
+%   results = cshorebenchmarkerdc(opts)
 %
-%   Reads each case from examples/benchmarks/erdc_usace/cases/<slug>/infile,
+%   Reads each case from examples/benchmarks/erdcusace/cases/<slug>/infile,
 %   converts to TOML, runs Julia, compares against the pre-computed FORTRAN
-%   reference outputs (ref_OSETUP.txt, ref_OBPROF.txt, ref_OXVELO.txt), and
-%   prints an RMS comparison table identical to run_benchmarks.jl.
+%   reference outputs (refOSETUP.txt, refOBPROF.txt, refOXVELO.txt), and
+%   prints an RMS comparison table identical to runbenchmarks.jl.
 %
-%   Returns a struct array with fields: name, rms_hrms, rms_dzb, rms_umean,
-%   rms_setup, ok.
+%   Returns a struct array with fields: name, rmshrms, rmsdzb, rmsumean,
+%   rmssetup, ok.
 
-    if nargin < 1; opts = _default_opts(); end
+    if nargin < 1; opts = defaultopts(); end
 
-    repo_root = _repo_root();
-    cases_dir = fullfile(repo_root, 'examples', 'benchmarks', 'erdc_usace', 'cases');
+    reporoot = reporoot();
+    casesdir = fullfile(reporoot, 'examples', 'benchmarks', 'erdcusace', 'cases');
 
     cases = {
-        'agate_sep',      'Agate Beach Sep-2013',   2.139;
-        'agate_oct',      'Agate Beach Oct-2013',   3.260;
-        'frf_runup_2',    'FRF BathyDuck runup #2', -0.398;
-        'frf_runup_3',    'FRF BathyDuck runup #3',  0.557;
-        'frf_morpho_070', 'FRF morpho 070',          0.0;
-        'frf_morpho_071', 'FRF morpho 071',          0.0;
+        'agatesep',      'Agate Beach Sep-2013',   2.139;
+        'agateoct',      'Agate Beach Oct-2013',   3.260;
+        'frfrunup2',    'FRF BathyDuck runup #2', -0.398;
+        'frfrunup3',    'FRF BathyDuck runup #3',  0.557;
+        'frfmorpho070', 'FRF morpho 070',          0.0;
+        'frfmorpho071', 'FRF morpho 071',          0.0;
         'gee',            'GEE laboratory',           0.0;
         'lstf',           'LSTF laboratory',          0.0;
     };
 
-    fprintf('\nERDC USACE testbed -- MATLAB/Julia vs FORTRAN CSHORE_USACE\n');
+    fprintf('\nERDC USACE testbed -- MATLAB/Julia vs FORTRAN CSHOREUSACE\n');
     fprintf('%s\n', repmat('=', 1, 72));
     fprintf('  %-28s  %8s  %8s  %8s  %8s\n', 'Case', 'Hrms(m)', 'setup(m)', ...
             'dzb(m)', 'umean(m/s)');
     fprintf('  %s\n', repmat('-', 1, 68));
 
-    results = struct('name', {}, 'rms_hrms', {}, 'rms_setup', {}, ...
-                     'rms_dzb', {}, 'rms_umean', {}, 'ok', {});
+    results = struct('name', {}, 'rmshrms', {}, 'rmssetup', {}, ...
+                     'rmsdzb', {}, 'rmsumean', {}, 'ok', {});
 
     for i = 1:size(cases, 1)
         slug  = cases{i, 1};
         label = cases{i, 2};
         swl   = cases{i, 3};
 
-        case_dir  = fullfile(cases_dir, slug);
-        infile    = fullfile(case_dir, 'infile');
-        toml_file = fullfile(case_dir, [slug '.cshore']);
-        outdir    = fullfile(case_dir, 'output');
+        casedir  = fullfile(casesdir, slug);
+        infile    = fullfile(casedir, 'infile');
+        tomlfile = fullfile(casedir, [slug '.cshore']);
+        outdir    = fullfile(casedir, 'output');
 
-        r = struct('name', label, 'rms_hrms', NaN, 'rms_setup', NaN, ...
-                   'rms_dzb', NaN, 'rms_umean', NaN, 'ok', false);
+        r = struct('name', label, 'rmshrms', NaN, 'rmssetup', NaN, ...
+                   'rmsdzb', NaN, 'rmsumean', NaN, 'ok', false);
 
         try
             % Convert and run
-            silent_opts = opts; silent_opts.verbose = false;
-            cshore_infile_to_toml(infile, toml_file, silent_opts);
-            run_opts = opts;
-            run_opts.verbose = false;
-            run_opts.outdir  = outdir;
-            sim = cshore_jl_run(toml_file, run_opts);
+            silentopts = opts; silentopts.verbose = false;
+            cshoreinfiletotoml(infile, tomlfile, silentopts);
+            runopts = opts;
+            runopts.verbose = false;
+            runopts.outdir  = outdir;
+            sim = cshorejlrun(tomlfile, runopts);
 
             % Load reference outputs
-            ref_os = _read_ref_block(fullfile(case_dir, 'ref_OSETUP.txt'), 4);
-            ref_ob = _read_ref_block(fullfile(case_dir, 'ref_OBPROF.txt'), 2);
-            ref_ox = _read_ref_block(fullfile(case_dir, 'ref_OXVELO.txt'), 3);
+            refos = readrefblock(fullfile(casedir, 'refOSETUP.txt'), 4);
+            refob = readrefblock(fullfile(casedir, 'refOBPROF.txt'), 2);
+            refox = readrefblock(fullfile(casedir, 'refOXVELO.txt'), 3);
 
-            ft_x_wave = ref_os(:, 1);
-            ft_hrms   = sqrt(8) * ref_os(:, 4);
-            ft_setup  = ref_os(:, 2) - swl;
-            ft_zb     = ref_ob(:, 2);
-            ft_umean  = ref_ox(:, 2);
+            ftxwave = refos(:, 1);
+            fthrms   = sqrt(8) * refos(:, 4);
+            ftsetup  = refos(:, 2) - swl;
+            ftzb     = refob(:, 2);
+            ftumean  = refox(:, 2);
 
             % Initial bed for deltazb comparison
-            p = _parse_infile(infile);
-            zb0_interp = interp1(p.x, p.z, sim.x, 'linear', 'extrap');
+            p = parseinfile(infile);
+            zb0interp = interp1(p.x, p.z, sim.x, 'linear', 'extrap');
 
             % Compare (final time step from sim)
-            jl_hrms  = sim.hrms_final;
-            jl_setup = sim.setup_final;
-            jl_zb    = sim.zb_final;
-            jl_umean = sim.umean_final;
-            jl_dzb   = jl_zb - zb0_interp;
-            ft_dzb   = ft_zb - interp1(p.x, p.z, ft_x_wave, 'linear', 'extrap');
+            jlhrms  = sim.hrmsfinal;
+            jlsetup = sim.setupfinal;
+            jlzb    = sim.zbfinal;
+            jlumean = sim.umeanfinal;
+            jldzb   = jlzb - zb0interp;
+            ftdzb   = ftzb - interp1(p.x, p.z, ftxwave, 'linear', 'extrap');
 
-            n_w = min(length(ft_x_wave), length(jl_hrms));
-            n_p = min(length(ft_ob_x(ref_ob)), length(jl_zb));
+            nw = min(length(ftxwave), length(jlhrms));
+            np = min(length(ftobx(refob)), length(jlzb));
 
-            r.rms_hrms  = rms(ft_hrms(1:n_w)  - interp1(sim.x, jl_hrms,  ft_x_wave(1:n_w),  'linear', 'extrap'));
-            r.rms_setup = rms(ft_setup(1:n_w) - interp1(sim.x, jl_setup, ft_x_wave(1:n_w),  'linear', 'extrap'));
-            r.rms_dzb   = rms(ft_dzb(1:n_p)   - interp1(sim.x, jl_dzb,   ref_ob(1:n_p, 1), 'linear', 'extrap'));
-            r.rms_umean = rms(ft_umean(1:n_w)  - interp1(sim.x, jl_umean, ft_x_wave(1:n_w),  'linear', 'extrap'));
+            r.rmshrms  = rms(fthrms(1:nw)  - interp1(sim.x, jlhrms,  ftxwave(1:nw),  'linear', 'extrap'));
+            r.rmssetup = rms(ftsetup(1:nw) - interp1(sim.x, jlsetup, ftxwave(1:nw),  'linear', 'extrap'));
+            r.rmsdzb   = rms(ftdzb(1:np)   - interp1(sim.x, jldzb,   refob(1:np, 1), 'linear', 'extrap'));
+            r.rmsumean = rms(ftumean(1:nw)  - interp1(sim.x, jlumean, ftxwave(1:nw),  'linear', 'extrap'));
             r.ok = true;
 
             fprintf('  %-28s  %8.4f  %8.4f  %8.4f  %8.4f\n', label, ...
-                    r.rms_hrms, r.rms_setup, r.rms_dzb, r.rms_umean);
+                    r.rmshrms, r.rmssetup, r.rmsdzb, r.rmsumean);
 
         catch ME
             fprintf('  %-28s  FAILED: %s\n', label, ME.message);
@@ -633,26 +633,26 @@ function results = cshore_benchmark_erdc(opts)
         results(end+1) = r; %#ok<AGROW>
     end
 
-    n_ok = sum([results.ok]);
+    nok = sum([results.ok]);
     fprintf('  %s\n', repmat('-', 1, 68));
-    fprintf('  %d/%d cases passed\n\n', n_ok, length(results));
+    fprintf('  %d/%d cases passed\n\n', nok, length(results));
 end
 
 % =========================================================================
 %  EXAMPLE CONFIGURATIONS
 % =========================================================================
 
-function result = cshore_example_standard(opts)
-% CSHORE_EXAMPLE_STANDARD  Plain 1-day planar beach run (baseline).
+function result = cshoreexamplestandard(opts)
+% CSHOREEXAMPLESTANDARD  Plain 1-day planar beach run (baseline).
 %
 % Standard single-fraction morphodynamic run: Hrms=1m, Tp=8s, d50=0.3mm.
 % Demonstrates the minimal .cshore TOML and baseline wave+sediment physics.
 
-    if nargin < 1; opts = _default_opts(); end
+    if nargin < 1; opts = defaultopts(); end
     if opts.verbose; fprintf('\n--- Example: standard planar beach ---\n'); end
 
     outdir = fullfile(opts.outdir, 'standard');
-    _ensure_dir(outdir);
+    ensuredir(outdir);
     toml = fullfile(outdir, 'standard.cshore');
 
     x  = (0:1:500)';
@@ -660,44 +660,44 @@ function result = cshore_example_standard(opts)
     t  = (0:3600:86400)';
     nt = length(t);
 
-    s = _toml_struct();
-    s = _set(s, 'options.iprofl',  1);
-    s = _set(s, 'grid.dx',         1.0);
-    s = _set(s, 'sediment.d50',    3e-4);
-    s = _set(s, 'sediment.sg',     2.65);
-    s = _set(s, 'sediment.porosity', 0.4);
+    s = tomlstruct();
+    s = set(s, 'options.iprofl',  1);
+    s = set(s, 'grid.dx',         1.0);
+    s = set(s, 'sediment.d50',    3e-4);
+    s = set(s, 'sediment.sg',     2.65);
+    s = set(s, 'sediment.porosity', 0.4);
 
-    _write_csv(fullfile(outdir, 'bathy.csv'), {'x','z'}, [x, z]);
-    _write_csv(fullfile(outdir, 'waves.csv'), {'time','hrms','tp','swl'}, ...
+    writecsv(fullfile(outdir, 'bathy.csv'), {'x','z'}, [x, z]);
+    writecsv(fullfile(outdir, 'waves.csv'), {'time','hrms','tp','swl'}, ...
                [t, ones(nt,1), 8*ones(nt,1), zeros(nt,1)]);
 
-    s = _set(s, 'bathymetry.file', 'bathy.csv');
-    s = _set(s, 'boundary.bc_file', 'waves.csv');
+    s = set(s, 'bathymetry.file', 'bathy.csv');
+    s = set(s, 'boundary.bcfile', 'waves.csv');
 
-    _write_toml(toml, s);
-    result = cshore_jl_run(toml, opts);
+    writetoml(toml, s);
+    result = cshorejlrun(toml, opts);
 
     if opts.plot
-        _plot_standard(result, 'Standard planar beach -- 1 day');
+        plotstandard(result, 'Standard planar beach -- 1 day');
     end
 end
 
-function result = cshore_example_multifraction(opts)
-% CSHORE_EXAMPLE_MULTIFRACTION  Three-fraction beach with grain sorting.
+function result = cshoreexamplemultifraction(opts)
+% CSHOREEXAMPLEMULTIFRACTION  Three-fraction beach with grain sorting.
 %
 % Runs a 7-day morphodynamic simulation with fine (0.15mm), medium (0.25mm),
 % and coarse (0.5mm) sand fractions. Demonstrates:
 %   - [multifraction] TOML section
-%   - grain_sizes, initial_fractions, nlayers, layer_thickness
-%   - transport_formula = "size_adaptive" (MPM for gravel, CSHORE for sand)
-%   - use_size_dependent_shields = true
-%   - Spatial grain-size distribution via fractions_file
+%   - grainsizes, initialfractions, nlayers, layerthickness
+%   - transportformula = "sizeadaptive" (MPM for gravel, CSHORE for sand)
+%   - usesizedependentshields = true
+%   - Spatial grain-size distribution via fractionsfile
 
-    if nargin < 1; opts = _default_opts(); end
+    if nargin < 1; opts = defaultopts(); end
     if opts.verbose; fprintf('\n--- Example: multifraction (3 sizes, 7-day) ---\n'); end
 
     outdir = fullfile(opts.outdir, 'multifraction');
-    _ensure_dir(outdir);
+    ensuredir(outdir);
     toml = fullfile(outdir, 'multifraction.cshore');
 
     x  = (0:1:500)';
@@ -713,50 +713,50 @@ function result = cshore_example_multifraction(opts)
         frac(i, :) = max(frac(i,:), 0.01);
         frac(i, :) = frac(i, :) / sum(frac(i,:));   % normalise
     end
-    _write_csv(fullfile(outdir, 'fractions.csv'), {'f_fine','f_medium','f_coarse'}, frac);
-    _write_csv(fullfile(outdir, 'bathy.csv'),     {'x','z'}, [x, z]);
-    _write_csv(fullfile(outdir, 'waves.csv'),     {'time','hrms','tp','swl'}, ...
+    writecsv(fullfile(outdir, 'fractions.csv'), {'ffine','fmedium','fcoarse'}, frac);
+    writecsv(fullfile(outdir, 'bathy.csv'),     {'x','z'}, [x, z]);
+    writecsv(fullfile(outdir, 'waves.csv'),     {'time','hrms','tp','swl'}, ...
                [t, ones(nt,1), 8*ones(nt,1), zeros(nt,1)]);
 
-    s = _toml_struct();
-    s = _set(s, 'options.iprofl', 1);
-    s = _set(s, 'grid.dx',        1.0);
-    s = _set(s, 'sediment.d50',   2.5e-4);  % bulk representative
-    s = _set(s, 'bathymetry.file', 'bathy.csv');
-    s = _set(s, 'boundary.bc_file', 'waves.csv');
+    s = tomlstruct();
+    s = set(s, 'options.iprofl', 1);
+    s = set(s, 'grid.dx',        1.0);
+    s = set(s, 'sediment.d50',   2.5e-4);  % bulk representative
+    s = set(s, 'bathymetry.file', 'bathy.csv');
+    s = set(s, 'boundary.bcfile', 'waves.csv');
 
     % Multifraction block -- key new capability
-    s = _set(s, 'multifraction.grain_sizes',    [0.15e-3, 0.25e-3, 0.50e-3]);
-    s = _set(s, 'multifraction.initial_fractions', [0.3, 0.5, 0.2]);
-    s = _set(s, 'multifraction.fractions_file', 'fractions.csv');
-    s = _set(s, 'multifraction.nlayers',        3);
-    s = _set(s, 'multifraction.layer_thickness', 0.1);
-    s = _set(s, 'multifraction.porosity',       0.4);
-    s = _set(s, 'multifraction.transport_formula', 'size_adaptive');
-    s = _set(s, 'multifraction.use_size_dependent_shields', true);
-    s = _set(s, 'multifraction.use_hiding_exposure', true);
+    s = set(s, 'multifraction.grainsizes',    [0.15e-3, 0.25e-3, 0.50e-3]);
+    s = set(s, 'multifraction.initialfractions', [0.3, 0.5, 0.2]);
+    s = set(s, 'multifraction.fractionsfile', 'fractions.csv');
+    s = set(s, 'multifraction.nlayers',        3);
+    s = set(s, 'multifraction.layerthickness', 0.1);
+    s = set(s, 'multifraction.porosity',       0.4);
+    s = set(s, 'multifraction.transportformula', 'sizeadaptive');
+    s = set(s, 'multifraction.usesizedependentshields', true);
+    s = set(s, 'multifraction.usehidingexposure', true);
 
-    _write_toml(toml, s);
-    result = cshore_jl_run(toml, opts);
+    writetoml(toml, s);
+    result = cshorejlrun(toml, opts);
 
     if opts.plot
-        _plot_multifraction(result, 'Multifraction -- 3 grain sizes, 7 days');
+        plotmultifraction(result, 'Multifraction -- 3 grain sizes, 7 days');
     end
 end
 
-function result = cshore_example_provenance(opts)
-% CSHORE_EXAMPLE_PROVENANCE  Sediment provenance tracking.
+function result = cshoreexampleprovenance(opts)
+% CSHOREEXAMPLEPROVENANCE  Sediment provenance tracking.
 %
 % Tracks the origin of bed sediment as it moves during a storm event.
 % Demonstrates the provenance extension: two source regions (offshore vs
 % nearshore) are labelled at t=0 and their mixing is tracked through erosion
-% and deposition. Output includes bed_mass_source[x, t, layer, fraction, source].
+% and deposition. Output includes bedmasssource[x, t, layer, fraction, source].
 
-    if nargin < 1; opts = _default_opts(); end
+    if nargin < 1; opts = defaultopts(); end
     if opts.verbose; fprintf('\n--- Example: sediment provenance tracking ---\n'); end
 
     outdir = fullfile(opts.outdir, 'provenance');
-    _ensure_dir(outdir);
+    ensuredir(outdir);
     toml = fullfile(outdir, 'provenance.cshore');
 
     x  = (0:1:500)';
@@ -764,8 +764,8 @@ function result = cshore_example_provenance(opts)
     nt = 25;
     t  = linspace(0, 86400, nt)';
 
-    _write_csv(fullfile(outdir, 'bathy.csv'), {'x','z'}, [x, z]);
-    _write_csv(fullfile(outdir, 'waves.csv'), {'time','hrms','tp','swl'}, ...
+    writecsv(fullfile(outdir, 'bathy.csv'), {'x','z'}, [x, z]);
+    writecsv(fullfile(outdir, 'waves.csv'), {'time','hrms','tp','swl'}, ...
                [t, ones(nt,1), 8*ones(nt,1), zeros(nt,1)]);
 
     % Provenance: label offshore (x < 200 m) and nearshore (x >= 200 m)
@@ -774,101 +774,101 @@ function result = cshore_example_provenance(opts)
     src = zeros(length(x), 2);
     src(x < 200, 1) = 1;   % source 1: offshore
     src(x >= 200, 2) = 1;  % source 2: nearshore
-    _write_csv(fullfile(outdir, 'provenance_mask.csv'), {'offshore','nearshore'}, src);
+    writecsv(fullfile(outdir, 'provenancemask.csv'), {'offshore','nearshore'}, src);
 
-    s = _toml_struct();
-    s = _set(s, 'options.iprofl', 1);
-    s = _set(s, 'grid.dx',        1.0);
-    s = _set(s, 'sediment.d50',   3e-4);
-    s = _set(s, 'bathymetry.file', 'bathy.csv');
-    s = _set(s, 'boundary.bc_file', 'waves.csv');
+    s = tomlstruct();
+    s = set(s, 'options.iprofl', 1);
+    s = set(s, 'grid.dx',        1.0);
+    s = set(s, 'sediment.d50',   3e-4);
+    s = set(s, 'bathymetry.file', 'bathy.csv');
+    s = set(s, 'boundary.bcfile', 'waves.csv');
 
     % Provenance block -- pass mask and source names to the Julia runner
-    s = _set(s, 'provenance.active',       true);
-    s = _set(s, 'provenance.source_file',  'provenance_mask.csv');
-    s = _set(s, 'provenance.source_names', {'offshore', 'nearshore'});
+    s = set(s, 'provenance.active',       true);
+    s = set(s, 'provenance.sourcefile',  'provenancemask.csv');
+    s = set(s, 'provenance.sourcenames', {'offshore', 'nearshore'});
 
-    _write_toml(toml, s);
-    result = cshore_jl_run(toml, opts);
+    writetoml(toml, s);
+    result = cshorejlrun(toml, opts);
 
-    if opts.plot && isfield(result, 'bed_mass_source')
-        _plot_provenance(result, 'Provenance -- offshore vs nearshore mixing');
+    if opts.plot && isfield(result, 'bedmasssource')
+        plotprovenance(result, 'Provenance -- offshore vs nearshore mixing');
     end
 end
 
-function result = cshore_example_thermal(opts)
-% CSHORE_EXAMPLE_THERMAL  Arctic permafrost coast with thermal submodel.
+function result = cshoreexamplethermal(opts)
+% CSHOREEXAMPLETHERMAL  Arctic permafrost coast with thermal submodel.
 %
 % Simulates a 30-day summer thaw event on an ice-rich bluff. Demonstrates:
 %   - [thermal] TOML section: heat equation parameters, initial T profile
-%   - thermal_bc_file: time series of T_air, T_water driving the column model
-%   - zb_hard evolution driven by active-layer thickening (ALT deepens -> hardbottom lowers)
+%   - thermalbcfile: time series of Tair, Twater driving the column model
+%   - zbhard evolution driven by active-layer thickening (ALT deepens -> hardbottom lowers)
 %   - [diffusion] section: slope-dependent hillslope diffusion gated by ALT
 %   - options.isedav = 1: hardbottom supply limitation in wave transport
 
-    if nargin < 1; opts = _default_opts(); end
+    if nargin < 1; opts = defaultopts(); end
     if opts.verbose; fprintf('\n--- Example: Arctic permafrost thermal ---\n'); end
 
     outdir = fullfile(opts.outdir, 'thermal');
-    _ensure_dir(outdir);
+    ensuredir(outdir);
     toml = fullfile(outdir, 'thermal.cshore');
 
     % Arctic bluff profile: wide intertidal shelf + steep bluff face
-    x_shelf = (0:2:200)';
-    x_bluff = (202:2:300)';
-    x = [x_shelf; x_bluff];
-    z_shelf = linspace(-4, 0.5, length(x_shelf))';
-    z_bluff = linspace(0.5, 6, length(x_bluff))';
-    z = [z_shelf; z_bluff];
+    xshelf = (0:2:200)';
+    xbluff = (202:2:300)';
+    x = [xshelf; xbluff];
+    zshelf = linspace(-4, 0.5, length(xshelf))';
+    zbluff = linspace(0.5, 6, length(xbluff))';
+    z = [zshelf; zbluff];
 
-    % Thermal forcing: warm summer (T_air peaks at +12 degC, T_water at +5 degC)
+    % Thermal forcing: warm summer (Tair peaks at +12 degC, Twater at +5 degC)
     days = 30;
     nt   = days + 1;
     t    = linspace(0, days*86400, nt)';
-    T_air   = 6 + 6 * sin(pi * (0:days)' / days);   % 0->12->0  degC arc
-    T_water = 2 + 3 * sin(pi * (0:days)' / days);   % 2->5->2  degC arc
+    Tair   = 6 + 6 * sin(pi * (0:days)' / days);   % 0->12->0  degC arc
+    Twater = 2 + 3 * sin(pi * (0:days)' / days);   % 2->5->2  degC arc
 
-    _write_csv(fullfile(outdir, 'bathy.csv'), {'x','z'}, [x, z]);
-    _write_csv(fullfile(outdir, 'waves.csv'), {'time','hrms','tp','swl'}, ...
+    writecsv(fullfile(outdir, 'bathy.csv'), {'x','z'}, [x, z]);
+    writecsv(fullfile(outdir, 'waves.csv'), {'time','hrms','tp','swl'}, ...
                [t, 0.4*ones(nt,1), 6*ones(nt,1), zeros(nt,1)]);
-    _write_csv(fullfile(outdir, 'thermal_bc.csv'), {'time','T_air','T_water'}, ...
-               [t, T_air, T_water]);
+    writecsv(fullfile(outdir, 'thermalbc.csv'), {'time','Tair','Twater'}, ...
+               [t, Tair, Twater]);
 
-    s = _toml_struct();
-    s = _set(s, 'options.iprofl', 1);
-    s = _set(s, 'options.isedav', 1);   % hardbottom supply limit
-    s = _set(s, 'grid.dx',        2.0);
-    s = _set(s, 'sediment.d50',   3e-4);
-    s = _set(s, 'bathymetry.file', 'bathy.csv');
-    s = _set(s, 'boundary.bc_file', 'waves.csv');
+    s = tomlstruct();
+    s = set(s, 'options.iprofl', 1);
+    s = set(s, 'options.isedav', 1);   % hardbottom supply limit
+    s = set(s, 'grid.dx',        2.0);
+    s = set(s, 'sediment.d50',   3e-4);
+    s = set(s, 'bathymetry.file', 'bathy.csv');
+    s = set(s, 'boundary.bcfile', 'waves.csv');
 
     % Thermal submodel
-    s = _set(s, 'thermal.active',     true);
-    s = _set(s, 'thermal.nz',         30);
-    s = _set(s, 'thermal.dz',         0.1);
-    s = _set(s, 'thermal.T_init',     -5.0);   % frozen initial state
-    s = _set(s, 'thermal.T_lower',    -5.0);
-    s = _set(s, 'thermal.moisture',   0.35);    % ice-rich (35% moisture)
-    s = _set(s, 'thermal.k_frozen',   1.5);
-    s = _set(s, 'thermal.k_thawed',   0.8);
-    s = _set(s, 'thermal.thermal_bc_file', 'thermal_bc.csv');
+    s = set(s, 'thermal.active',     true);
+    s = set(s, 'thermal.nz',         30);
+    s = set(s, 'thermal.dz',         0.1);
+    s = set(s, 'thermal.Tinit',     -5.0);   % frozen initial state
+    s = set(s, 'thermal.Tlower',    -5.0);
+    s = set(s, 'thermal.moisture',   0.35);    % ice-rich (35% moisture)
+    s = set(s, 'thermal.kfrozen',   1.5);
+    s = set(s, 'thermal.kthawed',   0.8);
+    s = set(s, 'thermal.thermalbcfile', 'thermalbc.csv');
 
     % Hillslope diffusion (thermally gated -- only active where thawed)
-    s = _set(s, 'diffusion.active',          true);
-    s = _set(s, 'diffusion.D_base',          0.1);
-    s = _set(s, 'diffusion.thermal_control', true);
-    s = _set(s, 'diffusion.thaw_threshold',  0.01);
+    s = set(s, 'diffusion.active',          true);
+    s = set(s, 'diffusion.Dbase',          0.1);
+    s = set(s, 'diffusion.thermalcontrol', true);
+    s = set(s, 'diffusion.thawthreshold',  0.01);
 
-    _write_toml(toml, s);
-    result = cshore_jl_run(toml, opts);
+    writetoml(toml, s);
+    result = cshorejlrun(toml, opts);
 
     if opts.plot
-        _plot_thermal(result, 'Arctic permafrost -- 30-day summer thaw');
+        plotthermal(result, 'Arctic permafrost -- 30-day summer thaw');
     end
 end
 
-function result = cshore_example_aeolian(opts)
-% CSHORE_EXAMPLE_AEOLIAN  Wind-driven aeolian transport on a beach-dune system.
+function result = cshoreexampleaeolian(opts)
+% CSHOREEXAMPLEAEOLIAN  Wind-driven aeolian transport on a beach-dune system.
 %
 % 1-year simulation of aeolian sand supply to a foredune. Demonstrates:
 %   - [aeolian] TOML section: Kawamura transport, moisture, vegetation trap
@@ -877,20 +877,20 @@ function result = cshore_example_aeolian(opts)
 %   - Per-fraction transport thresholds with multifraction
 %   - Dune growth and profile evolution over seasonal wind cycle
 
-    if nargin < 1; opts = _default_opts(); end
+    if nargin < 1; opts = defaultopts(); end
     if opts.verbose; fprintf('\n--- Example: aeolian dune growth (1 year) ---\n'); end
 
     outdir = fullfile(opts.outdir, 'aeolian');
-    _ensure_dir(outdir);
+    ensuredir(outdir);
     toml = fullfile(outdir, 'aeolian.cshore');
 
     % Beach-dune profile
-    x_beach = (0:1:150)';
-    x_dune  = (151:1:300)';
-    x = [x_beach; x_dune];
-    z_beach = linspace(-3, 1.0, length(x_beach))';
-    z_dune  = [1.0 + 2.0 * exp(-0.05*(0:length(x_dune)-1)')]';
-    z = [z_beach; z_dune];
+    xbeach = (0:1:150)';
+    xdune  = (151:1:300)';
+    x = [xbeach; xdune];
+    zbeach = linspace(-3, 1.0, length(xbeach))';
+    zdune  = [1.0 + 2.0 * exp(-0.05*(0:length(xdune)-1)')]';
+    z = [zbeach; zdune];
 
     % Annual wave + wind forcing
     days = 365;
@@ -903,44 +903,44 @@ function result = cshore_example_aeolian(opts)
     w10   = 6   + 4   * cos(phase + 0.3); % onshore wind: stronger in winter
     wangle = 10 * ones(nt, 1);            % slight oblique from NW
 
-    _write_csv(fullfile(outdir, 'bathy.csv'), {'x','z'}, [x, z]);
-    _write_csv(fullfile(outdir, 'waves.csv'), {'time','hrms','tp','swl','wangle'}, ...
+    writecsv(fullfile(outdir, 'bathy.csv'), {'x','z'}, [x, z]);
+    writecsv(fullfile(outdir, 'waves.csv'), {'time','hrms','tp','swl','wangle'}, ...
                [t, hrms, tp, swl, zeros(nt,1)]);
-    _write_csv(fullfile(outdir, 'wind.csv'),  {'time','w10','wangle'}, ...
+    writecsv(fullfile(outdir, 'wind.csv'),  {'time','w10','wangle'}, ...
                [t, w10, wangle]);
 
-    s = _toml_struct();
-    s = _set(s, 'options.iprofl',  1);
-    s = _set(s, 'options.iaeolian', 1);
-    s = _set(s, 'options.iwind',   1);
-    s = _set(s, 'grid.dx',         1.0);
-    s = _set(s, 'sediment.d50',    2.5e-4);
-    s = _set(s, 'bathymetry.file', 'bathy.csv');
-    s = _set(s, 'boundary.bc_file',  'waves.csv');
-    s = _set(s, 'boundary.wind_file', 'wind.csv');
+    s = tomlstruct();
+    s = set(s, 'options.iprofl',  1);
+    s = set(s, 'options.iaeolian', 1);
+    s = set(s, 'options.iwind',   1);
+    s = set(s, 'grid.dx',         1.0);
+    s = set(s, 'sediment.d50',    2.5e-4);
+    s = set(s, 'bathymetry.file', 'bathy.csv');
+    s = set(s, 'boundary.bcfile',  'waves.csv');
+    s = set(s, 'boundary.windfile', 'wind.csv');
 
     % Aeolian transport block
-    s = _set(s, 'aeolian.active',            true);
-    s = _set(s, 'aeolian.Ck',                1.8);   % Kawamura coefficient
-    s = _set(s, 'aeolian.z_meas',            10.0);  % wind measurement height (m)
-    s = _set(s, 'aeolian.moisture',          0.02);  % background beach moisture
-    s = _set(s, 'aeolian.runup_buffer',      5.0);   % wet zone: no transport within 5m of runup
-    s = _set(s, 'aeolian.saturation_length', 5.0);   % fetch-limited adjustment length (m)
+    s = set(s, 'aeolian.active',            true);
+    s = set(s, 'aeolian.Ck',                1.8);   % Kawamura coefficient
+    s = set(s, 'aeolian.zmeas',            10.0);  % wind measurement height (m)
+    s = set(s, 'aeolian.moisture',          0.02);  % background beach moisture
+    s = set(s, 'aeolian.runupbuffer',      5.0);   % wet zone: no transport within 5m of runup
+    s = set(s, 'aeolian.saturationlength', 5.0);   % fetch-limited adjustment length (m)
 
     % Vegetation trap: foredune vegetation above z=1.5m slows aeolian transport
-    s = _set(s, 'aeolian.z_contour',    1.5);   % vegetation starts at this elevation
-    s = _set(s, 'aeolian.decay_length', 10.0);  % exponential decay scale (m)
+    s = set(s, 'aeolian.zcontour',    1.5);   % vegetation starts at this elevation
+    s = set(s, 'aeolian.decaylength', 10.0);  % exponential decay scale (m)
 
-    _write_toml(toml, s);
-    result = cshore_jl_run(toml, opts);
+    writetoml(toml, s);
+    result = cshorejlrun(toml, opts);
 
     if opts.plot
-        _plot_aeolian(result, 'Aeolian dune growth -- 1-year seasonal cycle');
+        plotaeolian(result, 'Aeolian dune growth -- 1-year seasonal cycle');
     end
 end
 
-function result = cshore_example_arctic_combined(opts)
-% CSHORE_EXAMPLE_ARCTIC_COMBINED  Full Arctic coast: aeolian + thermal + diffusion.
+function result = cshoreexamplearcticcombined(opts)
+% CSHOREEXAMPLEARCTICCOMBINED  Full Arctic coast: aeolian + thermal + diffusion.
 %
 % Combines all three extensions for a permafrost Arctic barrier island:
 %   - Thermal submodel: summer thaw drives hardbottom retreat
@@ -949,11 +949,11 @@ function result = cshore_example_arctic_combined(opts)
 %   - Multifraction: bimodal gravel + sand beach typical of Arctic coasts
 %   - Wave overtopping: low-lying barrier island scenario
 
-    if nargin < 1; opts = _default_opts(); end
+    if nargin < 1; opts = defaultopts(); end
     if opts.verbose; fprintf('\n--- Example: Arctic combined (thermal + aeolian + multifraction) ---\n'); end
 
     outdir = fullfile(opts.outdir, 'arctic');
-    _ensure_dir(outdir);
+    ensuredir(outdir);
     toml = fullfile(outdir, 'arctic.cshore');
 
     % Barrier island profile: lagoon -> beach -> berm -> dune
@@ -976,66 +976,66 @@ function result = cshore_example_arctic_combined(opts)
     hrms   = 0.6 + 0.3*sin(phase);
     tp     = 6   + 2*sin(phase);
     swl    = 0.3*sin(phase*2);     % semi-diurnal tide proxy
-    T_air  = -2  + 8*sin(phase);   % spring thaw arc: -2 to +6  degC
-    T_water = 0  + 3*sin(phase);
+    Tair  = -2  + 8*sin(phase);   % spring thaw arc: -2 to +6  degC
+    Twater = 0  + 3*sin(phase);
     w10    = 5   + 3*cos(phase);
     wangle = 15 * ones(nt, 1);
 
-    _write_csv(fullfile(outdir, 'bathy.csv'), {'x','z'}, [x, z]);
-    _write_csv(fullfile(outdir, 'waves.csv'), {'time','hrms','tp','swl'}, ...
+    writecsv(fullfile(outdir, 'bathy.csv'), {'x','z'}, [x, z]);
+    writecsv(fullfile(outdir, 'waves.csv'), {'time','hrms','tp','swl'}, ...
                [t, hrms, tp, swl]);
-    _write_csv(fullfile(outdir, 'wind.csv'),  {'time','w10','wangle'}, ...
+    writecsv(fullfile(outdir, 'wind.csv'),  {'time','w10','wangle'}, ...
                [t, w10, wangle]);
-    _write_csv(fullfile(outdir, 'thermal_bc.csv'), {'time','T_air','T_water'}, ...
-               [t, T_air, T_water]);
+    writecsv(fullfile(outdir, 'thermalbc.csv'), {'time','Tair','Twater'}, ...
+               [t, Tair, Twater]);
 
-    s = _toml_struct();
-    s = _set(s, 'options.iprofl',   1);
-    s = _set(s, 'options.iaeolian', 1);
-    s = _set(s, 'options.iwind',    1);
-    s = _set(s, 'options.isedav',   1);
-    s = _set(s, 'grid.dx',          2.0);
-    s = _set(s, 'bathymetry.file',  'bathy.csv');
-    s = _set(s, 'boundary.bc_file', 'waves.csv');
-    s = _set(s, 'boundary.wind_file', 'wind.csv');
+    s = tomlstruct();
+    s = set(s, 'options.iprofl',   1);
+    s = set(s, 'options.iaeolian', 1);
+    s = set(s, 'options.iwind',    1);
+    s = set(s, 'options.isedav',   1);
+    s = set(s, 'grid.dx',          2.0);
+    s = set(s, 'bathymetry.file',  'bathy.csv');
+    s = set(s, 'boundary.bcfile', 'waves.csv');
+    s = set(s, 'boundary.windfile', 'wind.csv');
 
     % Bimodal gravel + sand (Arctic beach)
-    s = _set(s, 'sediment.d50',    5e-3);   % representative bulk
-    s = _set(s, 'multifraction.grain_sizes',    [2.5e-4, 4.0e-3]);  % sand + gravel
-    s = _set(s, 'multifraction.initial_fractions', [0.4, 0.6]);
-    s = _set(s, 'multifraction.nlayers',        3);
-    s = _set(s, 'multifraction.layer_thickness', 0.15);
-    s = _set(s, 'multifraction.porosity',       0.38);
-    s = _set(s, 'multifraction.transport_formula', 'size_adaptive');
-    s = _set(s, 'multifraction.use_size_dependent_shields', true);
+    s = set(s, 'sediment.d50',    5e-3);   % representative bulk
+    s = set(s, 'multifraction.grainsizes',    [2.5e-4, 4.0e-3]);  % sand + gravel
+    s = set(s, 'multifraction.initialfractions', [0.4, 0.6]);
+    s = set(s, 'multifraction.nlayers',        3);
+    s = set(s, 'multifraction.layerthickness', 0.15);
+    s = set(s, 'multifraction.porosity',       0.38);
+    s = set(s, 'multifraction.transportformula', 'sizeadaptive');
+    s = set(s, 'multifraction.usesizedependentshields', true);
 
     % Thermal submodel
-    s = _set(s, 'thermal.active',          true);
-    s = _set(s, 'thermal.nz',              30);
-    s = _set(s, 'thermal.dz',              0.1);
-    s = _set(s, 'thermal.T_init',          -4.0);
-    s = _set(s, 'thermal.T_lower',         -4.0);
-    s = _set(s, 'thermal.moisture',        0.40);   % ice-rich permafrost
-    s = _set(s, 'thermal.thermal_bc_file', 'thermal_bc.csv');
+    s = set(s, 'thermal.active',          true);
+    s = set(s, 'thermal.nz',              30);
+    s = set(s, 'thermal.dz',              0.1);
+    s = set(s, 'thermal.Tinit',          -4.0);
+    s = set(s, 'thermal.Tlower',         -4.0);
+    s = set(s, 'thermal.moisture',        0.40);   % ice-rich permafrost
+    s = set(s, 'thermal.thermalbcfile', 'thermalbc.csv');
 
     % Hillslope diffusion (thermally gated)
-    s = _set(s, 'diffusion.active',          true);
-    s = _set(s, 'diffusion.D_base',          0.05);
-    s = _set(s, 'diffusion.thermal_control', true);
+    s = set(s, 'diffusion.active',          true);
+    s = set(s, 'diffusion.Dbase',          0.05);
+    s = set(s, 'diffusion.thermalcontrol', true);
 
     % Aeolian
-    s = _set(s, 'aeolian.active',           true);
-    s = _set(s, 'aeolian.Ck',               1.8);
-    s = _set(s, 'aeolian.moisture',         0.03);
-    s = _set(s, 'aeolian.runup_buffer',     3.0);
-    s = _set(s, 'aeolian.z_contour',        2.0);
-    s = _set(s, 'aeolian.decay_length',     8.0);
+    s = set(s, 'aeolian.active',           true);
+    s = set(s, 'aeolian.Ck',               1.8);
+    s = set(s, 'aeolian.moisture',         0.03);
+    s = set(s, 'aeolian.runupbuffer',     3.0);
+    s = set(s, 'aeolian.zcontour',        2.0);
+    s = set(s, 'aeolian.decaylength',     8.0);
 
-    _write_toml(toml, s);
-    result = cshore_jl_run(toml, opts);
+    writetoml(toml, s);
+    result = cshorejlrun(toml, opts);
 
     if opts.plot
-        _plot_arctic(result, 'Arctic barrier island -- thermal + aeolian + multifraction, 60 days');
+        plotarctic(result, 'Arctic barrier island -- thermal + aeolian + multifraction, 60 days');
     end
 end
 
@@ -1043,44 +1043,44 @@ end
 %  PLOTTING
 % =========================================================================
 
-function _plot_standard(r, ttl)
+function plotstandard(r, ttl)
     figure('Name', ttl, 'NumberTitle', 'off');
     tiledlayout(2, 2, 'TileSpacing', 'compact');
 
     nexttile; hold on; grid on;
-    plot(r.x, r.hrms_final, 'b', 'LineWidth', 1.5);
-    xlabel('x (m)'); ylabel('H_{rms} (m)'); title('Wave height');
+    plot(r.x, r.hrmsfinal, 'b', 'LineWidth', 1.5);
+    xlabel('x (m)'); ylabel('H{rms} (m)'); title('Wave height');
 
     nexttile; hold on; grid on;
-    plot(r.x, r.setup_final, 'r', 'LineWidth', 1.5);
+    plot(r.x, r.setupfinal, 'r', 'LineWidth', 1.5);
     yline(0, 'k--'); xlabel('x (m)'); ylabel('\eta (m)'); title('Wave setup');
 
     nexttile; hold on; grid on;
-    plot(r.x, r.umean_final, 'm', 'LineWidth', 1.5);
+    plot(r.x, r.umeanfinal, 'm', 'LineWidth', 1.5);
     yline(0, 'k--'); xlabel('x (m)'); ylabel('u (m/s)'); title('Mean cross-shore velocity');
 
     nexttile; hold on; grid on;
     plot(r.x, r.zb(:, 1),   'k--', 'LineWidth', 1, 'DisplayName', 'Initial');
-    plot(r.x, r.zb_final,   'b',   'LineWidth', 1.5, 'DisplayName', 'Final');
+    plot(r.x, r.zbfinal,   'b',   'LineWidth', 1.5, 'DisplayName', 'Final');
     legend; xlabel('x (m)'); ylabel('z (m)'); title('Bed profile');
 
     sgtitle(ttl);
 end
 
-function _plot_multifraction(r, ttl)
+function plotmultifraction(r, ttl)
     figure('Name', ttl, 'NumberTitle', 'off');
     tiledlayout(2, 2, 'TileSpacing', 'compact');
 
     nexttile; hold on; grid on;
     plot(r.x, r.zb(:,1),   'k--', 'DisplayName', 'Initial');
-    plot(r.x, r.zb_final,  'b',   'DisplayName', 'Final', 'LineWidth', 1.5);
+    plot(r.x, r.zbfinal,  'b',   'DisplayName', 'Final', 'LineWidth', 1.5);
     legend; xlabel('x (m)'); ylabel('z (m)'); title('Bed evolution');
 
-    if isfield(r, 'd50_surface')
+    if isfield(r, 'd50surface')
         nexttile; hold on; grid on;
-        plot(r.x, r.d50_surface(:,1)*1e3,   'k--', 'DisplayName', 't=0');
-        plot(r.x, r.d50_surface(:,end)*1e3, 'b',   'DisplayName', 'Final', 'LineWidth', 1.5);
-        legend; xlabel('x (m)'); ylabel('d_{50} (mm)'); title('Surface grain size');
+        plot(r.x, r.d50surface(:,1)*1e3,   'k--', 'DisplayName', 't=0');
+        plot(r.x, r.d50surface(:,end)*1e3, 'b',   'DisplayName', 'Final', 'LineWidth', 1.5);
+        legend; xlabel('x (m)'); ylabel('d{50} (mm)'); title('Surface grain size');
     end
 
     if isfield(r, 'qbx') && ndims(r.qbx) == 3
@@ -1092,43 +1092,43 @@ function _plot_multifraction(r, ttl)
             plot(r.x, r.qbx(:, end, k), 'Color', colors(k,:), 'LineWidth', 1.5, ...
                  'DisplayName', labels{min(k,length(labels))});
         end
-        legend; xlabel('x (m)'); ylabel('q_{bx} (m^2/s)'); title('Bedload by fraction');
+        legend; xlabel('x (m)'); ylabel('q{bx} (m^2/s)'); title('Bedload by fraction');
 
         nexttile; hold on; grid on;
         for k = 1:nf
             plot(r.x, r.qsx(:, end, k), 'Color', colors(k,:), 'LineWidth', 1.5, ...
                  'DisplayName', labels{min(k,length(labels))});
         end
-        legend; xlabel('x (m)'); ylabel('q_{sx} (m^2/s)'); title('Suspended load by fraction');
+        legend; xlabel('x (m)'); ylabel('q{sx} (m^2/s)'); title('Suspended load by fraction');
     end
 
     sgtitle(ttl);
 end
 
-function _plot_provenance(r, ttl)
-    if ~isfield(r, 'bed_mass_source'); return; end
+function plotprovenance(r, ttl)
+    if ~isfield(r, 'bedmasssource'); return; end
     figure('Name', ttl, 'NumberTitle', 'off');
     tiledlayout(1, 2, 'TileSpacing', 'compact');
 
     % Source fraction at final time in active layer
-    src_total = sum(r.bed_mass_source(:, end, 1, :, :), 4);   % sum over fractions
-    frac_src1 = r.bed_mass_source(:, end, 1, :, 1) ./ max(src_total, 1e-12);
+    srctotal = sum(r.bedmasssource(:, end, 1, :, :), 4);   % sum over fractions
+    fracsrc1 = r.bedmasssource(:, end, 1, :, 1) ./ max(srctotal, 1e-12);
 
     nexttile; hold on; grid on;
-    plot(r.x, frac_src1, 'b', 'LineWidth', 1.5);
+    plot(r.x, fracsrc1, 'b', 'LineWidth', 1.5);
     yline(0.5, 'k--');
     xlabel('x (m)'); ylabel('Fraction from offshore source');
     title('Offshore source fraction at final time');
 
     nexttile; hold on; grid on;
     plot(r.x, r.zb(:,1),  'k--', 'DisplayName', 'Initial');
-    plot(r.x, r.zb_final, 'b',   'DisplayName', 'Final', 'LineWidth', 1.5);
+    plot(r.x, r.zbfinal, 'b',   'DisplayName', 'Final', 'LineWidth', 1.5);
     legend; xlabel('x (m)'); ylabel('z (m)'); title('Bed change');
 
     sgtitle(ttl);
 end
 
-function _plot_thermal(r, ttl)
+function plotthermal(r, ttl)
     figure('Name', ttl, 'NumberTitle', 'off');
     tiledlayout(2, 2, 'TileSpacing', 'compact');
 
@@ -1138,28 +1138,28 @@ function _plot_thermal(r, ttl)
         xlabel('x (m)'); ylabel('ALT (m)'); title('Active-layer thickness (final)');
     end
 
-    if isfield(r, 'zb_hard')
+    if isfield(r, 'zbhard')
         nexttile; hold on; grid on;
         plot(r.x, r.zb(:,1),      'k--', 'DisplayName', 'Initial bed');
-        plot(r.x, r.zb_final,     'b',   'DisplayName', 'Final bed',   'LineWidth', 1.5);
-        plot(r.x, r.zb_hard(:,end), 'r--', 'DisplayName', 'Hardbottom', 'LineWidth', 1);
+        plot(r.x, r.zbfinal,     'b',   'DisplayName', 'Final bed',   'LineWidth', 1.5);
+        plot(r.x, r.zbhard(:,end), 'r--', 'DisplayName', 'Hardbottom', 'LineWidth', 1);
         legend; xlabel('x (m)'); ylabel('z (m)'); title('Bed and hardbottom');
     end
 
     nexttile; hold on; grid on;
-    dzb = r.zb_final - r.zb(:,1);
+    dzb = r.zbfinal - r.zb(:,1);
     plot(r.x, dzb, 'm', 'LineWidth', 1.5);
     yline(0, 'k--');
-    xlabel('x (m)'); ylabel('\Deltaz_b (m)'); title('Bed-level change');
+    xlabel('x (m)'); ylabel('\Deltazb (m)'); title('Bed-level change');
 
     nexttile; hold on; grid on;
-    plot(r.x, r.hrms_final, 'b', 'LineWidth', 1.5);
-    xlabel('x (m)'); ylabel('H_{rms} (m)'); title('Wave height (final)');
+    plot(r.x, r.hrmsfinal, 'b', 'LineWidth', 1.5);
+    xlabel('x (m)'); ylabel('H{rms} (m)'); title('Wave height (final)');
 
     sgtitle(ttl);
 end
 
-function _plot_aeolian(r, ttl)
+function plotaeolian(r, ttl)
     figure('Name', ttl, 'NumberTitle', 'off');
     tiledlayout(1, 2, 'TileSpacing', 'compact');
 
@@ -1171,29 +1171,29 @@ function _plot_aeolian(r, ttl)
         plot(r.x, r.zb(:,ti), 'Color', cmap(ceil(ti/step)+1,:), 'LineWidth', 1);
     end
     plot(r.x, r.zb(:,1),   'k--', 'LineWidth', 1.5, 'DisplayName', 'Initial');
-    plot(r.x, r.zb_final,  'r',   'LineWidth', 2,   'DisplayName', 'Final');
+    plot(r.x, r.zbfinal,  'r',   'LineWidth', 2,   'DisplayName', 'Final');
     colorbar; clim([0 1]); xlabel('x (m)'); ylabel('z (m)');
     title('Profile evolution (coloured by time)');
     legend;
 
     nexttile; hold on; grid on;
-    dzb = r.zb_final - r.zb(:,1);
+    dzb = r.zbfinal - r.zb(:,1);
     bar(r.x, dzb, 'FaceColor', [0.3 0.6 0.9], 'EdgeColor', 'none');
     yline(0, 'k');
-    xlabel('x (m)'); ylabel('\Deltaz_b (m)'); title('Net bed change');
+    xlabel('x (m)'); ylabel('\Deltazb (m)'); title('Net bed change');
 
     sgtitle(ttl);
 end
 
-function _plot_arctic(r, ttl)
+function plotarctic(r, ttl)
     figure('Name', ttl, 'NumberTitle', 'off');
     tiledlayout(2, 3, 'TileSpacing', 'compact');
 
     nexttile; hold on; grid on;
     plot(r.x, r.zb(:,1),  'k--', 'DisplayName', 'Initial');
-    plot(r.x, r.zb_final, 'b',   'DisplayName', 'Final', 'LineWidth', 1.5);
-    if isfield(r, 'zb_hard')
-        plot(r.x, r.zb_hard(:,end), 'r--', 'DisplayName', 'Hardbottom');
+    plot(r.x, r.zbfinal, 'b',   'DisplayName', 'Final', 'LineWidth', 1.5);
+    if isfield(r, 'zbhard')
+        plot(r.x, r.zbhard(:,end), 'r--', 'DisplayName', 'Hardbottom');
     end
     legend; xlabel('x (m)'); ylabel('z (m)'); title('Bed profile');
 
@@ -1203,24 +1203,24 @@ function _plot_arctic(r, ttl)
         xlabel('x (m)'); ylabel('ALT (m)'); title('Active-layer thickness');
     end
 
-    if isfield(r, 'd50_surface')
+    if isfield(r, 'd50surface')
         nexttile; hold on; grid on;
-        plot(r.x, r.d50_surface(:,1)*1e3,   'k--', 'DisplayName', 'Initial');
-        plot(r.x, r.d50_surface(:,end)*1e3, 'b',   'DisplayName', 'Final', 'LineWidth', 1.5);
-        legend; xlabel('x (m)'); ylabel('d_{50} (mm)'); title('Surface grain size');
+        plot(r.x, r.d50surface(:,1)*1e3,   'k--', 'DisplayName', 'Initial');
+        plot(r.x, r.d50surface(:,end)*1e3, 'b',   'DisplayName', 'Final', 'LineWidth', 1.5);
+        legend; xlabel('x (m)'); ylabel('d{50} (mm)'); title('Surface grain size');
     end
 
     nexttile; hold on; grid on;
-    plot(r.x, r.hrms_final, 'b', 'LineWidth', 1.5);
-    xlabel('x (m)'); ylabel('H_{rms} (m)'); title('Wave height');
+    plot(r.x, r.hrmsfinal, 'b', 'LineWidth', 1.5);
+    xlabel('x (m)'); ylabel('H{rms} (m)'); title('Wave height');
 
     nexttile; hold on; grid on;
-    dzb = r.zb_final - r.zb(:,1);
+    dzb = r.zbfinal - r.zb(:,1);
     plot(r.x, dzb, 'm', 'LineWidth', 1.5); yline(0, 'k--');
-    xlabel('x (m)'); ylabel('\Deltaz_b (m)'); title('Net bed change');
+    xlabel('x (m)'); ylabel('\Deltazb (m)'); title('Net bed change');
 
     nexttile; hold on; grid on;
-    plot(r.x, r.umean_final, 'm', 'LineWidth', 1.5); yline(0, 'k--');
+    plot(r.x, r.umeanfinal, 'm', 'LineWidth', 1.5); yline(0, 'k--');
     xlabel('x (m)'); ylabel('u (m/s)'); title('Mean velocity');
 
     sgtitle(ttl);
@@ -1230,61 +1230,61 @@ end
 %  JULIA EXECUTION
 % =========================================================================
 
-function _write_julia_runner(runner_path, toml_file, nc_file)
+function writejuliarunner(runnerpath, tomlfile, ncfile)
 % Write a minimal Julia script that reads a .cshore TOML and saves NetCDF.
 
-    fid = fopen(runner_path, 'w');
-    fprintf(fid, '# Auto-generated by cshore_jl.m -- do not edit\n');
+    fid = fopen(runnerpath, 'w');
+    fprintf(fid, '# Auto-generated by cshorejl.m -- do not edit\n');
     fprintf(fid, 'using CSHORE\n\n');
 
     % Provenance: check TOML for provenance block and pass if present
-    fprintf(fid, 'toml_path = raw"%s"\n', strrep(toml_file, '\', '/'));
-    fprintf(fid, 'nc_path   = raw"%s"\n\n', strrep(nc_file,  '\', '/'));
+    fprintf(fid, 'tomlpath = raw"%s"\n', strrep(tomlfile, '\', '/'));
+    fprintf(fid, 'ncpath   = raw"%s"\n\n', strrep(ncfile,  '\', '/'));
 
-    fprintf(fid, 'cfg = read_cshorejl(toml_path)\n\n');
+    fprintf(fid, 'cfg = readcshorejl(tomlpath)\n\n');
 
     % Read provenance mask if present in TOML
     fprintf(fid, '# Provenance (optional)\n');
-    fprintf(fid, 'prov_cfg = nothing\n');
+    fprintf(fid, 'provcfg = nothing\n');
     fprintf(fid, 'try\n');
     fprintf(fid, '    import TOML\n');
-    fprintf(fid, '    d = TOML.parsefile(toml_path)\n');
-    fprintf(fid, '    prov_d = get(d, "provenance", nothing)\n');
-    fprintf(fid, '    if prov_d !== nothing && get(prov_d, "active", false)\n');
-    fprintf(fid, '        src_file = joinpath(dirname(toml_path), prov_d["source_file"])\n');
-    fprintf(fid, '        names = get(prov_d, "source_names", nothing)\n');
-    fprintf(fid, '        prov_cfg = ProvenanceConfig(src_file; source_names=names)\n');
+    fprintf(fid, '    d = TOML.parsefile(tomlpath)\n');
+    fprintf(fid, '    provd = get(d, "provenance", nothing)\n');
+    fprintf(fid, '    if provd !== nothing && get(provd, "active", false)\n');
+    fprintf(fid, '        srcfile = joinpath(dirname(tomlpath), provd["sourcefile"])\n');
+    fprintf(fid, '        names = get(provd, "sourcenames", nothing)\n');
+    fprintf(fid, '        provcfg = ProvenanceConfig(srcfile; sourcenames=names)\n');
     fprintf(fid, '    end\n');
     fprintf(fid, 'catch; end\n\n');
 
-    fprintf(fid, 'run_simulation!(cfg;\n');
-    fprintf(fid, '    outfile           = nc_path,\n');
-    fprintf(fid, '    output_interval_s = 0.0,\n');
-    fprintf(fid, '    write_composition = true,\n');
-    fprintf(fid, '    write_T_profile   = true,\n');
-    fprintf(fid, '    write_transport   = true,\n');
-    fprintf(fid, '    provenance        = prov_cfg)\n');
+    fprintf(fid, 'runsimulation!(cfg;\n');
+    fprintf(fid, '    outfile           = ncpath,\n');
+    fprintf(fid, '    outputintervals = 0.0,\n');
+    fprintf(fid, '    writecomposition = true,\n');
+    fprintf(fid, '    writeTprofile   = true,\n');
+    fprintf(fid, '    writetransport   = true,\n');
+    fprintf(fid, '    provenance        = provcfg)\n');
     fclose(fid);
 end
 
-function _julia_exec(runner_jl, opts)
+function juliaexec(runnerjl, opts)
 % Execute a Julia script, either via the julia CLI or a compiled executable.
 
     if isfield(opts, 'exe') && ~isempty(opts.exe)
         % Compiled executable: expects the runner .jl path as argument
-        cmd = sprintf('"%s" "%s"', opts.exe, runner_jl);
+        cmd = sprintf('"%s" "%s"', opts.exe, runnerjl);
     else
         proj = '';
-        if isfield(opts, 'julia_project') && ~isempty(opts.julia_project)
-            proj = sprintf('--project="%s"', opts.julia_project);
+        if isfield(opts, 'juliaproject') && ~isempty(opts.juliaproject)
+            proj = sprintf('--project="%s"', opts.juliaproject);
         else
-            % Auto-detect: look for Project.toml in cshore_jl.m's directory and parents
-            proj_root = _find_julia_project();
-            if ~isempty(proj_root)
-                proj = sprintf('--project="%s"', proj_root);
+            % Auto-detect: look for Project.toml in cshorejl.m's directory and parents
+            projroot = findjuliaproject();
+            if ~isempty(projroot)
+                proj = sprintf('--project="%s"', projroot);
             end
         end
-        cmd = sprintf('"%s" %s "%s"', opts.julia_exe, proj, runner_jl);
+        cmd = sprintf('"%s" %s "%s"', opts.juliaexe, proj, runnerjl);
     end
 
     if opts.verbose
@@ -1293,19 +1293,19 @@ function _julia_exec(runner_jl, opts)
 
     [status, output] = system(cmd);
     if status ~= 0
-        error('cshore_jl: Julia execution failed (exit %d):\n%s', status, output);
+        error('cshorejl: Julia execution failed (exit %d):\n%s', status, output);
     end
     if opts.verbose && ~isempty(strtrim(output))
         fprintf('%s\n', output);
     end
 end
 
-function root = _find_julia_project()
+function root = findjuliaproject()
 % Walk up from this file's directory to find the nearest Project.toml.
     here = fileparts(mfilename('fullpath'));
     root = '';
     d = here;
-    for _ = 1:6
+    for k = 1:6
         if exist(fullfile(d, 'Project.toml'), 'file')
             root = d;
             return;
@@ -1320,11 +1320,11 @@ end
 %  TOML WRITER HELPERS
 % =========================================================================
 
-function s = _toml_struct()
+function s = tomlstruct()
     s = struct();
 end
 
-function s = _set(s, dotpath, val)
+function s = set(s, dotpath, val)
 % Set a nested field using dot notation ('section.field' -> s.section.field).
     parts = strsplit(dotpath, '.');
     if length(parts) == 1
@@ -1339,7 +1339,7 @@ function s = _set(s, dotpath, val)
     end
 end
 
-function _write_toml(path, s)
+function writetoml(path, s)
 % Write a nested struct as a TOML file.
     fid = fopen(path, 'w');
     fields = fieldnames(s);
@@ -1348,7 +1348,7 @@ function _write_toml(path, s)
         f = fields{i};
         v = s.(f);
         if ~isstruct(v)
-            _toml_write_val(fid, f, v, '');
+            tomlwriteval(fid, f, v, '');
         end
     end
     % Sections (structs)
@@ -1359,14 +1359,14 @@ function _write_toml(path, s)
             fprintf(fid, '\n[%s]\n', f);
             sf = fieldnames(v);
             for j = 1:length(sf)
-                _toml_write_val(fid, sf{j}, v.(sf{j}), '');
+                tomlwriteval(fid, sf{j}, v.(sf{j}), '');
             end
         end
     end
     fclose(fid);
 end
 
-function _toml_write_val(fid, key, val, indent)
+function tomlwriteval(fid, key, val, indent)
     if islogical(val)
         fprintf(fid, '%s%s = %s\n', indent, key, mat2str(val));
     elseif ischar(val) || isstring(val)
@@ -1387,15 +1387,15 @@ function _toml_write_val(fid, key, val, indent)
     end
 end
 
-function _toml_comment(fid, txt)
+function tomlcomment(fid, txt)
     fprintf(fid, '# %s\n', txt);
 end
 
-function _toml_int(fid, key, val)
+function tomlint(fid, key, val)
     fprintf(fid, '%s = %d\n', key, val);
 end
 
-function _toml_float(fid, key, val)
+function tomlfloat(fid, key, val)
     fprintf(fid, '%s = %.10g\n', key, val);
 end
 
@@ -1403,16 +1403,16 @@ end
 %  MISC HELPERS
 % =========================================================================
 
-function opts = _default_opts()
-    opts.julia_exe     = 'julia';
-    opts.julia_project = '';
+function opts = defaultopts()
+    opts.juliaexe     = 'julia';
+    opts.juliaproject = '';
     opts.exe           = '';
-    opts.outdir        = fullfile(tempdir, 'cshore_jl_runs');
+    opts.outdir        = fullfile(tempdir, 'cshorejlruns');
     opts.plot          = true;
     opts.verbose       = true;
 end
 
-function opts = _merge_opts(base, over)
+function opts = mergeopts(base, over)
     opts = base;
     fields = fieldnames(over);
     for i = 1:length(fields)
@@ -1420,7 +1420,7 @@ function opts = _merge_opts(base, over)
     end
 end
 
-function d = _ensure_dir(varargin)
+function d = ensuredir(varargin)
     for i = 1:nargin
         d = varargin{i};
         if ~isempty(d) && ~exist(d, 'dir')
@@ -1430,17 +1430,17 @@ function d = _ensure_dir(varargin)
     if nargin > 0; d = varargin{1}; end
 end
 
-function root = _repo_root()
+function root = reporoot()
 % Returns the CSHORE.jl repo root (parent of the matlab/ directory).
     root = fileparts(fileparts(mfilename('fullpath')));
 end
 
-function n = _infile_first_int(line)
+function n = infilefirstint(line)
     toks = strsplit(strtrim(line));
     n = str2double(toks{1});
 end
 
-function _write_csv(path, headers, data)
+function writecsv(path, headers, data)
     fid = fopen(path, 'w');
     fprintf(fid, '%s\n', strjoin(headers, ','));
     for i = 1:size(data, 1)
@@ -1450,7 +1450,7 @@ function _write_csv(path, headers, data)
     fclose(fid);
 end
 
-function mat = _read_ref_block(path, ncols)
+function mat = readrefblock(path, ncols)
 % Read a single-block FORTRAN reference file (header "L NJ TIME" + NJ rows).
     fid = fopen(path, 'r');
     header = strsplit(strtrim(fgetl(fid)));
@@ -1463,6 +1463,6 @@ function mat = _read_ref_block(path, ncols)
     fclose(fid);
 end
 
-function x = ft_ob_x(ref_ob)
-    x = ref_ob(:, 1);
+function x = ftobx(refob)
+    x = refob(:, 1);
 end
