@@ -217,7 +217,7 @@ function tomlpath = cshoreinfiletotoml(infilepath, tomlpath, opts)
 
     % [boundary]
     fprintf(fid, '[boundary]\n');
-    fprintf(fid, 'bcfile = "waves.csv"\n');
+    fprintf(fid, 'bc_file = "waves.csv"\n');
     fprintf(fid, '\n');
 
     % [overtopping] if present
@@ -672,7 +672,7 @@ function result = cshoreexamplestandard(opts)
                [t, ones(nt,1), 8*ones(nt,1), zeros(nt,1)]);
 
     s = set(s, 'bathymetry.file', 'bathy.csv');
-    s = set(s, 'boundary.bcfile', 'waves.csv');
+    s = set(s, 'boundary.bc_file', 'waves.csv');
 
     writetoml(toml, s);
     result = cshorejlrun(toml, opts);
@@ -723,7 +723,7 @@ function result = cshoreexamplemultifraction(opts)
     s = set(s, 'grid.dx',        1.0);
     s = set(s, 'sediment.d50',   2.5e-4);  % bulk representative
     s = set(s, 'bathymetry.file', 'bathy.csv');
-    s = set(s, 'boundary.bcfile', 'waves.csv');
+    s = set(s, 'boundary.bc_file', 'waves.csv');
 
     % Multifraction block -- key new capability
     s = set(s, 'multifraction.grainsizes',    [0.15e-3, 0.25e-3, 0.50e-3]);
@@ -781,7 +781,7 @@ function result = cshoreexampleprovenance(opts)
     s = set(s, 'grid.dx',        1.0);
     s = set(s, 'sediment.d50',   3e-4);
     s = set(s, 'bathymetry.file', 'bathy.csv');
-    s = set(s, 'boundary.bcfile', 'waves.csv');
+    s = set(s, 'boundary.bc_file', 'waves.csv');
 
     % Provenance block -- pass mask and source names to the Julia runner
     s = set(s, 'provenance.active',       true);
@@ -840,7 +840,7 @@ function result = cshoreexamplethermal(opts)
     s = set(s, 'grid.dx',        2.0);
     s = set(s, 'sediment.d50',   3e-4);
     s = set(s, 'bathymetry.file', 'bathy.csv');
-    s = set(s, 'boundary.bcfile', 'waves.csv');
+    s = set(s, 'boundary.bc_file', 'waves.csv');
 
     % Thermal submodel
     s = set(s, 'thermal.active',     true);
@@ -851,7 +851,7 @@ function result = cshoreexamplethermal(opts)
     s = set(s, 'thermal.moisture',   0.35);    % ice-rich (35% moisture)
     s = set(s, 'thermal.kfrozen',   1.5);
     s = set(s, 'thermal.kthawed',   0.8);
-    s = set(s, 'thermal.thermalbcfile', 'thermalbc.csv');
+    s = set(s, 'thermal.thermal_bc_file', 'thermalbc.csv');
 
     % Hillslope diffusion (thermally gated -- only active where thawed)
     s = set(s, 'diffusion.active',          true);
@@ -916,7 +916,7 @@ function result = cshoreexampleaeolian(opts)
     s = set(s, 'grid.dx',         1.0);
     s = set(s, 'sediment.d50',    2.5e-4);
     s = set(s, 'bathymetry.file', 'bathy.csv');
-    s = set(s, 'boundary.bcfile',  'waves.csv');
+    s = set(s, 'boundary.bc_file',  'waves.csv');
     s = set(s, 'boundary.windfile', 'wind.csv');
 
     % Aeolian transport block
@@ -996,7 +996,7 @@ function result = cshoreexamplearcticcombined(opts)
     s = set(s, 'options.isedav',   1);
     s = set(s, 'grid.dx',          2.0);
     s = set(s, 'bathymetry.file',  'bathy.csv');
-    s = set(s, 'boundary.bcfile', 'waves.csv');
+    s = set(s, 'boundary.bc_file', 'waves.csv');
     s = set(s, 'boundary.windfile', 'wind.csv');
 
     % Bimodal gravel + sand (Arctic beach)
@@ -1016,7 +1016,7 @@ function result = cshoreexamplearcticcombined(opts)
     s = set(s, 'thermal.Tinit',          -4.0);
     s = set(s, 'thermal.Tlower',         -4.0);
     s = set(s, 'thermal.moisture',        0.40);   % ice-rich permafrost
-    s = set(s, 'thermal.thermalbcfile', 'thermalbc.csv');
+    s = set(s, 'thermal.thermal_bc_file', 'thermalbc.csv');
 
     % Hillslope diffusion (thermally gated)
     s = set(s, 'diffusion.active',          true);
