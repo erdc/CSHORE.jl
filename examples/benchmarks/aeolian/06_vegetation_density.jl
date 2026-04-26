@@ -1,15 +1,15 @@
 #==============================================================================
-06_vegetation_density.jl — Density-based vegetation trapping (AEOLIS-style)
+06_vegetation_density.jl — Density-based vegetation capture (AEOLIS-style)
 
-Compares `ContourTrap` (Heaviside above z_contour) vs `VegetationDensityTrap`
+Compares `ContourVegetation` (Heaviside above z_contour) vs `DensityVegetation`
 (continuous Raupach η = 1 - exp(-α·ρ_veg)). Two scenarios:
 
   Step:  ρ_veg = 0 below x = 100 m, then jumps to 0.5 — equivalent to
          a vegetation contour at x = 100 m. Should give nearly the same
-         deposit pattern as ContourTrap (sanity check).
+         deposit pattern as ContourVegetation (sanity check).
 
   Ramp:  ρ_veg = 0 below x = 100 m, ramps linearly to 0.8 by x = 130 m.
-         Continuous trapping → smoother transition, deposition starts
+         Continuous capture → smoother transition, deposition starts
          earlier (where ρ_veg first exceeds 0) and grows progressively.
 ==============================================================================#
 
@@ -18,7 +18,7 @@ using CSHORE, Printf
 using CSHORE: build_config, OptionFlags, make_sediment, MultifractionConfig,
               initialize_state, apply_initial_bathymetry!,
               compute_derived_constants!, compute_bed_slope!, step_bc_window!,
-              AeolianConfig, ContourTrap, VegetationDensityTrap
+              AeolianConfig, ContourVegetation, DensityVegetation
 const CM = CSHORE.CairoMakie
 
 const OUTDIR = joinpath(@__DIR__, "..", "output")
@@ -38,7 +38,7 @@ T_HRS  = 12.0
 ntimes = 13
 timebc = collect(range(0.0, T_HRS * 3600.0; length = ntimes))
 
-function run_case(; trapping)
+function run_case(; vegetation)
     Hrms0 = 0.05 / sqrt(2.0)
     cfg = build_config(
         dx = DX, bathymetry_x = x, bathymetry_z = copy(z0),
@@ -55,7 +55,7 @@ function run_case(; trapping)
             initial_fractions = [1.0],
             transport_formula = :size_adaptive),
         aeolian = AeolianConfig(
-            trapping = trapping,
+            vegetation = vegetation,
             Ck = 1.8,
             saturation_length = 5.0,
             dune_decay_length = 5.0,
@@ -75,7 +75,7 @@ function run_case(; trapping)
     )
 end
 
-# Build the three trapping configurations
+# Build the three vegetation configurations
 i_contour_x = 100.0   # vegetation contour location for the contour case
 nx_total = length(x)
 
@@ -90,23 +90,23 @@ vegrho_ramp = [
     end
     for xi in x]
 
-# Find the elevation that x=100 corresponds to so ContourTrap is comparable
+# Find the elevation that x=100 corresponds to so ContourVegetation is comparable
 i100 = findfirst(xi -> xi >= 100.0, x)
 z_at_x100 = z0[i100]
 
 cases = [
-    (label = "ContourTrap @ z = $(round(z_at_x100, digits=2)) m",
-     result = run_case(trapping = ContourTrap(z_contour = z_at_x100))),
+    (label = "ContourVegetation @ z = $(round(z_at_x100, digits=2)) m",
+     result = run_case(vegetation = ContourVegetation(z_contour = z_at_x100))),
     (label = "VegDensity (step ρ=0.5)",
-     result = run_case(trapping = VegetationDensityTrap(vegrho = vegrho_step, alpha = 4.0))),
+     result = run_case(vegetation = DensityVegetation(vegrho = vegrho_step, alpha = 4.0))),
     (label = "VegDensity (ramp 0→0.8 over 100-130 m)",
-     result = run_case(trapping = VegetationDensityTrap(vegrho = vegrho_ramp, alpha = 4.0))),
+     result = run_case(vegetation = DensityVegetation(vegrho = vegrho_ramp, alpha = 4.0))),
 ]
 
 # Diagnostics
-println("=== VegetationDensityTrap vs ContourTrap ===")
+println("=== DensityVegetation vs ContourVegetation ===")
 println("12 hr at u10 = 12 m/s onshore, exponential deposition, α = 4.0\n")
-@printf("%-50s   %12s   %12s   %12s\n", "trapping", "max erosion",
+@printf("%-50s   %12s   %12s   %12s\n", "vegetation model", "max erosion",
         "max deposit", "x_dep_peak")
 println("─"^100)
 for c in cases
@@ -122,10 +122,10 @@ xlo, xhi = 50.0, 160.0
 
 # Top: vegetation density profiles for context
 ax_v = CM.Axis(fig[1, 1]; ylabel = "Vegetation density ρ",
-               title = "Trap-model inputs")
+               title = "Vegetation-model inputs")
 mask = (x .>= xlo) .& (x .<= xhi)
 CM.lines!(ax_v, x[mask], fill(0.5, sum(mask)); color = :black,
-          linewidth = 1.5, linestyle = :dash, label = "ContourTrap (Heaviside)")
+          linewidth = 1.5, linestyle = :dash, label = "ContourVegetation (Heaviside)")
 CM.lines!(ax_v, x[mask], vegrho_step[mask]; color = :firebrick,
           linewidth = 2.0, label = "VegDensity step (ρ=0.5)")
 CM.lines!(ax_v, x[mask], vegrho_ramp[mask]; color = :darkgreen,
@@ -137,7 +137,7 @@ CM.hidexdecorations!(ax_v; grid = false)
 
 # Middle: bed change comparison
 ax_dz = CM.Axis(fig[2, 1]; ylabel = "Δzb (cm)",
-                title = "Bed change after $(T_HRS) hr — three trap models")
+                title = "Bed change after $(T_HRS) hr — three vegetation models")
 case_colors = (:black, :firebrick, :darkgreen)
 case_styles = (:dash, :solid, :solid)
 for (i, c) in enumerate(cases)

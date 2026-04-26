@@ -25,7 +25,7 @@ The scan covers:
       C5 — + DiffusionConfig (default max_diffusivity=1000 — slow)
       C6 — + DiffusionConfig (tuned max_diffusivity=1.0 — fast)
 
-The C5 vs C6 comparison documents the diffusion-CFL trap.
+The C5 vs C6 comparison documents the diffusion-CFL pitfall.
 
 Output: a table of μs/cell-step + a heatmap.
 ==============================================================================#
@@ -35,7 +35,7 @@ using CSHORE, Printf
 using CSHORE: build_config, OptionFlags, make_sediment, MultifractionConfig,
               initialize_state, apply_initial_bathymetry!,
               compute_derived_constants!, compute_bed_slope!, step_bc_window!,
-              AeolianConfig, ContourTrap, WindShearConfig, DiffusionConfig
+              AeolianConfig, ContourVegetation, WindShearConfig, DiffusionConfig
 const CM = CSHORE.CairoMakie
 
 const OUTDIR = joinpath(@__DIR__, "..", "output")
@@ -98,7 +98,7 @@ function run_combo(; combo::Symbol, N::Int)
         iwindshear = use_shear ? 1 : 0,
         iwind = 0)
     aeolian = use_aeolian ? AeolianConfig(
-        trapping = ContourTrap(z_contour = 1.5),
+        vegetation = ContourVegetation(z_contour = 1.5),
         Ck = 1.8, saturation_length = 5.0,
         dune_decay_length = 8.0,
         deposition_shape = :triangular,

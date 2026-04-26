@@ -30,7 +30,7 @@ using CSHORE, Printf, Random
 using CSHORE: build_config, OptionFlags, make_sediment, MultifractionConfig,
               initialize_state, apply_initial_bathymetry!,
               compute_derived_constants!, compute_bed_slope!, step_bc_window!,
-              AeolianConfig, VegetationDensityTrap, WindShearConfig,
+              AeolianConfig, DensityVegetation, WindShearConfig,
               DiffusionConfig
 const CM = CSHORE.CairoMakie
 
@@ -95,7 +95,7 @@ function run_case(; DX::Float64, N_DAYS::Int, solver::Symbol, seed::Int = 202504
             initial_fractions = [0.7, 0.3],
             transport_formula = :size_adaptive),
         aeolian = AeolianConfig(
-            trapping = VegetationDensityTrap(
+            vegetation = DensityVegetation(
                 vegrho = build_vegrho(x), alpha = 4.0,
                 dynamics_enabled = true,
                 vegrho_eq = build_vegrho(x),

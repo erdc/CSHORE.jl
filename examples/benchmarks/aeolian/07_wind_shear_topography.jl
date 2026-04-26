@@ -18,7 +18,7 @@ Three cases on the same Gaussian-dune profile + wind:
 Setup: 300 m flat back-beach with a single Gaussian dune (σ = 8 m,
 peak 4 m above the flat) centered at x = 150 m. 6 hr at u10 = 12 m/s
 onshore, no vegetation contour, exponential deposition. Without a
-trapping contour, the differences come purely from the spatial u*
+vegetation contour, the differences come purely from the spatial u*
 field reshaping where transport occurs.
 ==============================================================================#
 
@@ -27,7 +27,7 @@ using CSHORE, Printf
 using CSHORE: build_config, OptionFlags, make_sediment, MultifractionConfig,
               initialize_state, apply_initial_bathymetry!,
               compute_derived_constants!, compute_bed_slope!, step_bc_window!,
-              AeolianConfig, ContourTrap, WindShearConfig
+              AeolianConfig, ContourVegetation, WindShearConfig
 const CM = CSHORE.CairoMakie
 
 const OUTDIR = joinpath(@__DIR__, "..", "output")
@@ -84,7 +84,7 @@ function run_case(; label::String, iwindshear::Int, lee_slope::Float64 = 0.4,
             initial_fractions = [1.0],
             transport_formula = :size_adaptive),
         aeolian = AeolianConfig(
-            trapping = ContourTrap(z_contour = NaN),   # no trap — bypass mode
+            vegetation = ContourVegetation(z_contour = NaN),   # no contour — bypass mode
             Ck = 1.8,
             saturation_length = 5.0,
             dune_decay_length = 5.0,

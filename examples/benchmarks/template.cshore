@@ -79,13 +79,13 @@ bc_file = "waves.csv"   # columns: time (s), hrms (m), tp (s), swl (m) [, wangle
 # ─── Aeolian transport (optional — enable with iaeolian = 1) ────────────────
 # [aeolian]
 # active          = true
-# z_contour       = 2.5          # trapping contour elevation (m)
+# z_contour       = 2.5          # vegetation contour elevation (m)
 # decay_length    = 1.0          # exponential ramp-up above contour (m, 0=sharp)
 # Ck              = 1.8          # Kawamura coefficient
 # z_meas          = 10.0         # anemometer height (m)
 # runup_buffer    = 0.0          # dry-beach seaward edge above SWL (m)
 # saturation_length = 5.0        # fetch-saturation length scale (m)
-# dune_decay_length = 5.0        # deposition decay length inside trap zone (m)
+# dune_decay_length = 5.0        # deposition decay length inside deposition zone (m)
 
 # ─── Thermal / permafrost (optional) ────────────────────────────────────────
 # [thermal]

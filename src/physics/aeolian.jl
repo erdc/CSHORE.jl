@@ -2,7 +2,7 @@
 aeolian.jl — Wind-driven sediment transport (IAEOLIAN=1).
 
 Phase 1: DRT-style Kawamura (1951) transport with Delgado-Fernández (2011)
-fetch limitation, extended for multifraction sand and contour-based trapping.
+fetch limitation, extended for multifraction sand and contour-based vegetation capture.
 
 Reference: Dune Response Tool (https://github.com/erdc/dune-response-tool),
 specifically the `drt_accretion.m` file. The Julia port:
@@ -17,29 +17,29 @@ specifically the `drt_accretion.m` file. The Julia port:
   weighted by surface availability comp_k (active-layer fractions).
 - Applies fetch limitation: F = beach_width / |cos θ_w|, multiplied by
   sin(π F / 2 Fc) when F < Fc = a · u_w + b. Cross-shore projection by cos.
-- Trapping is delegated to an `AeolianTrappingModel`. `ContourTrap` (DRT-
-  parity) deposits 100% above z_contour with optional exponential ramp-up.
+- Vegetation capture is delegated to an `AeolianVegetationModel`. `ContourVegetation`
+  (DRT-parity) deposits 100% above z_contour with optional exponential ramp-up.
 
 Bed change is applied to `state.zb` directly. Losses exiting the domain
 landward / seaward are accumulated in `state.ae_loss_landward / _seaward`
 for mass-balance bookkeeping.
 
 PHASE 2 hooks (left as TODO comments):
-- VegetationDensityTrap with continuous trapping efficiency
+- DensityVegetation with continuous capture efficiency
 - Time-varying surface moisture from wave-action wet/dry cycle
 - Sheltering from non-erodible (coarse) fractions
 ==============================================================================#
 
 """
-    trap_efficiency(model::AeolianTrappingModel, j::Int, state, l::Int) -> η
+    capture_efficiency(model::AeolianVegetationModel, j::Int, state, l::Int) -> η
 
-Return the per-cell aeolian trap efficiency `η ∈ [0, 1]`. Cell `j` retains
+Return the per-cell aeolian capture efficiency `η ∈ [0, 1]`. Cell `j` retains
 fraction `η` of the incoming wind-blown flux; the remainder passes downwind.
 """
-function trap_efficiency end
+function capture_efficiency end
 
-@inline function trap_efficiency(t::ContourTrap, j::Int, state::CshoreState, l::Int)
-    isnan(t.z_contour) && return 0.0          # no trap configured → flux passes through
+@inline function capture_efficiency(t::ContourVegetation, j::Int, state::CshoreState, l::Int)
+    isnan(t.z_contour) && return 0.0          # no contour configured → flux passes through
     z = state.zb[j, l]
     if z < t.z_contour
         return 0.0
@@ -50,14 +50,14 @@ function trap_efficiency end
     return 1.0 - exp(-(z - t.z_contour) / t.decay_length)
 end
 
-@inline function trap_efficiency(t::VegetationDensityTrap, j::Int,
+@inline function capture_efficiency(t::DensityVegetation, j::Int,
                                  state::CshoreState, l::Int)
     rho = j <= length(t.vegrho) ? t.vegrho[j] : 0.0
     rho <= 0.0 && return 0.0
     return 1.0 - exp(-t.alpha * rho)
 end
 
-@inline function trap_efficiency(t::MultiSpeciesVegetationTrap, j::Int,
+@inline function capture_efficiency(t::MultiSpeciesVegetation, j::Int,
                                   state::CshoreState, l::Int)
     nrows = size(t.biomass, 1)
     j <= nrows || return 0.0
@@ -118,8 +118,8 @@ end
 
 Apply one aeolian sub-step over duration `dt` (seconds). Reads the wind
 record (BoundaryTimeSeries.w10, .wangle) at the current `state.time`,
-computes per-fraction Kawamura flux on the dry beach, applies trapping
-according to `config.aeolian.trapping`, and updates `state.zb`. Tracks
+computes per-fraction Kawamura flux on the dry beach, applies vegetation
+capture according to `config.aeolian.vegetation`, and updates `state.zb`. Tracks
 mass loss to the domain edges.
 
 Wind-direction convention:
@@ -204,7 +204,7 @@ function step_aeolian!(state::CshoreState, config::CshoreConfig,
         end
 
         # ------------------------------------------------------------
-        # 1. Identify the dry-beach (active) zone vs the trap zone
+        # 1. Identify the dry-beach (active) zone vs the deposition zone
         # ------------------------------------------------------------
         # Seaward edge of the truly-dry beach is taken directly from
         # CSHORE's own tracker — `state.jdry` when IOVER=1 (post-swash
@@ -215,13 +215,13 @@ function step_aeolian!(state::CshoreState, config::CshoreConfig,
         i_runup = _aeolian_runup_node(state, config, l, swl)
         i_runup == 0 && continue   # no usable dry-beach line
 
-        # Vegetation contour: first cell where the trapping model gives η > 0.
-        # For ContourTrap this is z >= z_contour. Marks the seaward edge of
+        # Vegetation contour: first cell where the vegetation model gives η > 0.
+        # For ContourVegetation this is z >= z_contour. Marks the seaward edge of
         # the vegetated zone (and therefore the LANDWARD edge of the bare
         # erodible beach).
         i_contour_start = jmax + 1   # default: no contour → no vegetation
         @inbounds for j in i_runup:jmax
-            if trap_efficiency(cfg.trapping, j, state, l) > 0.0
+            if capture_efficiency(cfg.vegetation, j, state, l) > 0.0
                 i_contour_start = j; break
             end
         end
@@ -233,7 +233,7 @@ function step_aeolian!(state::CshoreState, config::CshoreConfig,
         # [i_contour_start, i_dep_start) become a vegetation-protected
         # bypass zone (no entrainment, no deposition — wind passes through
         # cleanly). Useful when the seaward vegetation edge marks where
-        # wind starts to slow but the actual sand-trapping (denser
+        # wind starts to slow but the actual sand capture (denser
         # back-dune vegetation, higher canopy, etc.) sits further inland.
         i_dep_start = i_contour_start
         if i_contour_start <= jmax && cfg.veg_deposition_center > 0.0
@@ -394,13 +394,13 @@ function step_aeolian!(state::CshoreState, config::CshoreConfig,
         # fraction load q_k (m²/s sand-vol) along the wind direction,
         # cell by cell. At each cell:
         #
-        #   • Active beach (bare, between runup and trap):
+        #   • Active beach (bare, between runup and deposition zone):
         #         Q approaches local capacity Q_cap with saturation length
         #         L_sat:  Q' = Q + (Q_cap - Q) · (1 - exp(-Δx/L_sat))
         #     If Q < Q_cap: net erosion (the bed supplies the deficit).
         #     If Q ≥ Q_cap: net zero — the bypass condition.
         #
-        #   • Trap zone (above contour, with onshore wind):
+        #   • Deposition zone (above contour, with onshore wind):
         #         Q decays as  Q' = Q · exp(-η · Δx / L_dune)
         #     Mass lost from Q is deposited in this cell.
         #
@@ -421,7 +421,7 @@ function step_aeolian!(state::CshoreState, config::CshoreConfig,
         # Onshore wind: march from `active_lo` landward to `jmax`. Anything
         # leaving at j = jmax is recorded as landward loss.
         # Offshore wind: start at the most landward dry cell (or active_hi
-        # if there's a trap; we don't entrain inside the trap zone with
+        # if there's a deposition zone; we don't entrain inside it with
         # offshore wind — vegetation roots hold the bed). March seaward,
         # crossing the active beach (entrainment), then into the wet zone
         # (deposition), and finally exit at j = 1 if anything is still
@@ -450,7 +450,7 @@ function step_aeolian!(state::CshoreState, config::CshoreConfig,
         @inbounds j = j_first
         while true
             in_active = active_lo <= j <= active_hi
-            in_trap   = !in_active && (j >= i_dep_start)
+            in_dep   = !in_active && (j >= i_dep_start)
             below_runup = j < active_lo
             # Cells in [i_contour_start, i_dep_start) are vegetation-protected
             # bypass — no entrainment, no deposition. Falls through to the
@@ -461,8 +461,8 @@ function step_aeolian!(state::CshoreState, config::CshoreConfig,
             # seaward edge of the deposition zone (DRT MorphologyResolving
             # Style 1/2 parity). This is a one-shot pre-deposition done before
             # the per-fraction loop so the per-fraction code can be a no-op
-            # in the trap zone for these shapes.
-            if onshore && in_trap && !triangle_applied &&
+            # in the deposition zone for these shapes.
+            if onshore && in_dep && !triangle_applied &&
                cfg.deposition_shape in (:triangular, :right_triangle, :gaussian)
                 _apply_triangular_deposit!(state, cfg, l, j, dx, dt, sporo1,
                                             q_k, jmax; rho_s = rho_s)
@@ -483,9 +483,9 @@ function step_aeolian!(state::CshoreState, config::CshoreConfig,
                     state.ae_dz[j] += dz / dt
                     _update_bed_mass!(state, j, l, k, dz, mass_per_m)
                     q_k[k] = q_new
-                elseif in_trap && onshore
+                elseif in_dep && onshore
                     if cfg.deposition_shape == :exponential
-                        eta = trap_efficiency(cfg.trapping, j, state, l)
+                        eta = capture_efficiency(cfg.vegetation, j, state, l)
                         q_new = q_k[k] * exp(-eta * dx / L_dune)
                         dz = -(q_new - q_k[k]) * dt * inv_dx_sporo  # pos = deposition
                         state.zb[j, l] += dz
@@ -505,7 +505,7 @@ function step_aeolian!(state::CshoreState, config::CshoreConfig,
                     q_k[k] = q_new
                 else
                     # Bypass cell: no change to load, no bed change.
-                    # (e.g. trap zone with offshore wind, or anywhere a
+                    # (e.g. deposition zone with offshore wind, or anywhere a
                     #  zone we don't model traverses.)
                 end
             end
@@ -567,8 +567,8 @@ end
 """
     update_vegetation_density!(state, config, dt)
 
-Evolve `VegetationDensityTrap.vegrho` per cell over duration `dt` (s)
-when `dynamics_enabled = true`. No-op for any other trap model or when
+Evolve `DensityVegetation.vegrho` per cell over duration `dt` (s)
+when `dynamics_enabled = true`. No-op for any other vegetation model or when
 dynamics are disabled.
 
 Per cell:
@@ -588,45 +588,45 @@ function update_vegetation_density!(state::CshoreState, config::CshoreConfig,
                                      dt::Float64)
     cfg = config.aeolian
     cfg === nothing && return nothing
-    trap = cfg.trapping
-    if trap isa VegetationDensityTrap
-        _update_density_trap!(state, trap, dt)
-    elseif trap isa MultiSpeciesVegetationTrap
-        _update_multispecies_trap!(state, trap, dt)
+    veg = cfg.vegetation
+    if veg isa DensityVegetation
+        _update_density_vegetation!(state, veg, dt)
+    elseif veg isa MultiSpeciesVegetation
+        _update_multispecies_vegetation!(state, veg, dt)
     end
     return nothing
 end
 
-@inline function _update_density_trap!(state::CshoreState,
-                                       trap::VegetationDensityTrap, dt::Float64)
-    trap.dynamics_enabled || return nothing
-    inv_tau = 1.0 / max(trap.tau_growth, 1.0)
-    ρ_eq_arr = isempty(trap.vegrho_eq) ? trap.vegrho : trap.vegrho_eq
-    n = length(trap.vegrho)
+@inline function _update_density_vegetation!(state::CshoreState,
+                                             veg::DensityVegetation, dt::Float64)
+    veg.dynamics_enabled || return nothing
+    inv_tau = 1.0 / max(veg.tau_growth, 1.0)
+    ρ_eq_arr = isempty(veg.vegrho_eq) ? veg.vegrho : veg.vegrho_eq
+    n = length(veg.vegrho)
     @inbounds for j in 1:n
-        ρ = trap.vegrho[j]
+        ρ = veg.vegrho[j]
         ρeq = j <= length(ρ_eq_arr) ? ρ_eq_arr[j] : ρ
         burial_rate = j <= length(state.ae_dz) ? max(0.0, state.ae_dz[j]) : 0.0
-        dρdt = (ρeq - ρ) * inv_tau - burial_rate * trap.k_burial
+        dρdt = (ρeq - ρ) * inv_tau - burial_rate * veg.k_burial
         ρ_new = ρ + dρdt * dt
-        trap.vegrho[j] = clamp(ρ_new, 0.0, 1.0)
+        veg.vegrho[j] = clamp(ρ_new, 0.0, 1.0)
     end
     return nothing
 end
 
-@inline function _update_multispecies_trap!(state::CshoreState,
-                                            trap::MultiSpeciesVegetationTrap,
-                                            dt::Float64)
-    trap.dynamics_enabled || return nothing
-    nrows = size(trap.biomass, 1)
-    nspecies = size(trap.biomass, 2)
-    nspecies == length(trap.species) || return nothing
+@inline function _update_multispecies_vegetation!(state::CshoreState,
+                                                  veg::MultiSpeciesVegetation,
+                                                  dt::Float64)
+    veg.dynamics_enabled || return nothing
+    nrows = size(veg.biomass, 1)
+    nspecies = size(veg.biomass, 2)
+    nspecies == length(veg.species) || return nothing
     @inbounds for s in 1:nspecies
-        sp = trap.species[s]
+        sp = veg.species[s]
         inv_tau_s = 1.0 / max(sp.tau_growth, 1.0)
         for j in 1:nrows
-            B = trap.biomass[j, s]
-            B_eq = trap.biomass_eq[j, s]
+            B = veg.biomass[j, s]
+            B_eq = veg.biomass_eq[j, s]
             burial_rate = j <= length(state.ae_dz) ? max(0.0, state.ae_dz[j]) : 0.0
             # First-order regrowth toward B_eq − burial-driven loss.
             # Regrowth shuts off if B_eq is zero (cell is bare).
@@ -635,7 +635,7 @@ end
             # Clamp to [0, 2·B_eq] so a regrowth overshoot can't run away
             # if dt is large relative to τ.
             B_max = 2.0 * max(B_eq, 0.0)
-            trap.biomass[j, s] = clamp(B_new, 0.0, B_max)
+            veg.biomass[j, s] = clamp(B_new, 0.0, B_max)
         end
     end
     return nothing

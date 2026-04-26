@@ -4,7 +4,7 @@
 Compares the three deposition footprints exposed via
 `AeolianConfig.deposition_shape`:
 
-  :exponential    — peak at seaward edge of trap, exponential decay landward
+  :exponential    — peak at seaward edge of deposition zone, exponential decay landward
                     (the simplest model, ~ DRT main-branch lumped behaviour)
   :triangular     — DRT MorphologyResolving Style 1: linear rise from 0 at
                     seaward edge to peak at L/3, linear fall to 0 at L
@@ -26,7 +26,7 @@ using CSHORE, Printf
 using CSHORE: build_config, OptionFlags, make_sediment, MultifractionConfig,
               initialize_state, apply_initial_bathymetry!,
               compute_derived_constants!, compute_bed_slope!, step_bc_window!,
-              AeolianConfig, ContourTrap
+              AeolianConfig, ContourVegetation
 const CM = CSHORE.CairoMakie
 
 const OUTDIR = joinpath(@__DIR__, "..", "output")
@@ -63,7 +63,7 @@ function run_case(; shape::Symbol, offset::Float64, L::Float64 = 15.0)
             initial_fractions = [1.0],
             transport_formula = :size_adaptive),
         aeolian = AeolianConfig(
-            trapping = ContourTrap(z_contour = 2.0),
+            vegetation = ContourVegetation(z_contour = 2.0),
             Ck = 1.8, runup_buffer = 0.05,
             saturation_length = 5.0,
             dune_decay_length = L,

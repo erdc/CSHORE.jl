@@ -80,7 +80,7 @@ Base.@kwdef struct OptionFlags
                                       # warning.
     iaeolian::Int = 0       # 0 = no aeolian transport; 1 = enable wind-driven cross-shore
                             # transport on the dry beach (DRT-style Kawamura) with optional
-                            # contour-based trapping. Requires AeolianConfig and a wind
+                            # contour-based vegetation capture. Requires AeolianConfig and a wind
                             # time series (BoundaryTimeSeries.w10, .wangle).
                             # Currently uses :size_adaptive multifraction integration —
                             # per-fraction Kawamura threshold gives armouring "for free".
@@ -612,63 +612,65 @@ formula with Delgado-Fernández fetch limitation. Two extensions over DRT:
     its surface availability (active layer composition). This gives
     armouring "for free" — fines move first, coarse stays put.
 
-  • Bypass mode. If no trapping contour is present (or the wind blows a
+  • Bypass mode. If no vegetation contour is present (or the wind blows a
     direction where it never crosses the contour), aeolian flux exits
     the model domain at the appropriate boundary and is removed from the
     sediment budget. Tracked as a diagnostic.
 
-Trapping is currently modeled via an abstract `AeolianTrappingModel` so
-later phases can add density-based vegetation, sheltering, etc., without
-changing the kernel.
+Vegetation-mediated capture is modeled via an abstract
+`AeolianVegetationModel` so later phases can add density-based vegetation,
+sheltering, etc., without changing the kernel.
 ===============================================================================#
 
 """
-Abstract base type for the aeolian-trapping model. Different concrete types
-encode different physical assumptions about where wind-blown sand stops:
+Abstract base type for the aeolian vegetation-capture model. Different
+concrete types encode different physical assumptions about where
+wind-blown sand stops:
 
-- `ContourTrap`         : Heaviside trap above an elevation contour (DRT-like).
-- (future) `VegetationDensityTrap` : continuous trapping based on cover fraction.
+- `ContourVegetation`          : Heaviside capture above an elevation contour (DRT-like).
+- `DensityVegetation`          : continuous capture based on cover fraction.
+- `MultiSpeciesVegetation`     : per-species biomass + aggregated capture.
 
-The kernel calls `trap_efficiency(model, j, state, l)` to get a per-cell
-trapping fraction `η ∈ [0, 1]`: the fraction of incoming flux that is
-deposited at this cell. Anything not trapped passes downwind.
+The kernel calls `capture_efficiency(model, j, state, l)` to get a per-cell
+capture fraction `η ∈ [0, 1]`: the fraction of incoming flux that is
+deposited at this cell. Anything not captured passes downwind.
 """
-abstract type AeolianTrappingModel end
+abstract type AeolianVegetationModel end
 
 """
-    ContourTrap(z_contour=NaN; decay_length=0.0)
+    ContourVegetation(z_contour=NaN; decay_length=0.0)
 
-DRT-style trapping. Above `z_contour` (m, in the same datum as `bed.dep`),
-trapping is active; below, flux passes through unchanged.
+DRT-style capture. Above `z_contour` (m, in the same datum as `bed.dep`),
+sand capture is active; below, flux passes through unchanged.
 
-- `z_contour` — elevation marking the seaward edge of the trap zone (m).
+- `z_contour` — elevation marking the seaward edge of the capture zone (m).
   In nature this is typically the dune-toe contour, identified by the
-  seaward limit of perennial vegetation. Set to `NaN` to disable trapping
+  seaward limit of perennial vegetation. Set to `NaN` to disable capture
   entirely (wind blows sand right out of the domain).
-- `decay_length` — exponential ramp-up of trap efficiency above the
+- `decay_length` — exponential ramp-up of capture efficiency above the
   contour (m). 0 = sharp Heaviside (all flux deposits in the first
-  trap-zone cell). >0 = `η = 1 - exp(-(z - z_contour)/decay_length)`,
+  capture-zone cell). >0 = `η = 1 - exp(-(z - z_contour)/decay_length)`,
   spreading deposition over a transition band — a common engineering
   smoothing.
 """
-Base.@kwdef struct ContourTrap <: AeolianTrappingModel
+Base.@kwdef struct ContourVegetation <: AeolianVegetationModel
     z_contour::Float64 = NaN
     decay_length::Float64 = 0.0
 end
 
 """
-    VegetationDensityTrap(; vegrho, alpha=1.0, ...)
+    DensityVegetation(; vegrho, alpha=1.0, ...)
 
-Continuous, density-based trapping. Each cell has a fractional vegetation
-cover `ρ_veg ∈ [0, 1]` and the per-cell trap efficiency follows a Raupach-
+Continuous, density-based capture. Each cell has a fractional vegetation
+cover `ρ_veg ∈ [0, 1]` and the per-cell capture efficiency follows a Raupach-
 style saturating exponential:
 
     η(j) = 1 - exp(-α · ρ_veg(j))
 
-so that low-density cells trap a small fraction of incoming flux,
-high-density cells trap nearly all of it, and bare cells (ρ_veg = 0)
+so that low-density cells capture a small fraction of incoming flux,
+high-density cells capture nearly all of it, and bare cells (ρ_veg = 0)
 let flux pass through. `alpha` controls the steepness — large `alpha`
-makes the response close to a Heaviside (similar to `ContourTrap`),
+makes the response close to a Heaviside (similar to `ContourVegetation`),
 small `alpha` (~1) gives a smooth ramp.
 
 Optional dynamic evolution of `vegrho` (Phase 3, off by default):
@@ -686,7 +688,7 @@ bare; the back-beach / dune (ρ_eq > 0) regenerates after burial.
 - `vegrho::Vector{Float64}` — required, length = number of grid nodes.
   Initial vegetation cover. Set ρ_veg = 0 on the seaward beach and > 0
   on the back-beach / dune.
-- `alpha::Float64 = 1.0` — Raupach steepness for trap efficiency.
+- `alpha::Float64 = 1.0` — Raupach steepness for capture efficiency.
 - `dynamics_enabled::Bool = false` — turn dynamic ρ evolution on.
 - `vegrho_eq::Vector{Float64} = vegrho` — equilibrium cover; if not
   supplied, the initial `vegrho` is used as the equilibrium target.
@@ -697,7 +699,7 @@ bare; the back-beach / dune (ρ_eq > 0) regenerates after burial.
   elevation gain). Larger values make vegetation more sensitive to
   burial (e.g. weakly rooted grasses).
 """
-Base.@kwdef struct VegetationDensityTrap <: AeolianTrappingModel
+Base.@kwdef struct DensityVegetation <: AeolianVegetationModel
     vegrho::Vector{Float64}
     alpha::Float64 = 1.0
     dynamics_enabled::Bool = false
@@ -709,14 +711,14 @@ end
 """
     VegetationSpecies(name; biomass_eq, ...)
 
-Per-species parameter set used by `MultiSpeciesVegetationTrap`. Mirrors
+Per-species parameter set used by `MultiSpeciesVegetation`. Mirrors
 the `Species` class in ERDC's GenVeg / Landlab work — separates state
 (biomass, cover) from per-species response coefficients. Three default
 presets are exposed below: `species_dune_grass()`, `species_shrub()`,
 `species_forb()`.
 
 State is **biomass** (kg/m² above-ground); **cover fraction** is a
-diagnostic computed via `cover = 1 − exp(−c · B / B_eq)`. Trap
+diagnostic computed via `cover = 1 − exp(−c · B / B_eq)`. Capture
 efficiency is then `α · cover`, summed across species.
 
 - `name::String` — human-readable label, e.g. "dune_grass".
@@ -726,9 +728,9 @@ efficiency is then `α · cover`, summed across species.
 - `canopy_h_at_eq::Float64` — canopy height (m) at equilibrium biomass.
   Sets the roughness scale (z₀ ≈ 0.1·h) and the frontal-area-index
   contribution.
-- `alpha::Float64` — Raupach trap-efficiency steepness for THIS
+- `alpha::Float64` — Raupach capture-efficiency steepness for THIS
   species (replaces the single-species scalar `alpha` of
-  `VegetationDensityTrap`).
+  `DensityVegetation`).
 - `cover_per_biomass::Float64` — exponential coefficient `c`
   controlling how quickly cover saturates with biomass. Higher c =
   cover hits 1.0 sooner. Coastal grasses ~3-5; sparse shrubs ~1-2.
@@ -738,7 +740,7 @@ efficiency is then `α · cover`, summed across species.
   gain. Brittle forbs have high k (≥5); grasses tolerate burial
   (k ≤ 1).
 - `frontal_area_factor::Float64` — multiplier on `cover · canopy_h`
-  when computing the species' contribution to the aggregated trap
+  when computing the species' contribution to the aggregated capture
   Raupach term. Default 1.0; tune for species with unusual canopy
   architecture.
 """
@@ -803,17 +805,17 @@ species_forb(; kwargs...) = VegetationSpecies(;
     kwargs...)
 
 """
-    MultiSpeciesVegetationTrap(; species, biomass, biomass_eq, dynamics_enabled=false)
+    MultiSpeciesVegetation(; species, biomass, biomass_eq, dynamics_enabled=false)
 
-GenVeg-inspired multi-species vegetation trap. Each cell tracks per-
+GenVeg-inspired multi-species vegetation model. Each cell tracks per-
 species biomass (kg/m²); cover is computed diagnostically and the
-aggregated trap efficiency adds Raupach contributions across species:
+aggregated capture efficiency adds Raupach contributions across species:
 
     cover_s(j) = 1 − exp(−c_s · B[j,s] / B_eq,s)
     λ(j)       = Σ_s f_s · α_s · cover_s(j)
     η(j)       = 1 − exp(−λ(j))
 
-This generalises `VegetationDensityTrap`. With one species and tuned
+This generalises `DensityVegetation`. With one species and tuned
 parameters it can reproduce the single-density behaviour exactly,
 but the natural multi-species form lets users distinguish e.g. a
 burial-tolerant grass from a brittle forb at the same surface
@@ -827,7 +829,7 @@ independently with first-order regrowth and burial-driven loss:
 For the simplest multi-species use case, build with two arrays:
 species (length nspecies) and biomass (n_grid × n_species).
 """
-Base.@kwdef struct MultiSpeciesVegetationTrap <: AeolianTrappingModel
+Base.@kwdef struct MultiSpeciesVegetation <: AeolianVegetationModel
     species::Vector{VegetationSpecies}
     biomass::Matrix{Float64}        # (nn, nspecies) kg/m²
     biomass_eq::Matrix{Float64}     # (nn, nspecies) kg/m² (per-cell equilibrium target)
@@ -835,11 +837,11 @@ Base.@kwdef struct MultiSpeciesVegetationTrap <: AeolianTrappingModel
 end
 
 """
-    AeolianConfig(; trapping, kwargs...)
+    AeolianConfig(; vegetation, kwargs...)
 
 Top-level configuration for IAEOLIAN=1.
 
-- `trapping::AeolianTrappingModel` — required. Specify `ContourTrap(...)`.
+- `vegetation::AeolianVegetationModel` — required. Specify `ContourVegetation(...)`.
 - `Ck::Float64 = 1.8` — Kawamura (1951) coefficient (dimensionless). DRT
   exposes this as the only main tunable.
 - `z_meas::Float64 = 10.0` — anemometer height for the wind-speed time
@@ -936,7 +938,7 @@ Top-level configuration for IAEOLIAN=1.
   right at the contour. Cells between the contour and the offset
   position act as a vegetation-protected bypass zone (no entrainment,
   no deposition). Useful when the vegetation line marks where wind
-  starts to slow but actual sand trapping (e.g. by a denser back-dune)
+  starts to slow but actual sand capture (e.g. by a denser back-dune)
   occurs further inland. Set to 0 for DRT-main behaviour. Negative
   values are not yet supported.
 - `dt_aeolian_max::Float64 = Inf` — sub-step cap (s). When the BC window
@@ -944,7 +946,7 @@ Top-level configuration for IAEOLIAN=1.
   `Inf` = single integration over the full BC window.
 """
 Base.@kwdef struct AeolianConfig
-    trapping::AeolianTrappingModel
+    vegetation::AeolianVegetationModel
     Ck::Float64 = 1.8
     z_meas::Float64 = 10.0
     karman::Float64 = 0.4
@@ -1213,7 +1215,7 @@ function validate(c::CshoreConfig)
         "iaeolian must be 0 or 1 (got $(c.options.iaeolian))"))
     if c.options.iaeolian == 1
         c.aeolian !== nothing || throw(ArgumentError(
-            "iaeolian=1 requires an AeolianConfig — pass aeolian=AeolianConfig(trapping=...)"))
+            "iaeolian=1 requires an AeolianConfig — pass aeolian=AeolianConfig(vegetation=...)"))
         !isempty(c.boundary.w10) || throw(ArgumentError(
             "iaeolian=1 requires non-empty w10 wind speed in BoundaryTimeSeries"))
         c.options.iprofl == 1 || @warn(

@@ -18,7 +18,7 @@ Setup:
     days.
 
   • Triangular deposition (DRT Style 1) so the dune builds with a
-    realistic peak ~ L/3 inside the trap zone.
+    realistic peak ~ L/3 inside the deposition zone.
 
   • IWINDSHEAR=1 so the dune's growing shape feeds back on local u*
     (crest speed-up + lee shadow). This is the loop that should make a
@@ -38,7 +38,7 @@ using CSHORE, Printf, Random
 using CSHORE: build_config, OptionFlags, make_sediment, MultifractionConfig,
               initialize_state, apply_initial_bathymetry!,
               compute_derived_constants!, compute_bed_slope!, step_bc_window!,
-              AeolianConfig, ContourTrap, WindShearConfig
+              AeolianConfig, ContourVegetation, WindShearConfig
 const CM = CSHORE.CairoMakie
 
 const OUTDIR = joinpath(@__DIR__, "..", "output")
@@ -65,7 +65,7 @@ z0 = [profile_z(xi) for xi in x]
 
 # Vegetation contour at +1.5 m — right at the seaward edge of the back-
 # beach. Cells from x=80 onwards are above this contour from t=0, so the
-# trap zone exists immediately and the dune builds upward from x=80.
+# deposition zone exists immediately and the dune builds upward from x=80.
 Z_VEG_CONTOUR = 1.5
 
 println("=== 20-year aeolian dune-growth test ===")
@@ -156,7 +156,7 @@ cfg = build_config(
         initial_fractions = [1.0],
         transport_formula = :size_adaptive),
     aeolian = AeolianConfig(
-        trapping = ContourTrap(z_contour = Z_VEG_CONTOUR),
+        vegetation = ContourVegetation(z_contour = Z_VEG_CONTOUR),
         Ck = 1.8,
         saturation_length = 5.0,
         dune_decay_length = 8.0,                # base length L of triangle

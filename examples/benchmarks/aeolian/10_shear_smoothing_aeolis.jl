@@ -25,7 +25,7 @@ using CSHORE, Printf
 using CSHORE: build_config, OptionFlags, make_sediment, MultifractionConfig,
               initialize_state, apply_initial_bathymetry!,
               compute_derived_constants!, compute_bed_slope!, step_bc_window!,
-              AeolianConfig, ContourTrap, WindShearConfig
+              AeolianConfig, ContourVegetation, WindShearConfig
 const CM = CSHORE.CairoMakie
 
 const OUTDIR = joinpath(@__DIR__, "..", "output")
@@ -77,7 +77,7 @@ function run_case(; label::String, shear_cfg::WindShearConfig)
             initial_fractions = [1.0],
             transport_formula = :size_adaptive),
         aeolian = AeolianConfig(
-            trapping = ContourTrap(z_contour = NaN),
+            vegetation = ContourVegetation(z_contour = NaN),
             Ck = 1.8, saturation_length = 5.0,
             dune_decay_length = 5.0,
             deposition_shape = :exponential),

@@ -1,10 +1,10 @@
 #==============================================================================
 13_vegetation_dynamics.jl — Burial / regrowth feedback on vegetation cover
 
-Validates the new `VegetationDensityTrap.dynamics_enabled` path. Two
+Validates the new `DensityVegetation.dynamics_enabled` path. Two
 configurations on the same beach + wind, run for 5 years:
 
-  A. Static vegetation     — vegrho is fixed; trap behaviour is what we
+  A. Static vegetation     — vegrho is fixed; capture behaviour is what we
                              validated in 06_vegetation_density.jl.
 
   B. Dynamic vegetation    — vegrho evolves with regrowth (τ = 1 yr)
@@ -16,7 +16,7 @@ The test geometry has a vegetation cover that ramps from 0 (bare
 beach) to 0.8 over 100-130 m (same as benchmark 06). Onshore wind
 deposits sand on the seaward edge of the vegetated zone. In the
 dynamic case, the buried cells lose vegetation cover over time; the
-trap efficiency drops there, more sand passes downwind, deposition
+capture efficiency drops there, more sand passes downwind, deposition
 shifts landward, and vegetation regrows on the now-bare seaward edge.
 
 This is a cartoon of the real "blowout / dune recovery" cycle.
@@ -27,7 +27,7 @@ using CSHORE, Printf
 using CSHORE: build_config, OptionFlags, make_sediment, MultifractionConfig,
               initialize_state, apply_initial_bathymetry!,
               compute_derived_constants!, compute_bed_slope!, step_bc_window!,
-              AeolianConfig, VegetationDensityTrap
+              AeolianConfig, DensityVegetation
 const CM = CSHORE.CairoMakie
 
 const OUTDIR = joinpath(@__DIR__, "..", "output")
@@ -89,7 +89,7 @@ function run_case(; label::String, dynamics::Bool)
             initial_fractions = [1.0],
             transport_formula = :size_adaptive),
         aeolian = AeolianConfig(
-            trapping = VegetationDensityTrap(
+            vegetation = DensityVegetation(
                 vegrho = copy(vegrho_init),
                 alpha = 4.0,
                 dynamics_enabled = dynamics,
@@ -108,13 +108,13 @@ function run_case(; label::String, dynamics::Bool)
 
     snap_t = Float64[0.0]
     snap_zb     = Vector{Vector{Float64}}([copy(state.zb[1:state.jmax[1], 1])])
-    snap_vegrho = Vector{Vector{Float64}}([copy(cfg.aeolian.trapping.vegrho)])
+    snap_vegrho = Vector{Vector{Float64}}([copy(cfg.aeolian.vegetation.vegrho)])
     for itime in 1:(ntimes - 1)
         step_bc_window!(state, cfg, itime)
         if itime % 73 == 0       # every ~10 weeks
             push!(snap_t, state.time / (365 * 86400))
             push!(snap_zb, copy(state.zb[1:state.jmax[1], 1]))
-            push!(snap_vegrho, copy(cfg.aeolian.trapping.vegrho))
+            push!(snap_vegrho, copy(cfg.aeolian.vegetation.vegrho))
         end
     end
     jm = state.jmax[1]
@@ -123,7 +123,7 @@ function run_case(; label::String, dynamics::Bool)
         x = state.xb[1:jm], z0 = z0[1:jm],
         zb_final = state.zb[1:jm, 1],
         vegrho_init = vegrho_init,
-        vegrho_final = copy(cfg.aeolian.trapping.vegrho),
+        vegrho_final = copy(cfg.aeolian.vegetation.vegrho),
         snap_t = snap_t,
         snap_zb = snap_zb,
         snap_vegrho = snap_vegrho,

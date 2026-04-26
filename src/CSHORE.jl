@@ -93,8 +93,8 @@ export OptionFlags, GridConfig, SedimentConfig, MultifractionConfig
 export BoundaryTimeSeries, BathyInput
 export VegetationInput, OvertoppingConfig, DiffusionConfig
 export DikeErosionInput, ClayInput, TidalInput, CurrentInput
-export AeolianConfig, AeolianTrappingModel, ContourTrap, VegetationDensityTrap
-export VegetationSpecies, MultiSpeciesVegetationTrap
+export AeolianConfig, AeolianVegetationModel, ContourVegetation, DensityVegetation
+export VegetationSpecies, MultiSpeciesVegetation
 export species_dune_grass, species_shrub, species_forb
 export step_aeolian!, update_vegetation_density!
 export WindShearConfig, kroy_shear_perturbation, lee_separation_mask, compute_wind_shear!

@@ -13,7 +13,7 @@ Setup:
   Cross-section 200 m wide, dx = 1 m.
     x ∈ [0, 60]   :  shoreface, z = -3 → 0   (waves zone, suppressed here)
     x ∈ [60, 80]  :  dry beach, z = 0 → 1.5  (the active aeolian zone)
-    x ∈ [80, 200] :  back-beach / dune-flat, z = 1.5 → 4.0 (trap zone above)
+    x ∈ [80, 200] :  back-beach / dune-flat, z = 1.5 → 4.0 (deposition zone above)
   Vegetation contour at z = 2.0 m.
   D50 = 0.3 mm sand, single-fraction (multifraction tested in 02_*).
 
@@ -30,7 +30,7 @@ using CSHORE, Printf
 using CSHORE: build_config, OptionFlags, make_sediment, MultifractionConfig,
               initialize_state, apply_initial_bathymetry!,
               compute_derived_constants!, compute_bed_slope!, step_bc_window!,
-              AeolianConfig, ContourTrap
+              AeolianConfig, ContourVegetation
 const CM = CSHORE.CairoMakie
 
 const OUTDIR = joinpath(@__DIR__, "..", "output")
@@ -95,7 +95,7 @@ function run_case(; label::String, u10::Float64, wangle_deg::Float64,
             transport_formula = :size_adaptive,
         ),
         aeolian = u10 > 0 ?
-            AeolianConfig(trapping = ContourTrap(z_contour = z_contour,
+            AeolianConfig(vegetation = ContourVegetation(z_contour = z_contour,
                                                   decay_length = decay_length),
                           Ck = 1.8, runup_buffer = 0.05) :
             nothing,

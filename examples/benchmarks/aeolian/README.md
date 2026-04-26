@@ -14,7 +14,7 @@ table to stdout, and saves a figure to `examples/benchmarks/output/`.
 | 03 | `03_deposition_shape.jl`            | exp / triangular / right_tri / gaussian        | ~20 s   |
 | 04 | `04_multifraction_armouring.jl`     | sand+gravel surface coarsening over 24 hr      | ~15 s   |
 | 05 | `05_moisture_drying.jl`             | dry_time decay clock after storm wetting       | 17 s    |
-| 06 | `06_vegetation_density.jl`          | Heaviside vs continuous Raupach trap           | 17 s    |
+| 06 | `06_vegetation_density.jl`          | Heaviside vs continuous Raupach capture        | 17 s    |
 | 07 | `07_wind_shear_topography.jl`       | Kroy convolution + lee separation mask         | 19 s    |
 | 08 | `08_dune_growth_20yr.jl`            | 20-yr Rayleigh-wind dune buildup, asymptote    | 120 s   |
 | 09 | `09_dune_growth_widebeach_lowwind`  | half-wind episodic stair-step growth           | 111 s   |
@@ -33,10 +33,10 @@ Measured wall times on a 2024 MacBook (single-core Julia 1.12). About **13 minut
 
 If you want a fast tour:
 - Start with **01** (basic concepts) → **02** (offset) → **03** (shapes) — these
-  introduce the per-cell saturated-flux Exner march, the trap-zone deposit, and
+  introduce the per-cell saturated-flux Exner march, the deposition-zone deposit, and
   the four kernel shapes.
 - **04** introduces multifraction; **05** introduces the moisture clock; **06**
-  introduces the density-based vegetation trap.
+  introduces the density-based vegetation capture.
 - **07** is the wind-shear-over-topography solver; **10** compares two
   formulations and shows the smoothing.
 - **08** + **09** show what a long-term dune-building run looks like under

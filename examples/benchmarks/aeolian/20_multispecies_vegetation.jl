@@ -1,16 +1,16 @@
 #==============================================================================
-20_multispecies_vegetation.jl — GenVeg-inspired multi-species vegetation trap
+20_multispecies_vegetation.jl — GenVeg-inspired multi-species vegetation model
 
-Demonstrates the new `MultiSpeciesVegetationTrap` that distinguishes
+Demonstrates the new `MultiSpeciesVegetation` that distinguishes
 biomass from cover and supports multiple plant functional types
 (dune-grass / shrub / forb), inspired by ERDC's GenVeg / Landlab work.
 
-Key idea: a single-density trap (`VegetationDensityTrap`) collapses
+Key idea: a single-density model (`DensityVegetation`) collapses
 plant-functional-type differences into one number, hiding the fact that
 e.g. a brittle forb and a burial-tolerant grass at the same surface
 density behave very differently when buried by aeolian sand. The new
-multi-species trap evolves per-species biomass independently and
-aggregates trap efficiency across species.
+multi-species model evolves per-species biomass independently and
+aggregates capture efficiency across species.
 
 Three configurations on the same 1-yr Arctic-style scenario:
 
@@ -20,11 +20,11 @@ Three configurations on the same 1-yr Arctic-style scenario:
   B. forb only             — brittle annual (`k_burial = 5`,
                               τ_growth = 6 mo); fast turnover but
                               easily killed.
-  C. dune-grass + forb mix — combined trap; species lifecycles
+  C. dune-grass + forb mix — combined model; species lifecycles
                               compete spatially.
 
 Diagnostics: per-species final biomass profile, total cover profile,
-and aggregate trap-efficiency profile.
+and aggregate capture-efficiency profile.
 ==============================================================================#
 
 import Pkg; Pkg.activate(joinpath(@__DIR__, "..", "..", ".."), io=devnull)
@@ -32,7 +32,7 @@ using CSHORE, Printf, Random
 using CSHORE: build_config, OptionFlags, make_sediment, MultifractionConfig,
               initialize_state, apply_initial_bathymetry!,
               compute_derived_constants!, compute_bed_slope!, step_bc_window!,
-              AeolianConfig, MultiSpeciesVegetationTrap, VegetationSpecies,
+              AeolianConfig, MultiSpeciesVegetation, VegetationSpecies,
               species_dune_grass, species_shrub, species_forb,
               WindShearConfig
 const CM = CSHORE.CairoMakie
@@ -113,7 +113,7 @@ function run_case(; label::String, species::Vector{VegetationSpecies})
             initial_fractions = [1.0],
             transport_formula = :size_adaptive),
         aeolian = AeolianConfig(
-            trapping = MultiSpeciesVegetationTrap(
+            vegetation = MultiSpeciesVegetation(
                 species = species,
                 biomass = biomass,
                 biomass_eq = biomass_eq,
@@ -136,14 +136,14 @@ function run_case(; label::String, species::Vector{VegetationSpecies})
         step_bc_window!(state, cfg, itime)
     end
     jm = state.jmax[1]
-    trap = cfg.aeolian.trapping
+    veg = cfg.aeolian.vegetation
     return (
         label = label,
         species = species,
         x = state.xb[1:jm],
         z0 = z0[1:jm],
         zb_final = state.zb[1:jm, 1],
-        biomass_final = copy(trap.biomass[1:jm, :]),
+        biomass_final = copy(veg.biomass[1:jm, :]),
         biomass_init = build_biomass_eq.(Ref(x[1:jm]), species),
         loss_landward = state.ae_loss_landward,
     )
@@ -156,7 +156,7 @@ case_forb  = run_case(label = "B. forb only",
 case_mix   = run_case(label = "C. grass + forb mix",
                       species = [species_dune_grass(), species_forb()])
 
-println("=== Multi-species vegetation trap, 1-yr Arctic-style run ===\n")
+println("=== Multi-species vegetation, 1-yr Arctic-style run ===\n")
 for c in (case_grass, case_forb, case_mix)
     dz = c.zb_final .- c.z0
     @printf("%-30s  max accretion = %+.3f m  loss landward = %.3f m³/m\n",

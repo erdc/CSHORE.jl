@@ -533,9 +533,9 @@ function _build_aeolian_config(d::Dict)
     _f(k, def) = Float64(get(d, k, def))
     z_contour    = _f("z_contour", NaN)
     decay_length = _f("decay_length", 0.0)
-    trapping = ContourTrap(; z_contour=z_contour, decay_length=decay_length)
+    vegetation = ContourVegetation(; z_contour=z_contour, decay_length=decay_length)
     AeolianConfig(;
-        trapping            = trapping,
+        vegetation          = vegetation,
         Ck                  = _f("Ck",                 1.8),
         z_meas              = _f("z_meas",              10.0),
         karman              = _f("karman",              0.4),

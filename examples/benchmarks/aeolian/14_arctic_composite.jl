@@ -5,7 +5,7 @@ Showcases the full aeolian Phase 1+2+3 stack working together:
 
   • Multifraction sand + gravel bed (D50 = 0.25 mm, 5 mm; 70/30)
   • Hardbottom from permafrost active-layer base (0.5 m below initial)
-  • Vegetation density trap with growth/burial dynamics
+  • Vegetation density model with growth/burial dynamics
   • AEOLIS-style Kroy shear with self-consistent (α,β) and σ=2 m smoothing
   • Threshold extras: sheltering ON (multifraction armouring beyond
     simple availability gating) + bedslope correction
@@ -35,7 +35,7 @@ using CSHORE, Printf, Random
 using CSHORE: build_config, OptionFlags, make_sediment, MultifractionConfig,
               initialize_state, apply_initial_bathymetry!,
               compute_derived_constants!, compute_bed_slope!, step_bc_window!,
-              AeolianConfig, VegetationDensityTrap, WindShearConfig,
+              AeolianConfig, DensityVegetation, WindShearConfig,
               DiffusionConfig
 const CM = CSHORE.CairoMakie
 
@@ -172,7 +172,7 @@ cfg = build_config(
         initial_fractions = [0.7, 0.3],   # 70% sand, 30% gravel
         transport_formula = :size_adaptive),
     aeolian = AeolianConfig(
-        trapping = VegetationDensityTrap(
+        vegetation = DensityVegetation(
             vegrho = copy(vegrho_init), alpha = 4.0,
             dynamics_enabled = true,
             vegrho_eq = copy(vegrho_init),
@@ -212,7 +212,7 @@ for l in 1:cfg.options.iline; compute_bed_slope!(state, cfg, l); end
 # Yearly snapshots
 snap_year = Float64[0.0]
 snap_zb     = Vector{Vector{Float64}}([copy(state.zb[1:state.jmax[1], 1])])
-snap_vegrho = Vector{Vector{Float64}}([copy(cfg.aeolian.trapping.vegrho)])
+snap_vegrho = Vector{Vector{Float64}}([copy(cfg.aeolian.vegetation.vegrho)])
 snap_sandfrac = Vector{Vector{Float64}}([copy(state.active_frac[1:state.jmax[1], 1])])
 
 println("\nRunning 5-year Arctic composite simulation...")
@@ -222,7 +222,7 @@ for itime in 1:(length(timebc) - 1)
     if itime % 365 == 0
         push!(snap_year, itime / 365.0)
         push!(snap_zb,     copy(state.zb[1:state.jmax[1], 1]))
-        push!(snap_vegrho, copy(cfg.aeolian.trapping.vegrho))
+        push!(snap_vegrho, copy(cfg.aeolian.vegetation.vegrho))
         push!(snap_sandfrac, copy(state.active_frac[1:state.jmax[1], 1]))
     end
 end
