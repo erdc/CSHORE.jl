@@ -707,6 +707,134 @@ Base.@kwdef struct VegetationDensityTrap <: AeolianTrappingModel
 end
 
 """
+    VegetationSpecies(name; biomass_eq, ...)
+
+Per-species parameter set used by `MultiSpeciesVegetationTrap`. Mirrors
+the `Species` class in ERDC's GenVeg / Landlab work — separates state
+(biomass, cover) from per-species response coefficients. Three default
+presets are exposed below: `species_dune_grass()`, `species_shrub()`,
+`species_forb()`.
+
+State is **biomass** (kg/m² above-ground); **cover fraction** is a
+diagnostic computed via `cover = 1 − exp(−c · B / B_eq)`. Trap
+efficiency is then `α · cover`, summed across species.
+
+- `name::String` — human-readable label, e.g. "dune_grass".
+- `biomass_eq::Float64` — equilibrium biomass (kg/m²) at the species'
+  preferred growing conditions. Coastal dune-grass: ~0.5; shrub:
+  ~3.0; forb: ~0.2.
+- `canopy_h_at_eq::Float64` — canopy height (m) at equilibrium biomass.
+  Sets the roughness scale (z₀ ≈ 0.1·h) and the frontal-area-index
+  contribution.
+- `alpha::Float64` — Raupach trap-efficiency steepness for THIS
+  species (replaces the single-species scalar `alpha` of
+  `VegetationDensityTrap`).
+- `cover_per_biomass::Float64` — exponential coefficient `c`
+  controlling how quickly cover saturates with biomass. Higher c =
+  cover hits 1.0 sooner. Coastal grasses ~3-5; sparse shrubs ~1-2.
+- `tau_growth::Float64` — biomass-recovery time constant (s). Coastal
+  grasses recover in ~0.5-1 yr; shrubs take 3-10 yr.
+- `k_burial::Float64` — burial sensitivity per metre of bed-elevation
+  gain. Brittle forbs have high k (≥5); grasses tolerate burial
+  (k ≤ 1).
+- `frontal_area_factor::Float64` — multiplier on `cover · canopy_h`
+  when computing the species' contribution to the aggregated trap
+  Raupach term. Default 1.0; tune for species with unusual canopy
+  architecture.
+"""
+Base.@kwdef struct VegetationSpecies
+    name::String
+    biomass_eq::Float64                              # kg/m²
+    canopy_h_at_eq::Float64                          # m
+    alpha::Float64 = 4.0
+    cover_per_biomass::Float64 = 4.0                 # 1/(B/B_eq); cover→1-1/e at B/B_eq=0.25
+    tau_growth::Float64 = 31536000.0                 # 1 yr
+    k_burial::Float64 = 1.0
+    frontal_area_factor::Float64 = 1.0
+end
+
+"""
+    species_dune_grass(; kwargs...) -> VegetationSpecies
+
+Preset matching coastal pioneer dune-grass species (e.g. *Ammophila*
+on temperate coasts, *Leymus* on Arctic coasts). Burial-tolerant,
+quick recovery, modest canopy.
+"""
+species_dune_grass(; kwargs...) = VegetationSpecies(;
+    name = "dune_grass",
+    biomass_eq = 0.5, canopy_h_at_eq = 0.4,
+    alpha = 4.0, cover_per_biomass = 4.0,
+    tau_growth = 1.0 * 365 * 86400.0,                # ~1 yr
+    k_burial = 1.0,                                   # burial-tolerant
+    frontal_area_factor = 1.0,
+    kwargs...)
+
+"""
+    species_shrub(; kwargs...) -> VegetationSpecies
+
+Preset for back-dune shrub vegetation (e.g. *Hudsonia*, beach plum).
+High biomass, slow recovery, taller canopy than grass — strong
+aerodynamic shelter when established but slow to re-establish after
+disturbance.
+"""
+species_shrub(; kwargs...) = VegetationSpecies(;
+    name = "shrub",
+    biomass_eq = 3.0, canopy_h_at_eq = 1.2,
+    alpha = 6.0, cover_per_biomass = 2.0,
+    tau_growth = 5.0 * 365 * 86400.0,                # ~5 yr
+    k_burial = 0.5,                                   # somewhat burial-tolerant
+    frontal_area_factor = 1.5,                        # taller canopy → more shelter
+    kwargs...)
+
+"""
+    species_forb(; kwargs...) -> VegetationSpecies
+
+Preset for short-lived forbs / annual flowering plants. Low biomass,
+fast turnover, brittle — easily killed by burial and slow to provide
+substantial shelter.
+"""
+species_forb(; kwargs...) = VegetationSpecies(;
+    name = "forb",
+    biomass_eq = 0.2, canopy_h_at_eq = 0.15,
+    alpha = 2.0, cover_per_biomass = 3.0,
+    tau_growth = 0.5 * 365 * 86400.0,                # ~6 mo
+    k_burial = 5.0,                                   # brittle
+    frontal_area_factor = 0.8,
+    kwargs...)
+
+"""
+    MultiSpeciesVegetationTrap(; species, biomass, biomass_eq, dynamics_enabled=false)
+
+GenVeg-inspired multi-species vegetation trap. Each cell tracks per-
+species biomass (kg/m²); cover is computed diagnostically and the
+aggregated trap efficiency adds Raupach contributions across species:
+
+    cover_s(j) = 1 − exp(−c_s · B[j,s] / B_eq,s)
+    λ(j)       = Σ_s f_s · α_s · cover_s(j)
+    η(j)       = 1 − exp(−λ(j))
+
+This generalises `VegetationDensityTrap`. With one species and tuned
+parameters it can reproduce the single-density behaviour exactly,
+but the natural multi-species form lets users distinguish e.g. a
+burial-tolerant grass from a brittle forb at the same surface
+density.
+
+Dynamics (when `dynamics_enabled = true`): each species evolves
+independently with first-order regrowth and burial-driven loss:
+
+    dB_s/dt = (B_eq,s − B_s) / τ_growth,s   −   max(0, dz_aeolian/dt) · k_burial,s
+
+For the simplest multi-species use case, build with two arrays:
+species (length nspecies) and biomass (n_grid × n_species).
+"""
+Base.@kwdef struct MultiSpeciesVegetationTrap <: AeolianTrappingModel
+    species::Vector{VegetationSpecies}
+    biomass::Matrix{Float64}        # (nn, nspecies) kg/m²
+    biomass_eq::Matrix{Float64}     # (nn, nspecies) kg/m² (per-cell equilibrium target)
+    dynamics_enabled::Bool = false
+end
+
+"""
     AeolianConfig(; trapping, kwargs...)
 
 Top-level configuration for IAEOLIAN=1.

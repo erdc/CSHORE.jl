@@ -57,6 +57,25 @@ end
     return 1.0 - exp(-t.alpha * rho)
 end
 
+@inline function trap_efficiency(t::MultiSpeciesVegetationTrap, j::Int,
+                                  state::CshoreState, l::Int)
+    nrows = size(t.biomass, 1)
+    j <= nrows || return 0.0
+    nspecies = size(t.biomass, 2)
+    nspecies == length(t.species) || return 0.0
+    # Aggregate Raupach term across species: λ = Σ_s f_s · α_s · cover_s
+    lambda = 0.0
+    @inbounds for s in 1:nspecies
+        sp = t.species[s]
+        B = t.biomass[j, s]
+        B_eq = t.biomass_eq[j, s]
+        (B <= 0.0 || B_eq <= 0.0) && continue
+        cover_s = 1.0 - exp(-sp.cover_per_biomass * B / B_eq)
+        lambda += sp.frontal_area_factor * sp.alpha * cover_s
+    end
+    return lambda <= 0.0 ? 0.0 : (1.0 - exp(-lambda))
+end
+
 """
     _ust_threshold_kawamura(d_k, moisture)
 
@@ -570,7 +589,16 @@ function update_vegetation_density!(state::CshoreState, config::CshoreConfig,
     cfg = config.aeolian
     cfg === nothing && return nothing
     trap = cfg.trapping
-    !(trap isa VegetationDensityTrap) && return nothing
+    if trap isa VegetationDensityTrap
+        _update_density_trap!(state, trap, dt)
+    elseif trap isa MultiSpeciesVegetationTrap
+        _update_multispecies_trap!(state, trap, dt)
+    end
+    return nothing
+end
+
+@inline function _update_density_trap!(state::CshoreState,
+                                       trap::VegetationDensityTrap, dt::Float64)
     trap.dynamics_enabled || return nothing
     inv_tau = 1.0 / max(trap.tau_growth, 1.0)
     ρ_eq_arr = isempty(trap.vegrho_eq) ? trap.vegrho : trap.vegrho_eq
@@ -578,12 +606,37 @@ function update_vegetation_density!(state::CshoreState, config::CshoreConfig,
     @inbounds for j in 1:n
         ρ = trap.vegrho[j]
         ρeq = j <= length(ρ_eq_arr) ? ρ_eq_arr[j] : ρ
-        # Burial rate: only positive deposition (ae_dz > 0) suppresses cover.
-        # state.ae_dz is sized nn (max grid). Index defensively.
         burial_rate = j <= length(state.ae_dz) ? max(0.0, state.ae_dz[j]) : 0.0
         dρdt = (ρeq - ρ) * inv_tau - burial_rate * trap.k_burial
         ρ_new = ρ + dρdt * dt
         trap.vegrho[j] = clamp(ρ_new, 0.0, 1.0)
+    end
+    return nothing
+end
+
+@inline function _update_multispecies_trap!(state::CshoreState,
+                                            trap::MultiSpeciesVegetationTrap,
+                                            dt::Float64)
+    trap.dynamics_enabled || return nothing
+    nrows = size(trap.biomass, 1)
+    nspecies = size(trap.biomass, 2)
+    nspecies == length(trap.species) || return nothing
+    @inbounds for s in 1:nspecies
+        sp = trap.species[s]
+        inv_tau_s = 1.0 / max(sp.tau_growth, 1.0)
+        for j in 1:nrows
+            B = trap.biomass[j, s]
+            B_eq = trap.biomass_eq[j, s]
+            burial_rate = j <= length(state.ae_dz) ? max(0.0, state.ae_dz[j]) : 0.0
+            # First-order regrowth toward B_eq − burial-driven loss.
+            # Regrowth shuts off if B_eq is zero (cell is bare).
+            dBdt = (B_eq - B) * inv_tau_s - burial_rate * sp.k_burial * B
+            B_new = B + dBdt * dt
+            # Clamp to [0, 2·B_eq] so a regrowth overshoot can't run away
+            # if dt is large relative to τ.
+            B_max = 2.0 * max(B_eq, 0.0)
+            trap.biomass[j, s] = clamp(B_new, 0.0, B_max)
+        end
     end
     return nothing
 end
