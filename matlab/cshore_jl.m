@@ -1241,7 +1241,7 @@ function writejuliarunner(runnerpath, tomlfile, ncfile)
     fprintf(fid, 'tomlpath = raw"%s"\n', strrep(tomlfile, '\', '/'));
     fprintf(fid, 'ncpath   = raw"%s"\n\n', strrep(ncfile,  '\', '/'));
 
-    fprintf(fid, 'cfg = readcshorejl(tomlpath)\n\n');
+    fprintf(fid, 'cfg = read_cshorejl(tomlpath)\n\n');
 
     % Read provenance mask if present in TOML
     fprintf(fid, '# Provenance (optional)\n');
@@ -1257,13 +1257,13 @@ function writejuliarunner(runnerpath, tomlfile, ncfile)
     fprintf(fid, '    end\n');
     fprintf(fid, 'catch; end\n\n');
 
-    fprintf(fid, 'runsimulation!(cfg;\n');
-    fprintf(fid, '    outfile           = ncpath,\n');
-    fprintf(fid, '    outputintervals = 0.0,\n');
-    fprintf(fid, '    writecomposition = true,\n');
-    fprintf(fid, '    writeTprofile   = true,\n');
-    fprintf(fid, '    writetransport   = true,\n');
-    fprintf(fid, '    provenance        = provcfg)\n');
+    fprintf(fid, 'run_simulation!(cfg;\n');
+    fprintf(fid, '    outfile            = ncpath,\n');
+    fprintf(fid, '    output_interval_s  = 0.0,\n');
+    fprintf(fid, '    write_composition  = true,\n');
+    fprintf(fid, '    write_T_profile    = true,\n');
+    fprintf(fid, '    write_transport    = true,\n');
+    fprintf(fid, '    provenance         = provcfg)\n');
     fclose(fid);
 end
 
