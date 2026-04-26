@@ -546,8 +546,8 @@ function results = cshorebenchmarkerdc(opts)
 
     if nargin < 1; opts = defaultopts(); end
 
-    reporoot = reporoot();
-    casesdir = fullfile(reporoot, 'examples', 'benchmarks', 'erdcusace', 'cases');
+    rroot    = reporoot();
+    casesdir = fullfile(rroot, 'examples', 'benchmarks', 'erdcusace', 'cases');
 
     cases = {
         'agatesep',      'Agate Beach Sep-2013',   2.139;
