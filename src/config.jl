@@ -642,7 +642,7 @@ Base.@kwdef struct ContourTrap <: AeolianTrappingModel
 end
 
 """
-    VegetationDensityTrap(; vegrho, alpha=1.0)
+    VegetationDensityTrap(; vegrho, alpha=1.0, ...)
 
 Continuous, density-based trapping. Each cell has a fractional vegetation
 cover `ρ_veg ∈ [0, 1]` and the per-cell trap efficiency follows a Raupach-
@@ -656,19 +656,39 @@ let flux pass through. `alpha` controls the steepness — large `alpha`
 makes the response close to a Heaviside (similar to `ContourTrap`),
 small `alpha` (~1) gives a smooth ramp.
 
-- `vegrho::Vector{Float64}` — required, length = number of grid nodes.
-  Set ρ_veg = 0 on the seaward beach and > 0 on the back-beach / dune.
-- `alpha::Float64 = 1.0` — Raupach steepness.
+Optional dynamic evolution of `vegrho` (Phase 3, off by default):
+when `dynamics_enabled = true`, vegetation density evolves between
+BC windows according to:
 
-Used with `AeolianConfig.deposition_shape = :exponential`, the per-cell
-η enters the flux decay directly: `Q' = Q · exp(-η · dx / L_dune)`.
-With `:triangular` / `:right_triangle` / `:gaussian`, the trap's role
-is reduced to identifying the seaward edge of the deposition zone
-(first cell where η > 0); the actual deposit shape is then prescribed.
+    dρ/dt = (ρ_eq - ρ) / τ_growth    -    max(0, dz_aeolian/dt) · k_burial
+                  (regrowth                 (burial: sand suppresses cover)
+                  toward equilibrium)
+
+Burial-driven loss kicks in when the local aeolian deposition rate
+exceeds vegetation's ability to keep up. Bare beach (ρ_eq = 0) stays
+bare; the back-beach / dune (ρ_eq > 0) regenerates after burial.
+
+- `vegrho::Vector{Float64}` — required, length = number of grid nodes.
+  Initial vegetation cover. Set ρ_veg = 0 on the seaward beach and > 0
+  on the back-beach / dune.
+- `alpha::Float64 = 1.0` — Raupach steepness for trap efficiency.
+- `dynamics_enabled::Bool = false` — turn dynamic ρ evolution on.
+- `vegrho_eq::Vector{Float64} = vegrho` — equilibrium cover; if not
+  supplied, the initial `vegrho` is used as the equilibrium target.
+- `tau_growth::Float64 = 31536000.0` — regrowth time constant (s).
+  Default = 1 year; vegetation typically reaches equilibrium over a
+  growing season to a few seasons.
+- `k_burial::Float64 = 1.0` — burial sensitivity (per metre of bed-
+  elevation gain). Larger values make vegetation more sensitive to
+  burial (e.g. weakly rooted grasses).
 """
 Base.@kwdef struct VegetationDensityTrap <: AeolianTrappingModel
     vegrho::Vector{Float64}
     alpha::Float64 = 1.0
+    dynamics_enabled::Bool = false
+    vegrho_eq::Vector{Float64} = Float64[]
+    tau_growth::Float64 = 31536000.0
+    k_burial::Float64 = 1.0
 end
 
 """
@@ -702,6 +722,26 @@ Top-level configuration for IAEOLIAN=1.
 - `moisture_dry::Float64 = 0.0` — asymptotic moisture content of fully-
   dry cells. Reached `dry_time` seconds after the last wetting event.
   Typical: 0 for sand (truly dry), > 0 for cohesive bed types.
+- `iuth_sheltering::Bool = false` — when `true`, raise the per-fraction
+  threshold u*_t,k by Raupach (1993)-style sheltering from coarser
+  non-erodible fractions in the same cell. Adds a multiplicative
+  factor `√(1 + m·σ·λ)` where λ is the area-fraction of non-erodible
+  grains (those with u*_t,k > current u*) and `m·σ ≈ 1` for sand-on-
+  sand mixes. Only matters when multifraction (nf > 1). When `false`
+  each fraction's threshold is fixed by D50,k alone (and moisture).
+- `iuth_bedslope::Bool = false` — when `true`, modify the per-fraction
+  threshold by the bed slope using the Dyer (1986) form:
+
+      u*_t' = u*_t · √(cos α · (1 ± tan α / tan φ_r))
+
+  with `+` on slopes that *oppose* the wind direction (uphill, harder
+  to entrain) and `-` on slopes that *support* it (downhill, easier).
+  `tan φ_r` is the angle-of-repose tangent from `SedimentConfig.tanphi`.
+  Off by default — bed slope effects are typically modest on coastal
+  beaches but become important on dune slip faces.
+- `sheltering_msigma::Float64 = 1.0` — Raupach `m·σ` parameter, when
+  `iuth_sheltering = true`. Larger values → stronger sheltering for
+  the same coarse-fraction coverage.
 - `fetch_critical_a::Float64 = 4.38`, `fetch_critical_b::Float64 = -8.23` —
   Delgado-Fernández (2011): `Fc = a·u_w + b`. Below `Fc`, flux is
   reduced by `sin(π·F/2Fc)`.
@@ -770,6 +810,9 @@ Base.@kwdef struct AeolianConfig
     moisture::Float64 = 0.0
     dry_time::Float64 = 0.0
     moisture_dry::Float64 = 0.0
+    iuth_sheltering::Bool = false
+    iuth_bedslope::Bool = false
+    sheltering_msigma::Float64 = 1.0
     fetch_critical_a::Float64 = 4.38
     fetch_critical_b::Float64 = -8.23
     runup_buffer::Float64 = 0.0

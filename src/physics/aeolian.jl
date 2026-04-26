@@ -300,10 +300,52 @@ function step_aeolian!(state::CshoreState, config::CshoreConfig,
             apply_brf = abs(isedav) ≥ 1
             hp_j = apply_brf ? state.hp[j, l] : Inf
             bedlm = config.sediment.bedlm
+
+            # ---- Sheltering coverage (Raupach 1993) ----
+            # Any fraction with u*_t,k > ust is "non-erodible" at this u*.
+            # The sum of those fractions' surface coverage is λ — the area
+            # density of non-erodible roughness elements that shelter the
+            # erodible fractions. Only meaningful for nf > 1.
+            shelter_lambda = 0.0
+            if cfg.iuth_sheltering && nf > 1
+                for k in 1:nf
+                    d_k = mf.grain_sizes[k]
+                    ust_t_k = _ust_threshold_kawamura(d_k, M_local)
+                    if ust_t_k > ust
+                        shelter_lambda += state.active_frac[j, k]
+                    end
+                end
+            end
+            shelter_factor = cfg.iuth_sheltering ?
+                sqrt(1.0 + cfg.sheltering_msigma * shelter_lambda) : 1.0
+
+            # ---- Bed-slope correction (Dyer 1986) ----
+            # state.bslope[j, l] is dz/dx (positive = slope rising in +x =
+            # landward). With onshore wind (going landward), positive slope
+            # is uphill (harder to entrain → factor > 1); negative slope is
+            # downhill (easier → factor < 1). For offshore wind, signs flip.
+            slope_factor = 1.0
+            if cfg.iuth_bedslope
+                bs = state.bslope[j, l]
+                tan_phi = config.sediment.tanphi
+                # Slope angle (radians)
+                α = atan(bs)
+                cosα = cos(α)
+                tanα = tan(α)
+                # Sign convention: onshore + uphill → harder; offshore + uphill → easier
+                slope_sign = onshore ? 1.0 : -1.0
+                inner = cosα * (1.0 + slope_sign * tanα / tan_phi)
+                # Clamp to avoid imaginary or unphysical values for very
+                # steep downslopes (where the bed is at or beyond the
+                # angle of repose).
+                slope_factor = inner > 0.05 ? sqrt(inner) : 0.05
+            end
+
             q_total = 0.0
             for k in 1:nf
                 d_k = mf.grain_sizes[k]
-                ust_t = _ust_threshold_kawamura(d_k, M_local)
+                ust_t = _ust_threshold_kawamura(d_k, M_local) *
+                        shelter_factor * slope_factor
                 state.ust_threshold[j, k] = ust_t
                 comp_k = state.active_frac[j, k]
                 if comp_k <= 0 || ust <= ust_t
@@ -495,6 +537,54 @@ function step_aeolian!(state::CshoreState, config::CshoreConfig,
         end
     end
 
+    # Vegetation dynamics: regrowth toward equilibrium minus burial loss
+    # proportional to the local aeolian deposition rate. Applied last so
+    # the next BC window sees the updated cover.
+    update_vegetation_density!(state, config, dt)
+
+    return nothing
+end
+
+"""
+    update_vegetation_density!(state, config, dt)
+
+Evolve `VegetationDensityTrap.vegrho` per cell over duration `dt` (s)
+when `dynamics_enabled = true`. No-op for any other trap model or when
+dynamics are disabled.
+
+Per cell:
+
+    dρ/dt = (ρ_eq - ρ) / τ_growth   −   max(0, dz_aeolian/dt) · k_burial
+
+Forward-Euler step (the BC window is hours-to-days, much shorter than
+τ_growth which is months-to-years, so explicit integration is stable
+without sub-stepping). Result clamped to [0, 1].
+
+The burial term uses `state.ae_dz[j]` — the aeolian deposition RATE
+(m/s) at this cell, computed by `step_aeolian!`. Erosion (negative
+ae_dz) doesn't directly remove vegetation; vegetation just regrows
+toward `ρ_eq` once buried sand is gone.
+"""
+function update_vegetation_density!(state::CshoreState, config::CshoreConfig,
+                                     dt::Float64)
+    cfg = config.aeolian
+    cfg === nothing && return nothing
+    trap = cfg.trapping
+    !(trap isa VegetationDensityTrap) && return nothing
+    trap.dynamics_enabled || return nothing
+    inv_tau = 1.0 / max(trap.tau_growth, 1.0)
+    ρ_eq_arr = isempty(trap.vegrho_eq) ? trap.vegrho : trap.vegrho_eq
+    n = length(trap.vegrho)
+    @inbounds for j in 1:n
+        ρ = trap.vegrho[j]
+        ρeq = j <= length(ρ_eq_arr) ? ρ_eq_arr[j] : ρ
+        # Burial rate: only positive deposition (ae_dz > 0) suppresses cover.
+        # state.ae_dz is sized nn (max grid). Index defensively.
+        burial_rate = j <= length(state.ae_dz) ? max(0.0, state.ae_dz[j]) : 0.0
+        dρdt = (ρeq - ρ) * inv_tau - burial_rate * trap.k_burial
+        ρ_new = ρ + dρdt * dt
+        trap.vegrho[j] = clamp(ρ_new, 0.0, 1.0)
+    end
     return nothing
 end
 
