@@ -1061,27 +1061,37 @@ function plotbenchmarkcase(label, sim, refos, refob, refox, swl, ...
                            rmshrms, rmssetup, rmsdzb, rmsumean)
 % Four-panel comparison figure for one ERDC benchmark case.
 
-    % Derived quantities -- match Julia compare_utils conventions exactly:
-    %   Hrms = sqrt(8) * col4  (col4 is sigma_eta, std of surface elevation)
-    %   setup = col2 - swl     (col2 is absolute SWL; subtract offshore offset)
-    %   dzb: both FORTRAN and Julia referenced to Julia's initial bed (sim.zb(:,1))
+    % Reference quantities
+    %   Hrms  = sqrt(8) * col4   (col4 is sigma_eta)
+    %   setup: col2 is absolute SWL (tide + surge + setup).  For field cases
+    %          the tide level at the final output time differs from the offshore
+    %          boundary SWL, so a simple constant subtraction leaves a residual
+    %          tidal offset.  We normalize both curves to zero at the offshore
+    %          boundary (x = xw(1)) so the plot shows the cross-shore setup
+    %          gradient -- the quantity that matters for skill assessment.
+    %   dzb:  both FORTRAN and Julia referenced to Julia's initial bed.
     xw      = refos(:, 1);
     fthrms  = sqrt(8) * refos(:, 4);
-    ftsetup = refos(:, 2) - swl;
+    ftsetup_abs = refos(:, 2) - swl;             % remove boundary SWL
     xb      = refob(:, 1);
     ftzb    = refob(:, 2);
     ftumean = refox(:, 2);
 
     % Initial bed (Julia) interpolated onto both grids
-    zb0_w = interp1(sim.x, sim.zb(:,1), xw, 'linear', 'extrap');
     zb0_b = interp1(sim.x, sim.zb(:,1), xb, 'linear', 'extrap');
 
     % Interpolate Julia final state onto reference grids
     jlhrms  = interp1(sim.x, sim.hrms(:,end),   xw, 'linear', 'extrap');
-    jlsetup = interp1(sim.x, sim.wsetup(:,end),  xw, 'linear', 'extrap');
+    jlsetup_abs = interp1(sim.x, sim.wsetup(:,end), xw, 'linear', 'extrap');
     jlumean = interp1(sim.x, sim.umean(:,end),   xw, 'linear', 'extrap');
     jldzb   = interp1(sim.x, sim.zb(:,end),      xb, 'linear', 'extrap') - zb0_b;
     ftdzb   = ftzb - zb0_b;
+
+    % Normalize setup to offshore boundary to remove residual tidal offset.
+    % Both curves are set to zero at x = xw(1) so the plot shows the
+    % cross-shore gradient of setup rather than the absolute tidal level.
+    ftsetup = ftsetup_abs - ftsetup_abs(1);
+    jlsetup = jlsetup_abs - jlsetup_abs(1);
 
     % Colors
     cfort = [0.15 0.15 0.15];   % near-black for FORTRAN
@@ -1114,8 +1124,8 @@ function plotbenchmarkcase(label, sim, refos, refob, refox, swl, ...
     plot(ax2, xw, ftsetup, '--', 'Color', cfort, 'LineWidth', 1.8, 'DisplayName', 'FORTRAN CSHORE');
     plot(ax2, xw, jlsetup, '-',  'Color', [0.85 0.20 0.10], 'LineWidth', 1.8, 'DisplayName', 'CSHORE.jl');
     yline(ax2, 0, ':', 'Color', [0.5 0.5 0.5], 'LineWidth', 1.0, 'HandleVisibility', 'off');
-    xlabel(ax2, 'Cross-shore distance (m)'); ylabel(ax2, '\eta_{setup}  (m)');
-    title(ax2, sprintf('Wave Setup   [RMS = %.3f m]', rmssetup));
+    xlabel(ax2, 'Cross-shore distance (m)'); ylabel(ax2, '\eta_{setup} - \eta_{offshore}  (m)');
+    title(ax2, sprintf('Wave Setup (normalized to offshore)   [RMS = %.3f m]', rmssetup));
     legend(ax2, 'Location', 'best', 'FontSize', 9);
     set(ax2, 'FontSize', 10);
 
