@@ -50,7 +50,8 @@ function compute_timestep!(state::CshoreState, config::CshoreConfig, l::Int,
                             t_window_end::Float64)
     state.supply_factor_applied ||
         error("supply factor was not applied before compute_timestep!. " *
-              "The driver must set state.supply_factor_applied = true after sedtra!.")
+              "The driver must set state.supply_factor_applied = true after sedtra!. " *
+              "(BUG FIX #24: guard against missing supply factor application)")
 
     jmax_l = state.jmax[l]
     dx  = config.grid.dx
