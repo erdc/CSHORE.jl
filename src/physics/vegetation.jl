@@ -74,7 +74,13 @@ function veg_dissipation!(state::CshoreState, config::CshoreConfig, j::Int, l::I
     # at high wave heights.
     bv = veg.vegb[j, l]
     u_max = π * hrms / (t * sinh(kd))  # near-bed orbital velocity amplitude
-    KC = bv > 0 ? u_max * t / bv : 0.0
+    # Cap KC at 50 in the He et al. (2019) reduction. Beyond KC≈50 the
+    # empirical fit flattens out at ~10-20% of Cd0; continuing to apply
+    # exp(-0.043·KC) for KC = O(10³) (which happens for thin blades, e.g.
+    # bv = 5 mm with O(1 m/s) orbital velocity) would unphysically drive
+    # Cd_eff to zero and silently kill all wave-vegetation dissipation.
+    KC_raw = bv > 0 ? u_max * t / bv : 0.0
+    KC = min(KC_raw, 50.0)
     cd_eff = KC > 1.0 ? veg.vegcd * exp(-0.043 * KC) : veg.vegcd
 
     state.dvegsta[j] = (0.5 / sqrt(π) / GRAV) * cd_eff * bv * veg.vegn[j, l] *
