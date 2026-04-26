@@ -300,6 +300,8 @@ cfg = build_config(
     ur_sk_ref    = UR_SK_REF,
     f_min        = F_MIN, f_sheet = F_SHEET,
     theta_sheet  = THETA_SHEET, f_ripple_exp = F_RIPPLE_EXP,
+    gamma        = GAMMA,
+    gamma_method = GAMMA_METHOD,
     multifraction = mf,
     current = ci,
 )
