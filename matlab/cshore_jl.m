@@ -554,12 +554,12 @@ function results = cshorebenchmarkerdc(opts)
     end
 
     cases = {
-        'agatesep',      'Agate Beach Sep-2013',   2.139;
-        'agateoct',      'Agate Beach Oct-2013',   3.260;
-        'frfrunup2',    'FRF BathyDuck runup #2', -0.398;
-        'frfrunup3',    'FRF BathyDuck runup #3',  0.557;
-        'frfmorpho070', 'FRF morpho 070',          0.0;
-        'frfmorpho071', 'FRF morpho 071',          0.0;
+        'agate_sep',      'Agate Beach Sep-2013',   2.139;
+        'agate_oct',      'Agate Beach Oct-2013',   3.260;
+        'frf_runup_2',    'FRF BathyDuck runup #2', -0.398;
+        'frf_runup_3',    'FRF BathyDuck runup #3',  0.557;
+        'frf_morpho_070', 'FRF morpho 070',          0.0;
+        'frf_morpho_071', 'FRF morpho 071',          0.0;
         'gee',            'GEE laboratory',           0.0;
         'lstf',           'LSTF laboratory',          0.0;
     };
