@@ -630,6 +630,12 @@ function results = cshorebenchmarkerdc(opts)
             fprintf('  %-28s  %8.4f  %8.4f  %8.4f  %8.4f\n', label, ...
                     r.rmshrms, r.rmssetup, r.rmsdzb, r.rmsumean);
 
+            if opts.plot
+                plotbenchmarkcase(label, sim, ...
+                    refos, refob, refox, swl, ...
+                    r.rmshrms, r.rmssetup, r.rmsdzb, r.rmsumean);
+            end
+
         catch ME
             fprintf('  %-28s  FAILED: %s\n', label, ME.message);
         end
@@ -640,6 +646,10 @@ function results = cshorebenchmarkerdc(opts)
     nok = sum([results.ok]);
     fprintf('  %s\n', repmat('-', 1, 68));
     fprintf('  %d/%d cases passed\n\n', nok, length(results));
+
+    if opts.plot && nok > 1
+        plotbenchmarksummary(results);
+    end
 end
 
 % =========================================================================
@@ -1041,6 +1051,152 @@ function result = cshoreexamplearcticcombined(opts)
     if opts.plot
         plotarctic(result, 'Arctic barrier island -- thermal + aeolian + multifraction, 60 days');
     end
+end
+
+% =========================================================================
+%  BENCHMARK PLOTS
+% =========================================================================
+
+function plotbenchmarkcase(label, sim, refos, refob, refox, swl, ...
+                           rmshrms, rmssetup, rmsdzb, rmsumean)
+% Four-panel comparison figure for one ERDC benchmark case.
+
+    % Derived quantities -- match Julia compare_utils conventions exactly:
+    %   Hrms = sqrt(8) * col4  (col4 is sigma_eta, std of surface elevation)
+    %   setup = col2 - swl     (col2 is absolute SWL; subtract offshore offset)
+    %   dzb: both FORTRAN and Julia referenced to Julia's initial bed (sim.zb(:,1))
+    xw      = refos(:, 1);
+    fthrms  = sqrt(8) * refos(:, 4);
+    ftsetup = refos(:, 2) - swl;
+    xb      = refob(:, 1);
+    ftzb    = refob(:, 2);
+    ftumean = refox(:, 2);
+
+    % Initial bed (Julia) interpolated onto both grids
+    zb0_w = interp1(sim.x, sim.zb(:,1), xw, 'linear', 'extrap');
+    zb0_b = interp1(sim.x, sim.zb(:,1), xb, 'linear', 'extrap');
+
+    % Interpolate Julia final state onto reference grids
+    jlhrms  = interp1(sim.x, sim.hrms(:,end),   xw, 'linear', 'extrap');
+    jlsetup = interp1(sim.x, sim.wsetup(:,end),  xw, 'linear', 'extrap');
+    jlumean = interp1(sim.x, sim.umean(:,end),   xw, 'linear', 'extrap');
+    jldzb   = interp1(sim.x, sim.zb(:,end),      xb, 'linear', 'extrap') - zb0_b;
+    ftdzb   = ftzb - zb0_b;
+
+    % Colors
+    cfort = [0.15 0.15 0.15];   % near-black for FORTRAN
+    cjl   = [0.04 0.45 0.70];   % blue for CSHORE.jl
+    cbed  = [0.50 0.50 0.50];   % gray for initial bed
+
+    fig = figure('Name', ['ERDC: ' label], 'NumberTitle', 'off', ...
+                 'Units', 'normalized', 'Position', [0.05 0.1 0.88 0.78]);
+
+    tlo = tiledlayout(2, 2, 'TileSpacing', 'compact', 'Padding', 'compact');
+
+    % Subtitle with RMS scores
+    rmstxt = sprintf('RMS:  H_{rms} = %.3f m   setup = %.3f m   \\Deltaz_b = %.3f m   u_{mean} = %.3f m/s', ...
+                     rmshrms, rmssetup, rmsdzb, rmsumean);
+    title(tlo, {['\bf' label], rmstxt}, 'FontSize', 11, 'Interpreter', 'tex');
+
+    % ---- Panel 1: Wave height ----------------------------------------
+    ax1 = nexttile;
+    hold(ax1, 'on'); grid(ax1, 'on'); box(ax1, 'on');
+    plot(ax1, xw, fthrms,  '--', 'Color', cfort, 'LineWidth', 1.8, 'DisplayName', 'FORTRAN CSHORE');
+    plot(ax1, xw, jlhrms,  '-',  'Color', cjl,   'LineWidth', 1.8, 'DisplayName', 'CSHORE.jl');
+    xlabel(ax1, 'Cross-shore distance (m)'); ylabel(ax1, 'H_{rms}  (m)');
+    title(ax1, sprintf('Wave Height   [RMS = %.3f m]', rmshrms));
+    legend(ax1, 'Location', 'best', 'FontSize', 9);
+    set(ax1, 'FontSize', 10);
+
+    % ---- Panel 2: Wave setup -----------------------------------------
+    ax2 = nexttile;
+    hold(ax2, 'on'); grid(ax2, 'on'); box(ax2, 'on');
+    plot(ax2, xw, ftsetup, '--', 'Color', cfort, 'LineWidth', 1.8, 'DisplayName', 'FORTRAN CSHORE');
+    plot(ax2, xw, jlsetup, '-',  'Color', [0.85 0.20 0.10], 'LineWidth', 1.8, 'DisplayName', 'CSHORE.jl');
+    yline(ax2, 0, ':', 'Color', [0.5 0.5 0.5], 'LineWidth', 1.0, 'HandleVisibility', 'off');
+    xlabel(ax2, 'Cross-shore distance (m)'); ylabel(ax2, '\eta_{setup}  (m)');
+    title(ax2, sprintf('Wave Setup   [RMS = %.3f m]', rmssetup));
+    legend(ax2, 'Location', 'best', 'FontSize', 9);
+    set(ax2, 'FontSize', 10);
+
+    % ---- Panel 3: Bed elevation change --------------------------------
+    ax3 = nexttile;
+    hold(ax3, 'on'); grid(ax3, 'on'); box(ax3, 'on');
+    plot(ax3, xb, zeros(size(xb)), '-', 'Color', cbed,   'LineWidth', 1.2, 'DisplayName', 'No change');
+    plot(ax3, xb, ftdzb,           '--','Color', cfort,  'LineWidth', 1.8, 'DisplayName', 'FORTRAN CSHORE');
+    plot(ax3, xb, jldzb,           '-', 'Color', [0.13 0.60 0.25], 'LineWidth', 1.8, 'DisplayName', 'CSHORE.jl');
+    yline(ax3, 0, ':', 'Color', [0.5 0.5 0.5], 'LineWidth', 1.0, 'HandleVisibility', 'off');
+    xlabel(ax3, 'Cross-shore distance (m)'); ylabel(ax3, '\Deltaz_b  (m)');
+    title(ax3, sprintf('Bed Elevation Change   [RMS = %.3f m]', rmsdzb));
+    legend(ax3, 'Location', 'best', 'FontSize', 9);
+    set(ax3, 'FontSize', 10);
+
+    % ---- Panel 4: Mean cross-shore velocity ---------------------------
+    ax4 = nexttile;
+    hold(ax4, 'on'); grid(ax4, 'on'); box(ax4, 'on');
+    plot(ax4, xw, ftumean, '--', 'Color', cfort,          'LineWidth', 1.8, 'DisplayName', 'FORTRAN CSHORE');
+    plot(ax4, xw, jlumean, '-',  'Color', [0.60 0.10 0.60], 'LineWidth', 1.8, 'DisplayName', 'CSHORE.jl');
+    yline(ax4, 0, ':', 'Color', [0.5 0.5 0.5], 'LineWidth', 1.0, 'HandleVisibility', 'off');
+    xlabel(ax4, 'Cross-shore distance (m)'); ylabel(ax4, 'u_{mean}  (m/s)');
+    title(ax4, sprintf('Mean Cross-Shore Velocity   [RMS = %.3f m/s]', rmsumean));
+    legend(ax4, 'Location', 'best', 'FontSize', 9);
+    set(ax4, 'FontSize', 10);
+
+    drawnow;
+end
+
+function plotbenchmarksummary(results)
+% Summary bar chart of RMS errors across all benchmark cases.
+
+    ok  = [results.ok];
+    res = results(ok);
+    if isempty(res); return; end
+
+    names   = strrep({res.name}, ' ', '\n');
+    hrms_v  = [res.rmshrms];
+    setup_v = [res.rmssetup];
+    dzb_v   = [res.rmsdzb];
+    umean_v = [res.rmsumean];
+
+    nc = length(res);
+    xpos = 1:nc;
+
+    figure('Name', 'ERDC Benchmark Summary', 'NumberTitle', 'off', ...
+           'Units', 'normalized', 'Position', [0.05 0.1 0.88 0.55]);
+
+    tlo = tiledlayout(1, 2, 'TileSpacing', 'compact', 'Padding', 'compact');
+    title(tlo, '\bfERDC USACE Benchmark Summary  --  CSHORE.jl vs FORTRAN CSHORE', ...
+          'FontSize', 12, 'Interpreter', 'tex');
+
+    % ---- Left: Hydrodynamics (Hrms + setup) --------------------------
+    ax1 = nexttile;
+    hold(ax1, 'on'); grid(ax1, 'on'); box(ax1, 'on');
+    b1 = bar(ax1, xpos - 0.2, hrms_v,  0.35, 'FaceColor', [0.04 0.45 0.70], 'EdgeColor', 'none');
+    b2 = bar(ax1, xpos + 0.2, setup_v, 0.35, 'FaceColor', [0.85 0.20 0.10], 'EdgeColor', 'none');
+    hl1 = plot(ax1, [0.5 nc+0.5], [0.05 0.05], '--k', 'LineWidth', 1.4);
+    caselabels = {res.name};
+    ax1.XTick = xpos;  ax1.XTickLabel = caselabels;  ax1.FontSize = 9;
+    xtickangle(ax1, 20);
+    ylabel(ax1, 'RMS Error (m)');
+    title(ax1, 'Hydrodynamics');
+    legend(ax1, [b1 b2 hl1], {'H_{rms}', '\eta_{setup}', 'H_{rms} pass threshold'}, ...
+           'Location', 'northwest', 'FontSize', 9);
+
+    % ---- Right: Morphology (dzb + umean) -----------------------------
+    ax2 = nexttile;
+    hold(ax2, 'on'); grid(ax2, 'on'); box(ax2, 'on');
+    b3 = bar(ax2, xpos - 0.2, dzb_v,   0.35, 'FaceColor', [0.13 0.60 0.25], 'EdgeColor', 'none');
+    b4 = bar(ax2, xpos + 0.2, umean_v, 0.35, 'FaceColor', [0.60 0.10 0.60], 'EdgeColor', 'none');
+    hl2 = plot(ax2, [0.5 nc+0.5], [0.10 0.10], '--k', 'LineWidth', 1.4);
+    hl3 = plot(ax2, [0.5 nc+0.5], [0.15 0.15], ':k',  'LineWidth', 1.4);
+    ax2.XTick = xpos;  ax2.XTickLabel = caselabels;  ax2.FontSize = 9;
+    xtickangle(ax2, 20);
+    ylabel(ax2, 'RMS Error (m or m/s)');
+    title(ax2, 'Morphology & Currents');
+    legend(ax2, [b3 b4 hl2 hl3], {'\Deltaz_b', 'u_{mean}', '\Deltaz_b threshold', 'u_{mean} threshold'}, ...
+           'Location', 'northwest', 'FontSize', 9);
+
+    drawnow;
 end
 
 % =========================================================================
