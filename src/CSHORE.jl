@@ -30,6 +30,7 @@ using SpecialFunctions: erfc
 using Statistics
 using Dates
 using NCDatasets
+using FFTW
 
 # Configuration (immutable inputs — mirrors FORTRAN COMMON blocks read by INPUT)
 include("config.jl")

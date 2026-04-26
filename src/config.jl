@@ -91,6 +91,21 @@ Base.@kwdef struct OptionFlags
                             # most-offshore valid cell. Compatible with ITIDE=1 (which then
                             # only handles SWL-rate forcing). Requires IANGLE=1 and a
                             # CurrentInput passed via `current=`.
+    iskew_spatial::Int = 0  # 0 = global facSK / facAS scalars (default);
+                            # 1 = Ursell-weighted local coupling: the skewness/asymmetry
+                            #     contribution is modulated by tanh(Ur / ur_sk_ref), so
+                            #     coupling is strong in the nonlinear surf zone and tapers
+                            #     to zero in linear (offshore) wave conditions. Avoids
+                            #     applying surf-zone-tuned facSK in the shoaling region.
+    ifriction_spatial::Int = 0  # 0 = constant fb2 from input bathymetry (default);
+                                # 1 = update fb2 at each grid node each step based on the
+                                #     local Shields-parameter regime:
+                                #     θ < θ_cr          → f_min  (grain roughness only)
+                                #     θ_cr ≤ θ < θ_sheet → f_min·(θ/θ_cr)^f_ripple_exp
+                                #     θ ≥ θ_sheet        → f_sheet (sheet-flow cap)
+                                #     Grain-roughness θ is computed from f_min to break the
+                                #     circular dependency on fb2. Tune f_min, f_sheet,
+                                #     theta_sheet, and f_ripple_exp in CshoreConfig.
 end
 
 """
@@ -862,6 +877,13 @@ Uses the Kroy-Sauermann-Herrmann (2002) "minimal model" perturbation for
     Same Hilbert kernel; the differentiator is principled α, β.
 - `aeolis_length_scale::Float64 = 20.0` — characteristic feature half-
   length L (m) used by `:aeolis_kroy`. For coastal foredunes ~10–30 m.
+- `kroy_solver::Symbol = :direct` — Hilbert-transform implementation:
+  * `:direct` — O(N²) discrete real-space convolution (DUNA-style).
+                No boundary artifacts. Default for backward compat.
+  * `:fft`    — O(N log N) spectral implementation via FFTW. Uses
+                even-symmetric reflection of the slope field around
+                the boundaries to suppress Gibbs ringing. Materially
+                faster for N ≳ 500 cells.
 """
 Base.@kwdef struct WindShearConfig
     kroy_alpha::Float64 = 3.0
@@ -873,6 +895,7 @@ Base.@kwdef struct WindShearConfig
     tau_smooth_sigma::Float64 = 0.0
     shear_method::Symbol = :duna_kroy
     aeolis_length_scale::Float64 = 20.0
+    kroy_solver::Symbol = :direct
 end
 
 """
@@ -930,6 +953,22 @@ Base.@kwdef struct CshoreConfig
     # driven) contribution similarly.
     facSK::Float64 = 1.0           # skewness coupling strength [0-1]
     facAS::Float64 = 0.0           # asymmetry coupling strength [0-1] (default off)
+    # Ursell-weighted skewness coupling (ISKEW_SPATIAL=1).
+    # The effective coupling at each node is facSK·tanh(Ur / ur_sk_ref).
+    # ur_sk_ref ≈ 0.2 gives half-weight at moderate shoaling nonlinearity
+    # (kh ~ 0.8); increase to extend coupling further offshore.
+    ur_sk_ref::Float64 = 0.20
+    # Shields-regime-adaptive friction (IFRICTION_SPATIAL=1).
+    # f_min     — grain-roughness friction factor (no bedforms); also used as
+    #             the reference for Shields computation (breaks the fb2 circularity).
+    # f_sheet   — friction factor in sheet-flow regime (high Shields).
+    # theta_sheet — Shields number above which sheet flow is assumed.
+    # f_ripple_exp — power-law exponent for ripple-regime friction:
+    #             f = f_min · (θ / θ_cr)^f_ripple_exp   (θ_cr ≤ θ < theta_sheet)
+    f_min::Float64        = 0.002   # grain-roughness baseline
+    f_sheet::Float64      = 0.015   # sheet-flow friction cap
+    theta_sheet::Float64  = 1.0     # Shields threshold for sheet flow
+    f_ripple_exp::Float64 = 0.5     # ripple-regime power-law exponent
     # Convergence tolerances (FORTRAN DATA EPS1, EPS2, MAXITE/1.D-3, 1.D-6, 20/)
     eps1::Float64 = 1e-3
     eps2::Float64 = 1e-6
@@ -1076,6 +1115,8 @@ function validate(c::CshoreConfig)
             c.windshear.aeolis_length_scale > 0 || throw(ArgumentError(
                 "aeolis_length_scale must be > 0 when shear_method=:aeolis_kroy"))
         end
+        c.windshear.kroy_solver in (:direct, :fft) || throw(ArgumentError(
+            "WindShearConfig.kroy_solver must be :direct or :fft (got :$(c.windshear.kroy_solver))"))
         c.windshear.tau_smooth_sigma >= 0 || throw(ArgumentError(
             "tau_smooth_sigma must be ≥ 0 (got $(c.windshear.tau_smooth_sigma))"))
     end
