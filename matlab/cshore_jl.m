@@ -9,27 +9,50 @@ function cshorejl(varargin)
 % QUICK START
 %   cshorejl('demo')                    % run all built-in examples
 %   cshorejl('benchmark')               % run ERDC USACE testbed
+%   cshorejl('aeolian')                 % Pacific NW beach-dune, aeolian exchange
+%   cshorejl('sandbars')                % Oysterville intertidal bar welding
+%   cshorejl('thermal', opts)           % Kugluktuk Arctic summer thaw (real data)
+%   cshorejl('longterm', opts)          % Tuktoyaktuk 1-year hindcast (real data)
+%   cshorejl('nourishment')             % FRF Duck beach nourishment response
+%   cshorejl('bluff', opts)             % Kugluktuk permafrost bluff, multifraction
+%   cshorejl('revetment', opts)         % NRC Lab armor-stone, Froude-scaled
 %   cshorejl('convert', 'mycase/infile')% convert a FORTRAN infile to .cshore
 %
+% FIELD-DATA DEMOS (set real-data directories in opts)
+%   opts.kugluktuk_dir   = '/path/to/Canada/Kugluktuk';   % thermal + bluff
+%   opts.tuktoyaktuk_dir = '/path/to/Canada/Tuktoyaktuk'; % longterm
+%   opts.nrclab_dir      = '/path/to/Canada/NRC Lab';     % revetment
+%   All demos fall back to synthetic profiles if directories are not set.
+%
 % FUNCTION REFERENCE (also callable as standalone functions at bottom of file)
-%   cshorejlrun(tomlfile, opts)        run a .cshore TOML configuration
-%   cshoreinfiletotoml(infile, toml)   convert FORTRAN infile -> TOML
-%   cshorereadnc(ncfile)               read NetCDF output -> struct
+%   cshorejlrun(tomlfile, opts)         run a .cshore TOML configuration
+%   cshoreinfiletotoml(infile, toml)    convert FORTRAN infile -> TOML
+%   cshorereadnc(ncfile)                read NetCDF output -> struct
 %   cshorebenchmarkerdc(opts)           run ERDC testbed benchmark suite
+%   cshoredemo_aeolian(opts)            Pacific NW beach-dune, aeolian+wave exchange
+%   cshoredemo_sandbars(opts)           intertidal bar welding (Oysterville)
+%   cshoredemo_thermal(opts)            Kugluktuk Arctic summer thaw
+%   cshoredemo_longterm(opts)           Tuktoyaktuk 1-year hindcast vs survey
+%   cshoredemo_nourishment(opts)        FRF Duck nourishment storm response
+%   cshoredemo_bluff(opts)              Kugluktuk permafrost bluff, multifraction
+%   cshoredemo_revetment(opts)          NRC Lab armor-stone, Froude-scaled
 %   cshoreexamplestandard(opts)         standard single-fraction run
 %   cshoreexamplemultifraction(opts)    multi-grain-size run with sorting
 %   cshoreexampleprovenance(opts)       sediment provenance tracking
-%   cshoreexamplethermal(opts)          permafrost / Arctic coast
-%   cshoreexampleaeolian(opts)          wind-driven aeolian transport
-%   cshoreexamplearcticcombined(opts)  aeolian + thermal + diffusion
+%   cshoreexamplethermal(opts)          synthetic permafrost / Arctic coast
+%   cshoreexampleaeolian(opts)          synthetic wind-driven aeolian transport
+%   cshoreexamplearcticcombined(opts)   aeolian + thermal + diffusion
 %
 % OPTIONS STRUCT (pass as last argument to any function)
-%   opts.juliaexe      path to julia binary        (default: 'julia')
-%   opts.juliaproject  --project= path             (default: auto-detect)
-%   opts.exe            path to compiled executable (overrides juliaexe)
-%   opts.outdir         output directory            (default: tempdir)
-%   opts.plot           true/false show plots       (default: true)
-%   opts.verbose        true/false print progress   (default: true)
+%   opts.juliaexe        path to julia binary        (default: 'julia')
+%   opts.juliaproject    --project= path             (default: auto-detect)
+%   opts.exe             path to compiled executable (overrides juliaexe)
+%   opts.outdir          output directory            (default: tempdir)
+%   opts.kugluktuk_dir   Kugluktuk data directory   (default: '', synthetic fallback)
+%   opts.tuktoyaktuk_dir Tuktoyaktuk data directory (default: '', synthetic fallback)
+%   opts.nrclab_dir      NRC Lab data directory     (default: '', synthetic fallback)
+%   opts.plot            true/false show plots       (default: true)
+%   opts.verbose         true/false print progress   (default: true)
 %
 % REQUIREMENTS
 %   - Julia >= 1.9 with CSHORE.jl installed, or a compiled CSHORE.jl executable
@@ -63,6 +86,27 @@ function cshorejl(varargin)
         case 'benchmark'
             cshorebenchmarkerdc(opts);
 
+        case 'aeolian'
+            cshoredemo_aeolian(opts);
+
+        case 'sandbars'
+            cshoredemo_sandbars(opts);
+
+        case 'thermal'
+            cshoredemo_thermal(opts);
+
+        case 'longterm'
+            cshoredemo_longterm(opts);
+
+        case 'nourishment'
+            cshoredemo_nourishment(opts);
+
+        case 'bluff'
+            cshoredemo_bluff(opts);
+
+        case 'revetment'
+            cshoredemo_revetment(opts);
+
         case 'convert'
             if isempty(extra)
                 error('cshorejl: convert requires an infile path argument');
@@ -79,7 +123,7 @@ function cshorejl(varargin)
             cshorejlrun(extra{1}, opts);
 
         otherwise
-            error('cshorejl: unknown mode ''%s''. Use demo|benchmark|convert|run.', mode);
+            error('cshorejl: unknown mode ''%s''. Use aeolian|sandbars|thermal|longterm|nourishment|bluff|revetment|benchmark|demo|convert|run.', mode);
     end
 end
 
@@ -931,7 +975,7 @@ function result = cshoreexampleaeolian(opts)
     s = set(s, 'sediment.d50',    2.5e-4);
     s = set(s, 'bathymetry.file', 'bathy.csv');
     s = set(s, 'boundary.bc_file',  'waves.csv');
-    s = set(s, 'boundary.windfile', 'wind.csv');
+    s = set(s, 'boundary.wind_file', 'wind.csv');
 
     % Aeolian transport block
     s = set(s, 'aeolian.active',            true);
@@ -1011,7 +1055,7 @@ function result = cshoreexamplearcticcombined(opts)
     s = set(s, 'grid.dx',          2.0);
     s = set(s, 'bathymetry.file',  'bathy.csv');
     s = set(s, 'boundary.bc_file', 'waves.csv');
-    s = set(s, 'boundary.windfile', 'wind.csv');
+    s = set(s, 'boundary.wind_file', 'wind.csv');
 
     % Bimodal gravel + sand (Arctic beach)
     s = set(s, 'sediment.d50',    5e-3);   % representative bulk
@@ -1051,6 +1095,1055 @@ function result = cshoreexamplearcticcombined(opts)
     if opts.plot
         plotarctic(result, 'Arctic barrier island -- thermal + aeolian + multifraction, 60 days');
     end
+end
+
+% =========================================================================
+%  FIELD-DATA DEMO CASES
+% =========================================================================
+
+function result = cshoredemo_aeolian(opts)
+% CSHOREDEMO_AEOLIAN  Oysterville Pacific NW: marine+aeolian exchange, 30 days.
+%
+% Dissipative 4-bar beach-dune system with summer Pacific NW swell and
+% onshore wind. Shows intertidal-bar migration and aeolian sand supply to
+% the foredune. Based on the SEDEX2 field campaign (Cohn & Ruggiero 2017,
+% Cohn et al. 2018 GRL).
+%
+% Profile: synthetic Oysterville-like 4-bar dissipative profile.
+% Forcing:  Pacific NW summer swell (Hs~1.5m, Tp~10s) + mixed semidiurnal
+%           tide + onshore SW wind (~7 m/s).
+% Options:  iprofl=1, iaeolian=1, iwind=1
+
+    if nargin < 1; opts = defaultopts(); end
+    if opts.verbose; fprintf('\n--- Demo: aeolian -- Oysterville 4-bar beach-dune (30 days) ---\n'); end
+
+    outdir = fullfile(opts.outdir, 'aeolian_field');
+    ensuredir(outdir);
+    toml = fullfile(outdir, 'aeolian_field.cshore');
+
+    % Oysterville-like 4-bar dissipative profile
+    x    = (0:1:620)';
+    L    = x(end);
+    z_bg = -7.0 + 10.0 * (x / L).^1.3;   % background shoreface
+
+    gauss = @(xc, amp, sig) amp * exp(-0.5 * ((x - xc) / sig).^2);
+    z = z_bg + gauss(180, 0.80, 30) ...   % outer subtidal bar (~-4 m)
+             + gauss(310, 0.60, 25) ...   % inner subtidal bar (~-2 m)
+             + gauss(420, 0.55, 20) ...   % outer intertidal bar (~-0.5 m)
+             + gauss(480, 0.40, 12);      % inner intertidal bar (~+0.3 m)
+    % Dune above berm (~x>510): exponential foredune
+    dune_mask = x > 510;
+    z(dune_mask) = z(dune_mask) + 1.8 * exp(-0.06 * (x(dune_mask) - 510));
+
+    % 30-day summer swell + mixed semidiurnal tide + onshore wind
+    days = 30;
+    nt   = days * 24 + 1;
+    t    = linspace(0, days*86400, nt)';
+    phase = 2*pi*(0:nt-1)' / (nt-1);
+
+    hrms   = (1.5 + 0.30*sin(phase*3)) / sqrt(2);
+    tp     = 10  + 2.0*sin(phase*2);
+    swl    = 0.60*sin(2*pi*t/44712) + 0.50*sin(2*pi*t/86400);  % M2 + K1
+    w10    = 7.0 + 2.0*sin(phase);
+    wangle = 80*ones(nt, 1);   % ~onshore (0=shore-normal, 90=shore-parallel)
+
+    writecsv(fullfile(outdir, 'bathy.csv'), {'x','z'},              [x, z]);
+    writecsv(fullfile(outdir, 'waves.csv'), {'time','hrms','tp','swl'}, [t, hrms, tp, swl]);
+    writecsv(fullfile(outdir, 'wind.csv'),  {'time','w10','wangle'},    [t, w10, wangle]);
+
+    s = tomlstruct();
+    s = set(s, 'options.iprofl',    1);
+    s = set(s, 'options.iaeolian',  1);
+    s = set(s, 'options.iwind',     1);
+    s = set(s, 'grid.dx',           1.0);
+    s = set(s, 'sediment.d50',      2.0e-4);   % 0.20 mm Oysterville fine sand
+    s = set(s, 'sediment.sg',       2.65);
+    s = set(s, 'sediment.porosity', 0.40);
+    s = set(s, 'bathymetry.file',   'bathy.csv');
+    s = set(s, 'boundary.bc_file',  'waves.csv');
+    s = set(s, 'boundary.wind_file', 'wind.csv');
+
+    s = set(s, 'aeolian.active',           true);
+    s = set(s, 'aeolian.Ck',               2.0);
+    s = set(s, 'aeolian.moisture',         0.02);
+    s = set(s, 'aeolian.runupbuffer',      5.0);
+    s = set(s, 'aeolian.zcontour',         1.5);   % vegetation starts at dune toe
+    s = set(s, 'aeolian.decaylength',      8.0);
+    s = set(s, 'aeolian.saturationlength', 4.0);
+
+    writetoml(toml, s);
+    result = cshorejlrun(toml, opts);
+    result.z_initial = z;
+
+    if opts.plot
+        plotdemo_aeolian(result, 'Oysterville beach-dune: marine + aeolian exchange (30 days)');
+    end
+end
+
+function result = cshoredemo_sandbars(opts)
+% CSHOREDEMO_SANDBARS  Intertidal sandbar welding -- Oysterville WA, 14 days.
+%
+% Fair-weather Pacific NW summer conditions on a dissipative 4-bar profile.
+% Demonstrates onshore bar migration (~2-5 m/day) driven by infragravity
+% and mean flows under shoaling swell. Based on Cohn & Ruggiero (2017).
+%
+% No aeolian -- focuses on hydrodynamic bar migration physics.
+% Options:  iprofl=1 (morphodynamics active)
+
+    if nargin < 1; opts = defaultopts(); end
+    if opts.verbose; fprintf('\n--- Demo: sandbars -- Oysterville intertidal bar welding (14 days) ---\n'); end
+
+    outdir = fullfile(opts.outdir, 'sandbars');
+    ensuredir(outdir);
+    toml = fullfile(outdir, 'sandbars.cshore');
+
+    % Same 4-bar profile (no dune augmentation)
+    x    = (0:1:600)';
+    L    = x(end);
+    z_bg = -7.0 + 10.0 * (x / L).^1.3;
+    gauss = @(xc, amp, sig) amp * exp(-0.5 * ((x - xc) / sig).^2);
+    z = z_bg + gauss(180, 0.80, 30) + gauss(310, 0.60, 25) ...
+             + gauss(420, 0.55, 20) + gauss(480, 0.40, 12);
+
+    % 14-day summer forcing
+    days = 14;
+    nt   = days * 24 + 1;
+    t    = linspace(0, days*86400, nt)';
+
+    hrms = (1.5 + 0.25*sin(2*pi*(0:nt-1)'/(nt-1)*4)) / sqrt(2);
+    tp   = 10  + 1.50*sin(2*pi*(0:nt-1)'/(nt-1)*2);
+    swl  = 0.60*sin(2*pi*t/44712) + 0.50*sin(2*pi*t/86400);   % mixed semidiurnal
+
+    writecsv(fullfile(outdir, 'bathy.csv'), {'x','z'},              [x, z]);
+    writecsv(fullfile(outdir, 'waves.csv'), {'time','hrms','tp','swl'}, [t, hrms, tp, swl]);
+
+    s = tomlstruct();
+    s = set(s, 'options.iprofl',    1);
+    s = set(s, 'grid.dx',           1.0);
+    s = set(s, 'sediment.d50',      2.0e-4);
+    s = set(s, 'sediment.sg',       2.65);
+    s = set(s, 'sediment.porosity', 0.40);
+    s = set(s, 'bathymetry.file',   'bathy.csv');
+    s = set(s, 'boundary.bc_file',  'waves.csv');
+
+    writetoml(toml, s);
+    result = cshorejlrun(toml, opts);
+    result.z_initial = z;
+
+    if opts.plot
+        plotdemo_sandbars(result, 'Intertidal bar welding -- Oysterville WA (14 days)');
+    end
+end
+
+function result = cshoredemo_thermal(opts)
+% CSHOREDEMO_THERMAL  Kugluktuk Arctic coast -- summer thaw with real forcing.
+%
+% Uses a real bathymetric/topographic profile from the Kugluktuk PCB
+% transect (manual_14, July 2023) and wave+thermal forcing from
+% KUG_MODEL_TIMESERIES_2023_2024.csv. Demonstrates thermally-gated
+% hardbottom supply and hillslope diffusion on an ice-rich Arctic beach.
+%
+% REQUIRED: opts.kugluktuk_dir = '/path/to/Canada/Kugluktuk'
+%   Falls back to a synthetic bluff profile if not set.
+% Options:  iprofl=1, isedav=1, thermal.active=true, diffusion.active=true
+
+    if nargin < 1; opts = defaultopts(); end
+    if opts.verbose; fprintf('\n--- Demo: thermal -- Kugluktuk Arctic coast summer thaw ---\n'); end
+
+    outdir = fullfile(opts.outdir, 'thermal_kug');
+    ensuredir(outdir);
+    toml = fullfile(outdir, 'thermal_kug.cshore');
+
+    [x, z, forcing, has_real] = loadkugdata(opts);
+
+    nt = length(forcing.t);
+    writecsv(fullfile(outdir, 'bathy.csv'), {'x','z'}, [x, z]);
+    writecsv(fullfile(outdir, 'waves.csv'), {'time','hrms','tp','swl'}, ...
+               [forcing.t, forcing.hrms, forcing.tp, forcing.swl]);
+    if has_real
+        Tair   = forcing.Tair;
+        Twater = forcing.Twater;
+    else
+        phase  = pi * (0:nt-1)' / (nt-1);
+        Tair   = 6 + 8 * sin(phase);
+        Twater = 2 + 4 * sin(phase);
+    end
+    writecsv(fullfile(outdir, 'thermalbc.csv'), {'time','Tair','Twater'}, ...
+               [forcing.t, Tair, Twater]);
+
+    s = tomlstruct();
+    s = set(s, 'options.iprofl',    1);
+    s = set(s, 'options.isedav',    1);
+    s = set(s, 'grid.dx',           2.0);
+    s = set(s, 'sediment.d50',      2.0e-4);
+    s = set(s, 'sediment.sg',       2.65);
+    s = set(s, 'sediment.porosity', 0.40);
+    s = set(s, 'bathymetry.file',   'bathy.csv');
+    s = set(s, 'boundary.bc_file',  'waves.csv');
+
+    s = set(s, 'thermal.active',           true);
+    s = set(s, 'thermal.nz',               30);
+    s = set(s, 'thermal.dz',               0.1);
+    s = set(s, 'thermal.Tinit',           -3.0);
+    s = set(s, 'thermal.Tlower',          -3.0);
+    s = set(s, 'thermal.moisture',         0.35);
+    s = set(s, 'thermal.kfrozen',          1.5);
+    s = set(s, 'thermal.kthawed',          0.8);
+    s = set(s, 'thermal.thermal_bc_file',  'thermalbc.csv');
+
+    s = set(s, 'diffusion.active',          true);
+    s = set(s, 'diffusion.Dbase',           0.08);
+    s = set(s, 'diffusion.thermalcontrol',  true);
+    s = set(s, 'diffusion.thawthreshold',   0.01);
+
+    writetoml(toml, s);
+    result = cshorejlrun(toml, opts);
+    result.has_real_data = has_real;
+    result.z_initial     = z;
+
+    if opts.plot
+        plotdemo_thermal(result, 'Kugluktuk Arctic coast -- summer thaw');
+    end
+end
+
+function result = cshoredemo_longterm(opts)
+% CSHOREDEMO_LONGTERM  Tuktoyaktuk -- 1-year decadal hindcast.
+%
+% Uses the 2004 measured profile and hourly wave+water-level forcing from
+% forcing_hourly.csv (first year: Aug 2004 - Aug 2005). Compares modelled
+% bed-level change to the 2016 survey.
+%
+% REQUIRED: opts.tuktoyaktuk_dir = '/path/to/Canada/Tuktoyaktuk'
+%   Falls back to a synthetic simulation if not set.
+% Options:  iprofl=1
+
+    if nargin < 1; opts = defaultopts(); end
+    if opts.verbose; fprintf('\n--- Demo: longterm -- Tuktoyaktuk 1-year hindcast vs survey ---\n'); end
+
+    outdir = fullfile(opts.outdir, 'longterm_tuk');
+    ensuredir(outdir);
+    toml = fullfile(outdir, 'longterm_tuk.cshore');
+
+    [x, z0, z_survey, forcing, has_real] = loadtukdata(opts);
+
+    writecsv(fullfile(outdir, 'bathy.csv'), {'x','z'}, [x, z0]);
+    writecsv(fullfile(outdir, 'waves.csv'), {'time','hrms','tp','swl'}, ...
+               [forcing.t, forcing.hrms, forcing.tp, forcing.swl]);
+
+    s = tomlstruct();
+    s = set(s, 'options.iprofl',    1);
+    s = set(s, 'grid.dx',           1.0);
+    s = set(s, 'sediment.d50',      3.0e-4);   % calibrated for Tuk
+    s = set(s, 'sediment.sg',       2.65);
+    s = set(s, 'sediment.porosity', 0.40);
+    s = set(s, 'bathymetry.file',   'bathy.csv');
+    s = set(s, 'boundary.bc_file',  'waves.csv');
+
+    writetoml(toml, s);
+    result = cshorejlrun(toml, opts);
+    result.has_real_data = has_real;
+    result.z_initial     = z0;
+    result.z_survey      = z_survey;
+    result.x_shared      = x;
+
+    if opts.plot
+        plotdemo_longterm(result, 'Tuktoyaktuk -- 1-year hindcast');
+    end
+end
+
+function result = cshoredemo_nourishment(opts)
+% CSHOREDEMO_NOURISHMENT  FRF Duck 1996 -- beach nourishment storm response.
+%
+% Uses the FRF y=960 transect survey 771 (August 19 1996) as the initial
+% profile and the FRF tide gauge water level. Applies representative fall
+% storm wave conditions to demonstrate nourished-beach erosion response.
+%
+% Data from: examples/benchmarks/field/data/frf_duck/digest/ (in-repo).
+% Options:  iprofl=1
+
+    if nargin < 1; opts = defaultopts(); end
+    if opts.verbose; fprintf('\n--- Demo: nourishment -- FRF Duck 1996 beach nourishment response ---\n'); end
+
+    outdir = fullfile(opts.outdir, 'nourishment_frf');
+    ensuredir(outdir);
+    toml = fullfile(outdir, 'nourishment_frf.cshore');
+
+    rroot      = reporoot();
+    digestdir  = fullfile(rroot, 'examples', 'benchmarks', 'field', 'data', 'frf_duck', 'digest');
+    surveyfile = fullfile(digestdir, 'surveys_y960_tol10_19960801_19961231.csv');
+    wlfile     = fullfile(digestdir, 'waterlevel_19960801_19961231.csv');
+    has_frf    = (exist(surveyfile, 'file') == 2) && (exist(wlfile, 'file') == 2);
+
+    if has_frf
+        % --- Load survey 771 as initial profile ---
+        S = readtable(surveyfile, 'TextType', 'string');
+        surv_num = double(S.surveyNumber);
+        mask771  = surv_num == 771;
+        xfrf     = double(S.xFRF(mask771));
+        zelev    = double(S.elevation(mask771));
+
+        % At FRF Duck xFRF increases offshore (xFRF=387 is deep, xFRF=37 is beach).
+        % CSHORE x=0 at offshore end -> x_cshore = xFRF_max - xFRF
+        xfrf_max  = max(xfrf);
+        x_cshore_raw = xfrf_max - xfrf;   % 0 at offshore, increases onshore
+
+        % Sort ascending by CSHORE x
+        [x_sorted, idx] = sort(x_cshore_raw, 'ascend');
+        z_sorted = zelev(idx);
+        [xuniq, uidx] = unique(x_sorted);
+        zuniq = z_sorted(uidx);
+
+        dx = 1.0;
+        x  = (xuniq(1):dx:xuniq(end))';
+        z  = interp1(xuniq, zuniq, x, 'linear');
+
+        if opts.verbose
+            fprintf('  FRF survey 771: %d pts, depth=[%.2f, %.2f] m, cross-shore=%.0f m\n', ...
+                    length(x), min(z), max(z), max(x));
+        end
+
+        % --- Load tide gauge water level ---
+        WL     = readtable(wlfile, 'TextType', 'string');
+        wl_str = regexprep(string(WL.time), '(\d{2}:\d{2}:\d{2})\.\d+$', '$1');
+        wl_dt  = datetime(wl_str, 'InputFormat', 'uuuu-MM-dd''T''HH:mm:ss');
+        wl_sec = seconds(wl_dt - wl_dt(1));
+        swl_raw = double(WL.swl_navd88);
+
+        % Use 20-day window; resample to 1-hour intervals
+        mask_t  = wl_sec <= 20*86400;
+        t_fine  = wl_sec(mask_t);
+        swl_fine = swl_raw(mask_t);
+        t_hourly = (0:3600:t_fine(end))';
+        swl      = interp1(t_fine, swl_fine, t_hourly, 'linear', 'extrap');
+        nt       = length(t_hourly);
+        t        = t_hourly;
+
+        % Synthetic fall wave forcing representative of Duck NC (Sep-Oct 1996)
+        % Calm background + one nor'easter spike around day 10
+        phase = 2*pi*(0:nt-1)'/(nt-1);
+        hrms  = (0.8 + 0.6 * (sin(phase*3)).^2) / sqrt(2);   % 3 moderate events
+        tp    = 8 + 4 * sin(phase*2);
+        t_storm = t(1) + 10*86400;
+        hrms  = hrms + 1.5/sqrt(2) * exp(-((t - t_storm)/(1.5*86400)).^2);
+
+    else
+        if opts.verbose
+            fprintf('  FRF data not found in repo -- using synthetic nourished profile\n');
+        end
+        % Synthetic nourished FRF-like beach
+        x   = (0:1:380)';
+        z_bg = -6.0 + 8.5 * (x / x(end)).^1.2;
+        z_nourish = 0.6 * exp(-0.5 * ((x - 270) / 35).^2);
+        z   = z_bg + z_nourish;
+
+        days = 20;
+        nt   = days * 24 + 1;
+        t    = linspace(0, days*86400, nt)';
+        phase = 2*pi*(0:nt-1)'/(nt-1);
+        hrms = (0.9 + 0.7 * sin(phase*2)) / sqrt(2);
+        tp   = 9 + 3 * sin(phase);
+        swl  = 0.30 * sin(2*pi*t/44712);
+    end
+
+    writecsv(fullfile(outdir, 'bathy.csv'), {'x','z'},              [x, z]);
+    writecsv(fullfile(outdir, 'waves.csv'), {'time','hrms','tp','swl'}, [t, hrms, tp, swl]);
+
+    s = tomlstruct();
+    s = set(s, 'options.iprofl',    1);
+    s = set(s, 'grid.dx',           1.0);
+    s = set(s, 'sediment.d50',      2.0e-4);   % D50=0.20mm (FRF fine sand)
+    s = set(s, 'sediment.sg',       2.65);
+    s = set(s, 'sediment.porosity', 0.40);
+    s = set(s, 'bathymetry.file',   'bathy.csv');
+    s = set(s, 'boundary.bc_file',  'waves.csv');
+
+    writetoml(toml, s);
+    result = cshorejlrun(toml, opts);
+    result.has_real_data = has_frf;
+    result.z_initial     = z;
+
+    if opts.plot
+        plotdemo_nourishment(result, 'FRF Duck -- beach nourishment storm response');
+    end
+end
+
+function result = cshoredemo_bluff(opts)
+% CSHOREDEMO_BLUFF  Kugluktuk permafrost bluff -- multifraction + thermal.
+%
+% Multifraction simulation (coarse gravel + sand + fine silt) on a real
+% Kugluktuk Arctic permafrost bluff profile. The thermal submodel drives
+% hardbottom retreat as the active layer thickens. A coarse lag deposit
+% accumulates at the bluff toe as fine sediment is removed by waves.
+%
+% REQUIRED: opts.kugluktuk_dir = '/path/to/Canada/Kugluktuk'
+%   Falls back to a synthetic bluff if not set.
+% Options:  iprofl=1, isedav=1, multifraction, thermal, diffusion
+
+    if nargin < 1; opts = defaultopts(); end
+    if opts.verbose; fprintf('\n--- Demo: bluff -- Kugluktuk permafrost multifraction bluff ---\n'); end
+
+    outdir = fullfile(opts.outdir, 'bluff_kug');
+    ensuredir(outdir);
+    toml = fullfile(outdir, 'bluff_kug.cshore');
+
+    [x, z, forcing, has_real] = loadkugdata(opts);
+
+    nt = length(forcing.t);
+    writecsv(fullfile(outdir, 'bathy.csv'), {'x','z'}, [x, z]);
+    writecsv(fullfile(outdir, 'waves.csv'), {'time','hrms','tp','swl'}, ...
+               [forcing.t, forcing.hrms, forcing.tp, forcing.swl]);
+    if has_real
+        Tair   = forcing.Tair;
+        Twater = forcing.Twater;
+    else
+        phase  = pi * (0:nt-1)' / (nt-1);
+        Tair   = 5 + 10 * sin(phase);
+        Twater = 1 +  4 * sin(phase);
+    end
+    writecsv(fullfile(outdir, 'thermalbc.csv'), {'time','Tair','Twater'}, ...
+               [forcing.t, Tair, Twater]);
+
+    s = tomlstruct();
+    s = set(s, 'options.iprofl',    1);
+    s = set(s, 'options.isedav',    1);
+    s = set(s, 'grid.dx',           2.0);
+    s = set(s, 'sediment.d50',      2.5e-4);   % bulk representative
+    s = set(s, 'sediment.sg',       2.65);
+    s = set(s, 'sediment.porosity', 0.40);
+    s = set(s, 'bathymetry.file',   'bathy.csv');
+    s = set(s, 'boundary.bc_file',  'waves.csv');
+
+    % Multifraction: gravel lag + sand beach + silt permafrost matrix
+    s = set(s, 'multifraction.grainsizes',           [8.0e-3, 2.5e-4, 6.0e-5]);
+    s = set(s, 'multifraction.initialfractions',     [0.20, 0.50, 0.30]);
+    s = set(s, 'multifraction.nlayers',              4);
+    s = set(s, 'multifraction.layerthickness',       0.15);
+    s = set(s, 'multifraction.porosity',             0.38);
+    s = set(s, 'multifraction.transportformula',     'sizeadaptive');
+    s = set(s, 'multifraction.usesizedependentshields', true);
+    s = set(s, 'multifraction.usehidingexposure',    true);
+
+    % Thermal (permafrost)
+    s = set(s, 'thermal.active',           true);
+    s = set(s, 'thermal.nz',               30);
+    s = set(s, 'thermal.dz',               0.1);
+    s = set(s, 'thermal.Tinit',           -5.0);
+    s = set(s, 'thermal.Tlower',          -5.0);
+    s = set(s, 'thermal.moisture',         0.40);
+    s = set(s, 'thermal.kfrozen',          1.5);
+    s = set(s, 'thermal.kthawed',          0.8);
+    s = set(s, 'thermal.thermal_bc_file',  'thermalbc.csv');
+
+    s = set(s, 'diffusion.active',          true);
+    s = set(s, 'diffusion.Dbase',           0.05);
+    s = set(s, 'diffusion.thermalcontrol',  true);
+
+    writetoml(toml, s);
+    result = cshorejlrun(toml, opts);
+    result.has_real_data = has_real;
+    result.z_initial     = z;
+
+    if opts.plot
+        plotdemo_bluff(result, 'Kugluktuk -- permafrost bluff, multifraction + thermal');
+    end
+end
+
+function result = cshoredemo_revetment(opts)
+% CSHOREDEMO_REVETMENT  NRC Lab GNNA armor-stone revetment (Froude-scaled 1:10).
+%
+% Uses the GNNA armored revetment profile from the NRC Hydraulics laboratory
+% at 1:10 model scale and Froude-scales to prototype (x*10, z*10, Tp*sqrt(10)).
+% Demonstrates multifraction gravel-armor + sandy-beach wave-structure
+% interaction under a 12-hour storm.
+%
+% REQUIRED: opts.nrclab_dir = '/path/to/Canada/NRC Lab'
+%   Falls back to a synthetic revetment profile if not set.
+% Options:  iprofl=1, multifraction (gravel armor + sand)
+
+    if nargin < 1; opts = defaultopts(); end
+    if opts.verbose; fprintf('\n--- Demo: revetment -- NRC Lab GNNA armor stone (Froude-scaled 1:10) ---\n'); end
+
+    outdir = fullfile(opts.outdir, 'revetment_nrc');
+    ensuredir(outdir);
+    toml = fullfile(outdir, 'revetment_nrc.cshore');
+
+    has_real = false;
+    if isfield(opts, 'nrclab_dir') && ~isempty(opts.nrclab_dir) && exist(opts.nrclab_dir, 'dir')
+        profpath = fullfile(opts.nrclab_dir, 'csv_data', 'profiles', 'GNNA_Initial.csv');
+        if exist(profpath, 'file') == 2
+            P        = readmatrix(profpath);
+            x_model  = P(:, 1);
+            z_model  = P(:, 2);
+            Ls       = 10;                   % Froude scale 1:10
+            x_proto  = x_model * Ls;
+            z_proto  = z_model * Ls;
+            x_cshore = x_proto - x_proto(1); % x=0 at offshore end
+            [x_cshore, uid] = unique(x_cshore);
+            z_cshore = z_proto(uid);
+            has_real = true;
+            if opts.verbose
+                fprintf('  NRC GNNA: %d pts, x=[%.0f, %.0f] m, z=[%.2f, %.2f] m (prototype)\n', ...
+                        length(x_cshore), min(x_cshore), max(x_cshore), min(z_cshore), max(z_cshore));
+            end
+        end
+    end
+
+    if ~has_real
+        if opts.verbose; fprintf('  [INFO] opts.nrclab_dir not set -- using synthetic revetment profile\n'); end
+        % Synthetic revetment: shelf -> beach -> gravel berm -> revetment -> bluff
+        x_pts  = [  0,  50,  80,  90,  90, 130, 132, 150, 200];
+        z_pts  = [-4.0, -3.0, 0.0, 0.5, 0.5, 2.5, 2.5, 5.0, 5.0];
+        x_cshore = (0:1:200)';
+        z_cshore = interp1(x_pts, z_pts, x_cshore, 'linear', 'extrap');
+    end
+
+    % Prototype storm forcing (Froude-scaled from lab: Hs_lab~0.2m, Tp_lab~2s)
+    % Prototype: Hs~2m, Tp~6.3s, storm duration = 12 hours
+    nt   = 145;   % 5-min intervals over 12 hours
+    t    = linspace(0, 12*3600, nt)';
+    env  = sin(pi * (0:nt-1)' / (nt-1));   % half-sine storm envelope
+    hrms = (2.0 * env) / sqrt(2);
+    tp   = 6.3 + 1.5 * env;
+    swl  = 0.5 * env;                       % storm surge
+
+    x = x_cshore(:);
+    z = z_cshore(:);
+
+    writecsv(fullfile(outdir, 'bathy.csv'), {'x','z'},              [x, z]);
+    writecsv(fullfile(outdir, 'waves.csv'), {'time','hrms','tp','swl'}, [t, hrms, tp, swl]);
+
+    s = tomlstruct();
+    s = set(s, 'options.iprofl',    1);
+    s = set(s, 'grid.dx',           1.0);
+    s = set(s, 'sediment.d50',      2.0e-2);   % bulk (gravel)
+    s = set(s, 'sediment.sg',       2.65);
+    s = set(s, 'sediment.porosity', 0.38);
+    s = set(s, 'bathymetry.file',   'bathy.csv');
+    s = set(s, 'boundary.bc_file',  'waves.csv');
+
+    % Multifraction: armor stone + gravel fill + sand beach
+    s = set(s, 'multifraction.grainsizes',       [5.0e-2, 1.0e-2, 2.0e-4]);
+    s = set(s, 'multifraction.initialfractions', [0.50, 0.20, 0.30]);
+    s = set(s, 'multifraction.nlayers',          4);
+    s = set(s, 'multifraction.layerthickness',   0.20);
+    s = set(s, 'multifraction.porosity',         0.38);
+    s = set(s, 'multifraction.transportformula', 'sizeadaptive');
+    s = set(s, 'multifraction.usesizedependentshields', true);
+
+    writetoml(toml, s);
+    result = cshorejlrun(toml, opts);
+    result.has_real_data = has_real;
+    result.z_initial     = z;
+
+    if opts.plot
+        plotdemo_revetment(result, 'NRC Lab armor-stone revetment (Froude-scaled 1:10)');
+    end
+end
+
+% =========================================================================
+%  DATA LOADERS
+% =========================================================================
+
+function [x, z, forcing, has_real] = loadkugdata(opts)
+% LOADKUGDATA  Load Kugluktuk profile (manual_14) and summer 2023 forcing.
+%
+% Profile:  northing,easting,local_cross_shore_distance_m,elevation_m
+%           Uses col3 (cross-shore distance) and col4 (elevation).
+%           x=0 is the offshore end. Truncated to x<=500 m.
+% Forcing:  time,Hs_m,Tp_s,Dm_deg,water_level_m_CGVD2013,sst_C,air_temp_C,
+%           wind_speed_ms,wind_dir_deg
+%           Converts Hs to Hrms = Hs/sqrt(2).
+
+    has_real = false;
+    kug_dir  = '';
+    if isfield(opts, 'kugluktuk_dir') && ~isempty(opts.kugluktuk_dir) && exist(opts.kugluktuk_dir, 'dir')
+        kug_dir = opts.kugluktuk_dir;
+    end
+
+    if ~isempty(kug_dir)
+        profpath  = fullfile(kug_dir, 'PCB', 'Model_Transects', ...
+            'manual_endpoint_model_input_bathy_topo_20230717_20240623', ...
+            'csv', 'manual_14', 'manual_14_20230717_bathy_topo_model_input.csv');
+        forcepath = fullfile(kug_dir, 'PCB', 'Waves', 'KUG_MODEL_TIMESERIES_2023_2024.csv');
+    else
+        profpath  = '';
+        forcepath = '';
+    end
+
+    if ~isempty(profpath) && exist(profpath, 'file') == 2 && exist(forcepath, 'file') == 2
+        % --- Profile ---
+        P    = readmatrix(profpath);
+        xr   = P(:, 3);   % local cross-shore distance (m)
+        zr   = P(:, 4);   % elevation (m)
+        % Keep x >= 0, truncate at 500 m
+        ok   = xr >= 0 & xr <= 500;
+        xr   = xr(ok);
+        zr   = zr(ok);
+        dx   = 2.0;
+        x    = (xr(1):dx:xr(end))';
+        z    = interp1(xr, zr, x, 'linear', 'extrap');
+        z    = z(:);
+
+        % --- Forcing ---
+        F     = readtable(forcepath, 'TextType', 'string');
+        t_dt  = datetime(F.time, 'InputFormat', 'yyyy-MM-dd HH:mm:ss');
+        t_sec = seconds(t_dt - t_dt(1));
+
+        Hs = double(F.Hs_m);
+        Tp = double(F.Tp_s);
+        WL = double(F.water_level_m_CGVD2013);
+        Tw = double(F.sst_C);
+        Ta = double(F.air_temp_C);
+        W  = double(F.wind_speed_ms);
+        Wd = double(F.wind_dir_deg);
+
+        hrms = Hs / sqrt(2);
+        hrms(~isfinite(hrms) | hrms < 0.01) = 0.01;
+        Tp(~isfinite(Tp)   | Tp < 1)        = 6.0;
+        WL(~isfinite(WL))                   = 0.0;
+        Tw(~isfinite(Tw))                   = 2.0;
+        Ta(~isfinite(Ta))                   = 5.0;
+
+        forcing.t      = t_sec;
+        forcing.hrms   = hrms;
+        forcing.tp     = Tp;
+        forcing.swl    = WL;
+        forcing.Twater = Tw;
+        forcing.Tair   = Ta;
+        forcing.w10    = W;
+        forcing.wangle = Wd;
+        has_real = true;
+
+        if opts.verbose
+            fprintf('  KUG profile: %d pts, x=[%.0f, %.0f] m, z=[%.2f, %.2f] m\n', ...
+                    length(x), min(x), max(x), min(z), max(z));
+            fprintf('  KUG forcing: %d hours (%.0f days)\n', length(t_sec), t_sec(end)/86400);
+        end
+    else
+        if opts.verbose
+            fprintf('  [INFO] Kugluktuk data not found -- synthetic profile\n');
+            fprintf('         Set opts.kugluktuk_dir to use real data.\n');
+        end
+        % Synthetic Arctic bluff profile
+        x  = (0:2:300)';
+        z  = -4.0 + 6.5 * (x / x(end)).^1.2;
+        % Steepen above x=250 to simulate bluff face
+        bluff = x > 250;
+        z(bluff) = z(bluff) + (x(bluff) - 250) * 0.08;
+
+        % Synthetic 60-day summer Arctic forcing
+        days = 60;
+        nt   = days * 24 + 1;
+        t    = linspace(0, days*86400, nt)';
+        ph   = pi * (0:nt-1)' / (nt-1);
+
+        forcing.t      = t;
+        forcing.hrms   = (0.3 + 0.2*sin(ph)) / sqrt(2);
+        forcing.tp     = 6 + 2*sin(ph);
+        forcing.swl    = 0.2*sin(2*pi*t/44712);
+        forcing.Twater = 2 + 4*sin(ph);
+        forcing.Tair   = 5 + 10*sin(ph);
+        forcing.w10    = 5 + 3*cos(ph);
+        forcing.wangle = 30*ones(nt, 1);
+    end
+end
+
+function [x, z0, z_survey, forcing, has_real] = loadtukdata(opts)
+% LOADTUKDATA  Load Tuktoyaktuk 2004 profile and first year of hourly forcing.
+%
+% Profile:  distance_m, z_2004_m, z_2016_m, ... (interpolated to 1 m grid)
+% Forcing:  time, water_level_m, swh, mwp, mwd, ... (first 8760 hours = 1 yr)
+%           Converts swh to Hrms = swh/sqrt(2).
+
+    has_real = false;
+    tuk_dir  = '';
+    if isfield(opts, 'tuktoyaktuk_dir') && ~isempty(opts.tuktoyaktuk_dir) && exist(opts.tuktoyaktuk_dir, 'dir')
+        tuk_dir = opts.tuktoyaktuk_dir;
+    end
+
+    if ~isempty(tuk_dir)
+        profpath  = fullfile(tuk_dir, 'CSHORE', 'bathy_topo_profiles_interpolated.csv');
+        forcepath = fullfile(tuk_dir, 'CSHORE', 'forcing_hourly.csv');
+    else
+        profpath  = '';
+        forcepath = '';
+    end
+
+    if ~isempty(profpath) && exist(profpath, 'file') == 2 && exist(forcepath, 'file') == 2
+        % --- Profile ---
+        P      = readmatrix(profpath);
+        xr     = P(:, 1);
+        z0r    = P(:, 2);   % 2004 initial
+        zfr    = P(:, 3);   % 2016 survey (comparison target)
+        dx     = 1.0;
+        x      = (xr(1):dx:xr(end))';
+        z0     = interp1(xr, z0r, x, 'linear', 'extrap');
+        z_survey = interp1(xr, zfr, x, 'linear', 'extrap');
+
+        % --- Forcing (first year) ---
+        n_use  = min(8760, countlines(forcepath) - 1);   % 1 year = 8760 h
+        F      = readtable(forcepath, 'TextType', 'string');
+        F      = F(1:n_use, :);
+        t_dt   = datetime(F.time, 'InputFormat', 'yyyy-MM-dd HH:mm:ss');
+        t_sec  = seconds(t_dt - t_dt(1));
+
+        swh  = double(F.swh);
+        mwp  = double(F.mwp);
+        wl   = double(F.water_level_m);
+
+        hrms = swh / sqrt(2);
+        hrms(~isfinite(hrms) | hrms < 0.01) = 0.01;
+        mwp(~isfinite(mwp)   | mwp < 1)     = 5.0;
+        wl(~isfinite(wl))                    = 0.0;
+
+        forcing.t    = t_sec;
+        forcing.hrms = hrms;
+        forcing.tp   = mwp;
+        forcing.swl  = wl;
+        has_real = true;
+
+        if opts.verbose
+            fprintf('  TUK profile: %d pts, x=[%.0f, %.0f] m, z0=[%.2f, %.2f] m\n', ...
+                    length(x), min(x), max(x), min(z0), max(z0));
+            fprintf('  TUK forcing: %d hours (1 year)\n', length(t_sec));
+        end
+    else
+        if opts.verbose
+            fprintf('  [INFO] Tuktoyaktuk data not found -- synthetic profile\n');
+            fprintf('         Set opts.tuktoyaktuk_dir to use real data.\n');
+        end
+        % Synthetic Arctic coastal profile
+        x        = (0:1:400)';
+        z0       = -4.0 + 7.0 * (x / x(end)).^1.15;
+        z_survey = z0 - 0.25 * exp(-0.5 * ((x - 200)/80).^2);  % notional erosion
+
+        days = 365;
+        nt   = days * 24 + 1;
+        t    = linspace(0, days*86400, nt)';
+        ph   = 2*pi*(0:nt-1)'/(nt-1);
+        forcing.t    = t;
+        forcing.hrms = max(0.05, (0.4 + 0.35*sin(ph + pi))) / sqrt(2);
+        forcing.tp   = 6 + 3*sin(ph + pi);
+        forcing.swl  = 0.30*sin(ph + pi) + 0.15*sin(2*pi*t/44712);
+    end
+end
+
+function n = countlines(filepath)
+% Count number of lines in a text file (fast fread approach).
+    fid = fopen(filepath, 'r');
+    raw = fread(fid);
+    fclose(fid);
+    n = sum(raw == 10);   % newline characters
+end
+
+% =========================================================================
+%  DEMO PLOT FUNCTIONS
+% =========================================================================
+
+function plotdemo_aeolian(r, ttl)
+% 3-panel: profiles, bed-level change, wave heights
+    figure('Name', ttl, 'NumberTitle', 'off', 'Color', 'w', 'Position', [50 80 1050 380]);
+    nt = size(r.zb, 2);
+    z0 = r.z_initial;  zf = r.zb(:, nt);
+
+    ax1 = subplot(1,3,1);
+    fill([r.x; flipud(r.x)], [z0; flipud(zf)], [0.85 0.78 0.60], 'EdgeColor','none','FaceAlpha',0.5);
+    hold on;
+    plot(r.x, z0, 'b-', 'LineWidth', 1.5, 'DisplayName', 'Initial');
+    plot(r.x, zf, 'r-', 'LineWidth', 1.5, 'DisplayName', 'Final (30 d)');
+    plot(r.x([1 end]), [0 0], 'k:', 'LineWidth', 0.9, 'HandleVisibility', 'off');
+    xlabel('Cross-shore distance (m)'); ylabel('Elevation (m)');
+    title('Profile evolution'); legend('Location','northwest','FontSize',8);
+    ylim([-8 5]); grid on; box on;
+
+    ax2 = subplot(1,3,2);
+    dzb = zf - z0;
+    barh_colored(ax2, r.x, dzb);
+    xlabel('Cross-shore distance (m)'); ylabel('\Deltaz_b (m)');
+    title('Bed-level change'); grid on; box on;
+
+    ax3 = subplot(1,3,3);
+    if isfield(r, 'hrms') && ~isempty(r.hrms)
+        plot(r.x, r.hrms(:, nt), 'b-', 'LineWidth', 1.5);
+        hold on;
+        plot(r.x, r.hrms(:, 1), 'k--', 'LineWidth', 1.0);
+        legend('Final', 'Initial', 'Location', 'northwest', 'FontSize', 8);
+    end
+    xlabel('Cross-shore distance (m)'); ylabel('H_{rms} (m)');
+    title('Wave heights'); grid on; box on;
+
+    sgtitle(ttl, 'FontSize', 11, 'FontWeight', 'bold');
+end
+
+function plotdemo_sandbars(r, ttl)
+% 3-panel: initial profile + 4 snapshots, dzb, wave heights
+    figure('Name', ttl, 'NumberTitle', 'off', 'Color', 'w', 'Position', [50 80 1050 380]);
+    nt = size(r.zb, 2);
+    z0 = r.z_initial;
+
+    % Pick 4 evenly-spaced time snapshots
+    snap_idx = round(linspace(1, nt, 5));
+    snap_days = r.time(snap_idx) / 86400;
+    cmap = winter(length(snap_idx));
+
+    ax1 = subplot(1,3,1);
+    plot(r.x, z0, 'k--', 'LineWidth', 1.2, 'DisplayName', 'Initial');
+    hold on;
+    for k = 1:length(snap_idx)
+        plot(r.x, r.zb(:, snap_idx(k)), 'Color', cmap(k,:), 'LineWidth', 1.4, ...
+             'DisplayName', sprintf('%.0fd', snap_days(k)));
+    end
+    plot(r.x([1 end]), [0 0], 'k:', 'LineWidth', 0.9, 'HandleVisibility', 'off');
+    xlabel('Cross-shore distance (m)'); ylabel('Elevation (m)');
+    title('Bar migration (snapshots)'); legend('Location','northwest','FontSize',7);
+    ylim([-8 4]); grid on; box on;
+
+    ax2 = subplot(1,3,2);
+    dzb = r.zb(:, nt) - z0;
+    barh_colored(ax2, r.x, dzb);
+    xlabel('Cross-shore distance (m)'); ylabel('\Deltaz_b (m)');
+    title('Net bed-level change (14 d)'); grid on; box on;
+
+    ax3 = subplot(1,3,3);
+    if isfield(r, 'hrms') && ~isempty(r.hrms)
+        plot(r.x, r.hrms(:, nt), 'b-', 'LineWidth', 1.5);
+    end
+    xlabel('Cross-shore distance (m)'); ylabel('H_{rms} (m)');
+    title('Wave heights (final)'); grid on; box on;
+
+    sgtitle(ttl, 'FontSize', 11, 'FontWeight', 'bold');
+end
+
+function plotdemo_thermal(r, ttl)
+% 3-panel: profiles, active-layer thickness or dzb, wave heights
+    figure('Name', ttl, 'NumberTitle', 'off', 'Color', 'w', 'Position', [50 80 1050 380]);
+    nt = size(r.zb, 2);
+    z0 = r.z_initial;  zf = r.zb(:, nt);
+
+    ax1 = subplot(1,3,1);
+    plot(r.x, z0, 'b-',  'LineWidth', 1.5, 'DisplayName', 'Initial');
+    hold on;
+    plot(r.x, zf, 'r-',  'LineWidth', 1.5, 'DisplayName', 'Final');
+    if isfield(r, 'zbhard')
+        plot(r.x, r.zbhard(:, nt), 'g--', 'LineWidth', 1.2, 'DisplayName', 'Hardbottom');
+    end
+    plot(r.x([1 end]), [0 0], 'k:', 'LineWidth', 0.9, 'HandleVisibility', 'off');
+    xlabel('Cross-shore distance (m)'); ylabel('Elevation (m)');
+    title('Profile + hardbottom'); legend('Location','northwest','FontSize',8);
+    grid on; box on;
+
+    ax2 = subplot(1,3,2);
+    if isfield(r, 'ALT') && ~isempty(r.ALT)
+        imagesc(r.time/86400, r.x, r.ALT);
+        set(ax2, 'YDir', 'normal');
+        xlabel('Time (days)'); ylabel('Cross-shore (m)');
+        title('Active-layer thickness (m)');
+        colorbar; colormap(ax2, parula);
+    else
+        dzb = zf - z0;
+        barh_colored(ax2, r.x, dzb);
+        xlabel('Cross-shore distance (m)'); ylabel('\Deltaz_b (m)');
+        title('Bed-level change'); grid on; box on;
+    end
+
+    ax3 = subplot(1,3,3);
+    if isfield(r, 'hrms') && ~isempty(r.hrms)
+        plot(r.x, r.hrms(:, nt), 'b-', 'LineWidth', 1.5);
+    end
+    xlabel('Cross-shore distance (m)'); ylabel('H_{rms} (m)');
+    title('Wave heights (final)'); grid on; box on;
+
+    if isfield(r, 'has_real_data') && r.has_real_data
+        src = 'real KUG data';
+    else
+        src = 'synthetic';
+    end
+    sgtitle(sprintf('%s  [%s]', ttl, src), 'FontSize', 11, 'FontWeight', 'bold');
+end
+
+function plotdemo_longterm(r, ttl)
+% 3-panel: profile comparison (initial/modelled/survey), dzb vs observed, forcing
+    figure('Name', ttl, 'NumberTitle', 'off', 'Color', 'w', 'Position', [50 80 1050 380]);
+    nt = size(r.zb, 2);
+    zf = r.zb(:, nt);
+    z0 = r.z_initial;
+    x  = r.x;
+
+    ax1 = subplot(1,3,1);
+    plot(x, z0,                'b-',  'LineWidth', 1.5, 'DisplayName', 'Initial (2004)');
+    hold on;
+    plot(x, zf,                'r-',  'LineWidth', 1.5, 'DisplayName', 'CSHORE.jl (1 yr)');
+    if isfield(r, 'z_survey')
+        plot(x, r.z_survey,    'k--', 'LineWidth', 1.2, 'DisplayName', 'Survey (2016)');
+    end
+    plot(x([1 end]), [0 0], 'k:', 'LineWidth', 0.9, 'HandleVisibility', 'off');
+    xlabel('Cross-shore distance (m)'); ylabel('Elevation (m)');
+    title('Profile: initial / model / survey');
+    legend('Location', 'northwest', 'FontSize', 8);
+    grid on; box on;
+
+    ax2 = subplot(1,3,2);
+    dzb_model = zf - z0;
+    barh_colored(ax2, x, dzb_model);
+    hold on;
+    if isfield(r, 'z_survey')
+        dzb_obs = r.z_survey - z0;
+        plot(x, dzb_obs, 'k--', 'LineWidth', 1.2, 'DisplayName', 'Observed dz');
+        legend('Modelled', 'Observed', 'Location', 'northwest', 'FontSize', 8);
+    end
+    xlabel('Cross-shore distance (m)'); ylabel('\Deltaz_b (m)');
+    title('Bed-level change'); grid on; box on;
+
+    ax3 = subplot(1,3,3);
+    if isfield(r, 'hrms') && ~isempty(r.hrms)
+        plot(r.x, r.hrms(:, nt), 'b-', 'LineWidth', 1.5);
+    end
+    xlabel('Cross-shore distance (m)'); ylabel('H_{rms} (m)');
+    title('Wave heights (end of sim)'); grid on; box on;
+
+    if isfield(r, 'has_real_data') && r.has_real_data
+        src = 'real TUK data';
+    else
+        src = 'synthetic';
+    end
+    sgtitle(sprintf('%s  [%s]', ttl, src), 'FontSize', 11, 'FontWeight', 'bold');
+end
+
+function plotdemo_nourishment(r, ttl)
+% 3-panel: profiles (initial nourished / storm eroded), dzb, wave heights
+    figure('Name', ttl, 'NumberTitle', 'off', 'Color', 'w', 'Position', [50 80 1050 380]);
+    nt = size(r.zb, 2);
+    z0 = r.z_initial;  zf = r.zb(:, nt);
+
+    ax1 = subplot(1,3,1);
+    fill([r.x; flipud(r.x)], [z0; flipud(zf - 10)], [0.75 0.85 0.95], ...
+         'EdgeColor', 'none', 'FaceAlpha', 0.5);
+    hold on;
+    plot(r.x, z0, 'b-', 'LineWidth', 1.5, 'DisplayName', 'Nourished (initial)');
+    plot(r.x, zf, 'r-', 'LineWidth', 1.5, 'DisplayName', 'Post-storm (final)');
+    plot(r.x([1 end]), [0 0], 'k:', 'LineWidth', 0.9, 'HandleVisibility', 'off');
+    xlabel('Cross-shore distance (m)'); ylabel('Elevation (m)');
+    title('Beach nourishment storm response');
+    legend('Location', 'northwest', 'FontSize', 8);
+    grid on; box on;
+
+    ax2 = subplot(1,3,2);
+    barh_colored(ax2, r.x, zf - z0);
+    xlabel('Cross-shore distance (m)'); ylabel('\Deltaz_b (m)');
+    title('Erosion / deposition'); grid on; box on;
+
+    ax3 = subplot(1,3,3);
+    if isfield(r, 'hrms') && ~isempty(r.hrms)
+        plot(r.x, r.hrms(:, nt), 'b-', 'LineWidth', 1.5);
+    end
+    xlabel('Cross-shore distance (m)'); ylabel('H_{rms} (m)');
+    title('Wave heights (storm peak)'); grid on; box on;
+
+    if isfield(r, 'has_real_data') && r.has_real_data
+        src = 'FRF survey 771';
+    else
+        src = 'synthetic';
+    end
+    sgtitle(sprintf('%s  [%s]', ttl, src), 'FontSize', 11, 'FontWeight', 'bold');
+end
+
+function plotdemo_bluff(r, ttl)
+% 3-panel: profiles + hardbottom, surface d50, dzb
+    figure('Name', ttl, 'NumberTitle', 'off', 'Color', 'w', 'Position', [50 80 1050 380]);
+    nt = size(r.zb, 2);
+    z0 = r.z_initial;  zf = r.zb(:, nt);
+
+    ax1 = subplot(1,3,1);
+    plot(r.x, z0, 'b-', 'LineWidth', 1.5, 'DisplayName', 'Initial');
+    hold on;
+    plot(r.x, zf, 'r-', 'LineWidth', 1.5, 'DisplayName', 'Final');
+    if isfield(r, 'zbhard')
+        plot(r.x, r.zbhard(:, nt), 'g--', 'LineWidth', 1.2, 'DisplayName', 'Hardbottom');
+    end
+    plot(r.x([1 end]), [0 0], 'k:', 'LineWidth', 0.9, 'HandleVisibility', 'off');
+    xlabel('Cross-shore distance (m)'); ylabel('Elevation (m)');
+    title('Profile + hardbottom'); legend('Location','northwest','FontSize',8);
+    grid on; box on;
+
+    ax2 = subplot(1,3,2);
+    if isfield(r, 'd50surface') && ~isempty(r.d50surface)
+        plot(r.x, r.d50surface(:, 1)  * 1000, 'b-',  'LineWidth', 1.5, 'DisplayName', 'Initial D50');
+        hold on;
+        plot(r.x, r.d50surface(:, nt) * 1000, 'r-',  'LineWidth', 1.5, 'DisplayName', 'Final D50');
+        xlabel('Cross-shore distance (m)'); ylabel('Surface D_{50} (mm)');
+        title('Grain-size sorting'); legend('Location','northeast','FontSize',8);
+    else
+        barh_colored(ax2, r.x, zf - z0);
+        xlabel('Cross-shore distance (m)'); ylabel('\Deltaz_b (m)');
+        title('Bed-level change');
+    end
+    grid on; box on;
+
+    ax3 = subplot(1,3,3);
+    barh_colored(ax3, r.x, zf - z0);
+    xlabel('Cross-shore distance (m)'); ylabel('\Deltaz_b (m)');
+    title('Net erosion / deposition'); grid on; box on;
+
+    if isfield(r, 'has_real_data') && r.has_real_data
+        src = 'real KUG data';
+    else
+        src = 'synthetic';
+    end
+    sgtitle(sprintf('%s  [%s]', ttl, src), 'FontSize', 11, 'FontWeight', 'bold');
+end
+
+function plotdemo_revetment(r, ttl)
+% 3-panel: profiles, surface d50, dzb
+    figure('Name', ttl, 'NumberTitle', 'off', 'Color', 'w', 'Position', [50 80 1050 380]);
+    nt = size(r.zb, 2);
+    z0 = r.z_initial;  zf = r.zb(:, nt);
+
+    ax1 = subplot(1,3,1);
+    fill([r.x; flipud(r.x)], [z0; flipud(zf - 10)], [0.80 0.80 0.80], ...
+         'EdgeColor', 'none', 'FaceAlpha', 0.5);
+    hold on;
+    plot(r.x, z0, 'b-', 'LineWidth', 1.5, 'DisplayName', 'Pre-storm');
+    plot(r.x, zf, 'r-', 'LineWidth', 1.5, 'DisplayName', 'Post-storm');
+    plot(r.x([1 end]), [0 0], 'k:', 'LineWidth', 0.9, 'HandleVisibility', 'off');
+    xlabel('Cross-shore distance (m)'); ylabel('Elevation (m)');
+    title('Armor revetment: storm response'); legend('Location','northwest','FontSize',8);
+    grid on; box on;
+
+    ax2 = subplot(1,3,2);
+    if isfield(r, 'd50surface') && ~isempty(r.d50surface)
+        plot(r.x, r.d50surface(:, 1)  * 1000, 'b-',  'LineWidth', 1.5, 'DisplayName', 'Initial D50');
+        hold on;
+        plot(r.x, r.d50surface(:, nt) * 1000, 'r-',  'LineWidth', 1.5, 'DisplayName', 'Final D50');
+        xlabel('Cross-shore distance (m)'); ylabel('Surface D_{50} (mm)');
+        title('Grain-size evolution'); legend('Location','northeast','FontSize',8);
+    else
+        barh_colored(ax2, r.x, zf - z0);
+        xlabel('Cross-shore distance (m)'); ylabel('\Deltaz_b (m)');
+        title('Bed-level change');
+    end
+    grid on; box on;
+
+    ax3 = subplot(1,3,3);
+    barh_colored(ax3, r.x, zf - z0);
+    xlabel('Cross-shore distance (m)'); ylabel('\Deltaz_b (m)');
+    title('Net erosion / deposition'); grid on; box on;
+
+    if isfield(r, 'has_real_data') && r.has_real_data
+        src = 'NRC GNNA profile';
+    else
+        src = 'synthetic';
+    end
+    sgtitle(sprintf('%s  [%s]', ttl, src), 'FontSize', 11, 'FontWeight', 'bold');
+end
+
+function barh_colored(ax, x, y)
+% Bar chart with blue for accretion, red for erosion.
+    pos = y;  pos(y < 0) = 0;
+    neg = y;  neg(y > 0) = 0;
+    bar(ax, x, pos, 1.0, 'FaceColor', [0.2 0.5 0.9], 'EdgeColor', 'none');
+    hold(ax, 'on');
+    bar(ax, x, neg, 1.0, 'FaceColor', [0.9 0.3 0.2], 'EdgeColor', 'none');
+    plot(ax, x([1 end]), [0 0], 'k-', 'LineWidth', 0.8);
 end
 
 % =========================================================================
@@ -1593,13 +2686,16 @@ end
 % =========================================================================
 
 function opts = defaultopts()
-    opts.juliaexe     = 'julia';
-    opts.juliaproject = '';
-    opts.exe           = '';
-    opts.outdir        = fullfile(tempdir, 'cshorejlruns');
-    opts.casesdir      = '';   % override for benchmark cases dir
-    opts.plot          = true;
-    opts.verbose       = true;
+    opts.juliaexe        = 'julia';
+    opts.juliaproject    = '';
+    opts.exe             = '';
+    opts.outdir          = fullfile(tempdir, 'cshorejlruns');
+    opts.casesdir        = '';   % override for benchmark cases dir
+    opts.kugluktuk_dir   = '';   % path to Kugluktuk data dir (thermal/bluff demos)
+    opts.tuktoyaktuk_dir = '';   % path to Tuktoyaktuk data dir (longterm demo)
+    opts.nrclab_dir      = '';   % path to NRC Lab data dir (revetment demo)
+    opts.plot            = true;
+    opts.verbose         = true;
 end
 
 function opts = mergeopts(base, over)
