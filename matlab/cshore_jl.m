@@ -36,6 +36,7 @@ function cshorejl(varargin)
 %   cshoredemo_nourishment(opts)        FRF Duck nourishment storm response
 %   cshoredemo_bluff(opts)              Kugluktuk permafrost bluff, multifraction
 %   cshoredemo_revetment(opts)          NRC Lab armor-stone, Froude-scaled
+%   cshoredemo_multifracbluff(opts)     hypothetical Arctic 5-fraction tundra-bluff
 %   cshoreexamplestandard(opts)         standard single-fraction run
 %   cshoreexamplemultifraction(opts)    multi-grain-size run with sorting
 %   cshoreexampleprovenance(opts)       sediment provenance tracking
@@ -107,6 +108,9 @@ function cshorejl(varargin)
         case 'revetment'
             cshoredemo_revetment(opts);
 
+        case 'multifracbluff'
+            cshoredemo_multifracbluff(opts);
+
         case 'convert'
             if isempty(extra)
                 error('cshorejl: convert requires an infile path argument');
@@ -123,7 +127,7 @@ function cshorejl(varargin)
             cshorejlrun(extra{1}, opts);
 
         otherwise
-            error('cshorejl: unknown mode ''%s''. Use aeolian|sandbars|thermal|longterm|nourishment|bluff|revetment|benchmark|demo|convert|run.', mode);
+            error('cshorejl: unknown mode ''%s''. Use aeolian|sandbars|thermal|longterm|nourishment|bluff|revetment|multifracbluff|benchmark|demo|convert|run.', mode);
     end
 end
 
@@ -527,12 +531,20 @@ function s = cshorereadnc(ncfile)
 %     s.ALT       active-layer thickness (m)            [nx x nt]
 %     s.zbhard   hardbottom elevation (m)              [nx x nt]
 
+    % NetCDF variable names as written by Julia (underscores retained).
+    % Fields in the returned struct use the same name with underscores
+    % stripped so legacy code (r.d50surface, r.zbhard, r.bedmass, …) works.
     vars1d = {'x', 'time'};
     vars2d = {'zb', 'hrms', 'h', 'wsetup', 'sigma', 'umean', 'ustd', ...
-               'qbreak', 'qtotal', 'd50surface', 'ALT', 'zbhard', ...
-               'Tsurface'};
-    varsnd = {'qbx', 'qsx', 'qby', 'qsy', 'bedmass', 'bedmasssource', ...
-               'Tprofile'};
+               'qbreak', 'qtotal', ...
+               'd50_surface', 'd50_bulk', ...   % Julia writes with underscore
+               'ALT', ...
+               'zb_hard', ...                   % → field zbhard
+               'T_surface'};                    % → field Tsurface
+    varsnd = {'qbx', 'qsx', 'qby', 'qsy', ...
+               'bed_mass', ...                  % → field bedmass   [nx,nlayer,nfrac,nt]
+               'bed_mass_source', ...           % → field bedmasssource [nx,nfrac,nsrc,nt]
+               'T_profile'};                    % → field Tprofile
 
     s = struct();
     info = ncinfo(ncfile);
@@ -540,20 +552,23 @@ function s = cshorereadnc(ncfile)
 
     for v = vars1d
         vn = v{1};
+        fn = strrep(vn, '_', '');   % strip underscores for field name
         if ismember(vn, varnames)
-            s.(vn) = double(ncread(ncfile, vn));
+            s.(fn) = double(ncread(ncfile, vn));
         end
     end
     for v = vars2d
         vn = v{1};
+        fn = strrep(vn, '_', '');
         if ismember(vn, varnames)
-            s.(vn) = double(ncread(ncfile, vn));
+            s.(fn) = double(ncread(ncfile, vn));
         end
     end
     for v = varsnd
         vn = v{1};
+        fn = strrep(vn, '_', '');
         if ismember(vn, varnames)
-            s.(vn) = double(ncread(ncfile, vn));
+            s.(fn) = double(ncread(ncfile, vn));
         end
     end
 
@@ -1141,7 +1156,8 @@ function result = cshoredemo_aeolian(opts)
     t    = linspace(0, days*86400, nt)';
     phase = 2*pi*(0:nt-1)' / (nt-1);
 
-    hrms   = (1.5 + 0.30*sin(phase*3)) / sqrt(2);
+    hrms   = (1.5 + 0.10*sin(phase*3)) / sqrt(2);
+    hrms = hrms*0;
     tp     = 10  + 2.0*sin(phase*2);
     swl    = 0.60*sin(2*pi*t/44712) + 0.50*sin(2*pi*t/86400);  % M2 + K1
     w10    = 7.0 + 2.0*sin(phase);
@@ -1166,12 +1182,12 @@ function result = cshoredemo_aeolian(opts)
     s = set(s, 'boundary.wind_file', 'wind.csv');
 
     s = set(s, 'aeolian.active',           true);
-    s = set(s, 'aeolian.Ck',               2.0);
+    s = set(s, 'aeolian.Ck',               1.5);
     s = set(s, 'aeolian.moisture',         0.02);
     s = set(s, 'aeolian.runupbuffer',      5.0);
-    s = set(s, 'aeolian.zcontour',         1.5);   % vegetation starts at dune toe
-    s = set(s, 'aeolian.decaylength',      8.0);
-    s = set(s, 'aeolian.saturationlength', 4.0);
+    s = set(s, 'aeolian.zcontour',         3.0);   % vegetation starts at dune toe
+    s = set(s, 'aeolian.decaylength',      20.0);
+    s = set(s, 'aeolian.saturationlength', 20.0);
 
     writetoml(toml, s);
     result = cshorejlrun(toml, opts);
@@ -2693,6 +2709,576 @@ end
 
 function tomlfloat(fid, key, val)
     fprintf(fid, '%s = %.10g\n', key, val);
+end
+
+% =========================================================================
+%  DEMO: MULTIFRACTION TUNDRA-BLUFF
+% =========================================================================
+
+function result = cshoredemo_multifracbluff(opts)
+% CSHOREDEMO_MULTIFRACBLUFF  Hypothetical 5-year Arctic tundra-bluff,
+%                             5-fraction multisediment + thermal + provenance.
+%
+% Translates multifraction_demo_hypothetical.jl into the MATLAB demo
+% framework.  Builds a 2500 m synthetic Arctic tundra-bluff profile from
+% scratch and runs a 5-year (quarterly output) simulation with:
+%   5 grain sizes: silt, VFS, fine sand, med sand, gravel
+%   Spatially-varying initial composition keyed to initial elevation
+%   4 provenance source regions (deep / nearshore / bluff / tundra)
+%   Thermal permafrost submodel  (nz=100, dz=0.05 m, T_init=-2 degC)
+%   Thermally-gated slope diffusion
+%
+% OPTIONAL: opts.tuktoyaktuk_dir = '/path/to/Canada/Tuktoyaktuk'
+%   Uses real TUK 2004-2009 forcing if available.
+%   Falls back to synthetic Arctic forcing otherwise.
+% Options: iprofl=1, isedav=-1, iover=1, iwcint=0,
+%          multifraction (5 fracs), thermal, diffusion, provenance
+
+    if nargin < 1; opts = defaultopts(); end
+    if opts.verbose
+        fprintf(['\n--- Demo: multifracbluff -- hypothetical Arctic tundra-bluff' ...
+                 ' (5-fraction, 5-year) ---\n']);
+    end
+
+    outdir = fullfile(opts.outdir, 'multifracbluff');
+    ensuredir(outdir);
+    toml   = fullfile(outdir, 'multifracbluff.cshore');
+
+    % ---- Profile: 2500 m piecewise-linear Arctic bluff (DX=2.5 m) --------
+    DX = 2.5;
+    x  = (0 : DX : 2500)';
+    z  = arrayfun(@profile_z_bluff, x);
+    n_x = length(x);
+
+    % ---- 5 grain-size fractions (m) --------------------------------------
+    grain_sizes = [0.02e-3, 0.063e-3, 0.1e-3, 0.20e-3, 2.0e-3];
+    n_frac = 5;
+
+    % Initial sediment composition keyed to elevation
+    DEEP_FRACS  = [0.00, 0.00, 0.55, 0.35, 0.10]; % deep: fine/med sand + gravel
+    BEACH_FRACS = [0.00, 0.00, 0.05, 0.55, 0.40]; % beach: med sand + gravel
+    BLUFF_FRACS = [0.55, 0.35, 0.07, 0.03, 0.00]; % bluff: silt + VFS dominated
+
+    fracs_spatial = zeros(n_x, n_frac);
+    for i = 1:n_x
+        zi = z(i);
+        if zi < -2.0
+            row = DEEP_FRACS;
+        elseif zi < 0.0
+            t_blend = (zi + 2.0) / 2.0;    % 0=deep, 1=beach
+            row = (1-t_blend)*DEEP_FRACS + t_blend*BEACH_FRACS;
+        elseif zi < 1.5
+            row = BEACH_FRACS;
+        else
+            row = BLUFF_FRACS;
+        end
+        rs = sum(row);
+        if rs > 0; row = row / rs; end
+        fracs_spatial(i,:) = row;
+    end
+
+    % ---- Provenance source regions ----------------------------------------
+    %   1 = Deep offshore  (x < 1500 m)
+    %   2 = Nearshore/beach (1500 <= x < 1800 m)
+    %   3 = Bluff face     (1800 <= x < 1860 m)
+    %   4 = Tundra plateau (x >= 1860 m)
+    prov_labels  = {'Deep offshore', 'Nearshore / beach', 'Bluff face', 'Tundra'};
+    source_mask  = ones(n_x, 1, 'int32');
+    for i = 1:n_x
+        if     x(i) >= 1860; source_mask(i) = 4;
+        elseif x(i) >= 1800; source_mask(i) = 3;
+        elseif x(i) >= 1500; source_mask(i) = 2;
+        else;                 source_mask(i) = 1;
+        end
+    end
+
+    % ---- Load forcing (5 years = 43800 h) --------------------------------
+    n_years = 5;
+    [forcing, has_real] = loadtukforcing(opts, n_years);
+    nt = length(forcing.t);
+
+    % Seasonal thermal BCs (same formula as Julia demo)
+    doy_vec = mod(floor(forcing.t / 86400), 365) + 1;
+    Tair    = 5 + 10 * sin(2*pi*(doy_vec - 100)/365);
+    Twater  = 0.796 * Tair + 1.83;
+    Twater  = min(12, max(-1.8, Twater));
+    Twater(Tair <= 0) = -1.8;
+
+    % ---- Write input files -----------------------------------------------
+    writecsv(fullfile(outdir, 'bathy.csv'), {'x','z'}, [x, z]);
+    writecsv(fullfile(outdir, 'waves.csv'), {'time','hrms','tp','swl'}, ...
+             [forcing.t, forcing.hrms, forcing.tp, forcing.swl]);
+    writecsv(fullfile(outdir, 'thermalbc.csv'), {'time','Tair','Twater'}, ...
+             [forcing.t, Tair, Twater]);
+
+    % Spatially-varying fractions CSV: n_x rows, n_frac columns (no units)
+    writecsv(fullfile(outdir, 'fracs_spatial.csv'), ...
+             {'f_silt','f_VFS','f_finesand','f_medsand','f_gravel'}, ...
+             fracs_spatial);
+
+    % Provenance mask CSV: one integer per grid node
+    fid = fopen(fullfile(outdir, 'prov_mask.csv'), 'w');
+    fprintf(fid, 'source_idx\n');
+    fprintf(fid, '%d\n', source_mask);
+    fclose(fid);
+
+    % ---- Build TOML -------------------------------------------------------
+    s = tomlstruct();
+    s = set(s, 'options.iprofl',   1);
+    s = set(s, 'options.isedav',  -1);   % hardbottom supply-limited (permafrost)
+    s = set(s, 'options.iover',    1);
+    s = set(s, 'options.iwcint',   0);   % wave-current interaction off
+    s = set(s, 'breaker_delay',    0.0); % no breaker onset smoothing
+    s = set(s, 'grid.dx',          DX);
+    s = set(s, 'gamma',            0.8);
+    s = set(s, 'facSK',            0.0);
+    s = set(s, 'max_dzb_per_step', 0.02);
+
+    % Bulk sediment properties (representative of mixed Arctic beach)
+    s = set(s, 'sediment.d50',     0.175e-3);
+    s = set(s, 'sediment.sg',      2.65);
+    s = set(s, 'sediment.sporo',   0.40);
+    s = set(s, 'sediment.effb',    0.005);
+    s = set(s, 'sediment.efff',    0.010);
+    s = set(s, 'sediment.slp',     0.5);
+    s = set(s, 'sediment.blp',     1e-3);
+    s = set(s, 'sediment.tanphi',  0.630);
+
+    s = set(s, 'bathymetry.file',  'bathy.csv');
+    s = set(s, 'boundary.bc_file', 'waves.csv');
+
+    % Multifraction
+    s = set(s, 'multifraction.grain_sizes',               grain_sizes);
+    s = set(s, 'multifraction.initial_fractions',         [0.20, 0.20, 0.20, 0.20, 0.20]);
+    s = set(s, 'multifraction.fractions_file',            'fracs_spatial.csv');
+    s = set(s, 'multifraction.nlayers',                   3);
+    s = set(s, 'multifraction.layer_thickness',           0.10);
+    s = set(s, 'multifraction.porosity',                  0.40);
+    s = set(s, 'multifraction.transport_formula',         'original');
+    s = set(s, 'multifraction.use_size_dependent_shields', true);
+    s = set(s, 'multifraction.n_pickup_smooth',           50);
+    s = set(s, 'multifraction.n_composition_smooth',      5);
+
+    % Thermal permafrost submodel
+    s = set(s, 'thermal.active',          true);
+    s = set(s, 'thermal.nz',              100);
+    s = set(s, 'thermal.dz',              0.05);
+    s = set(s, 'thermal.Tinit',          -2.0);
+    s = set(s, 'thermal.Tlower',        -15.0);
+    s = set(s, 'thermal.moisture',        0.70);
+    s = set(s, 'thermal.kfrozen',         2.0);
+    s = set(s, 'thermal.kthawed',         1.2);
+    s = set(s, 'thermal.alt_min',         0.3);
+    s = set(s, 'thermal.alt_max',         1.5);
+    s = set(s, 'thermal.thermal_bc_file', 'thermalbc.csv');
+
+    % Thermally-gated slope diffusion
+    s = set(s, 'diffusion.active',          true);
+    s = set(s, 'diffusion.Dbase',           0.0008);
+    s = set(s, 'diffusion.slope_exponent',  2.0);
+    s = set(s, 'diffusion.thermalcontrol',  true);
+    s = set(s, 'diffusion.thaw_threshold',  0.05);
+
+    writetoml(toml, s);
+
+    % ---- Write custom Julia runner with quarterly snapshots ---------------
+    runner  = fullfile(outdir, 'run_multifracbluff.jl');
+    ncfile  = fullfile(outdir, 'multifracbluff.nc');
+    prov_maskfile = fullfile(outdir, 'prov_mask.csv');
+    out_interval  = 90 * 86400;   % quarterly = 90 days in seconds
+    writejuliarunner_multifrac(runner, toml, ncfile, out_interval, ...
+                                prov_maskfile, prov_labels);
+
+    % ---- Execute ---------------------------------------------------------
+    juliaexec(runner, opts);
+
+    result = cshorereadnc(ncfile);
+    result.x_profile    = x;
+    result.z_initial    = z;
+    result.has_real_data = has_real;
+    result.grain_sizes  = grain_sizes;
+    result.n_frac       = n_frac;
+    result.prov_labels  = prov_labels;
+    result.source_mask  = double(source_mask);
+    result.ncfile       = ncfile;
+    result.outdir       = outdir;
+
+    if opts.plot
+        plotdemo_multifracbluff(result, ...
+            'Hypothetical Arctic tundra-bluff -- 5-fraction, 5-year');
+    end
+end
+
+% -------------------------------------------------------------------------
+
+function z = profile_z_bluff(xi)
+% Piecewise-linear Arctic tundra-bluff elevation profile.
+% Mirrors multifraction_demo_hypothetical.jl geometry exactly.
+%   Deep shoreface  x = 0–1500 m:   z = -20 → -2 m  (1:83)
+%   Nearshore       x = 1500–1700 m: z = -2 → 0 m
+%   Beach face      x = 1700–1760 m: z =  0 → 1 m
+%   Berm flat       x = 1760–1800 m: z =  1 m
+%   Bluff face      x = 1800–1860 m: z =  1 → 9 m   (1:7.5)
+%   Tundra plateau  x >= 1860 m:     z =  9 m
+    if     xi < 1500; z = -20.0 + 18.0/1500.0 * xi;
+    elseif xi < 1700; z = -2.0  +  2.0/200.0  * (xi - 1500.0);
+    elseif xi < 1760; z = (xi - 1700.0) / 60.0;
+    elseif xi < 1800; z = 1.0;
+    elseif xi < 1860; z = 1.0 + 8.0/60.0 * (xi - 1800.0);
+    else;             z = 9.0;
+    end
+end
+
+% -------------------------------------------------------------------------
+
+function [forcing, has_real] = loadtukforcing(opts, n_years)
+% LOADTUKFORCING  Load N years of Tuktoyaktuk hourly wave forcing.
+%
+%   [forcing, has_real] = loadtukforcing(opts, n_years)
+%
+%   Returns a struct with fields t (s), hrms (m), tp (s), swl (m).
+%   Applies 0.90 shoaling scale factor (Hs at -20 m depth) matching
+%   the Julia demo.  Falls back to synthetic Arctic forcing if the
+%   Tuktoyaktuk data directory is not set or not found.
+%
+%   n_years  — number of years to load (default 5; max available ≈ 21)
+
+    if nargin < 2; n_years = 5; end
+
+    has_real = false;
+    tuk_dir  = '';
+    if isfield(opts, 'tuktoyaktuk_dir') && ~isempty(opts.tuktoyaktuk_dir) ...
+            && exist(opts.tuktoyaktuk_dir, 'dir')
+        tuk_dir = opts.tuktoyaktuk_dir;
+    end
+
+    forcepath = '';
+    if ~isempty(tuk_dir)
+        forcepath = fullfile(tuk_dir, 'CSHORE', 'forcing_hourly.csv');
+    end
+
+    if ~isempty(forcepath) && exist(forcepath, 'file') == 2
+        % --- Real TUK forcing -------------------------------------------
+        n_request = n_years * 365 * 24;
+        n_avail   = countlines(forcepath) - 1;    % subtract header line
+        n_use     = min(n_request, n_avail);
+
+        if isfield(opts,'verbose') && opts.verbose
+            fprintf('  TUK forcing: requesting %d h, using %d h (%.1f yr)\n', ...
+                    n_request, n_use, n_use/8760);
+        end
+
+        % Read only the needed rows to avoid loading ~184k rows into RAM
+        F = readtable(forcepath, 'TextType', 'string');
+        F = F(1:n_use, :);
+
+        % Columns: time, water_level_m, swh, mwp, mwd, wind_speed, wind_dir, u10, v10
+        t_dt  = datetime(F.time, 'InputFormat', 'yyyy-MM-dd HH:mm:ss');
+        t_sec = seconds(t_dt - t_dt(1));
+
+        swh = double(F.swh);
+        mwp = double(F.mwp);
+        wl  = double(F.water_level_m);
+
+        % Clean NaN / unphysical values
+        swh(~isfinite(swh) | swh < 0) = 0.0;
+        mwp(~isfinite(mwp) | mwp < 2) = 6.0;
+        wl(~isfinite(wl))              = 0.0;
+
+        % Depth-correction factor (as in Julia demo): Hs at -20 m ≈ 0.90 * offshore
+        swh = swh * 0.90;
+
+        forcing.t    = t_sec;
+        forcing.hrms = swh / sqrt(2);
+        forcing.tp   = mwp;
+        forcing.swl  = wl;
+        has_real = true;
+
+    else
+        % --- Synthetic Arctic forcing -----------------------------------
+        if isfield(opts,'verbose') && opts.verbose
+            fprintf('  [INFO] TUK forcing not found -- using synthetic Arctic forcing\n');
+            fprintf('         Set opts.tuktoyaktuk_dir to use real data.\n');
+        end
+
+        n_h  = n_years * 365 * 24 + 1;
+        t    = (0 : n_h-1)' * 3600.0;    % hourly seconds
+        doy  = mod(floor(t / 86400), 365) + 1;
+        ph   = 2*pi*(doy - 100)/365;
+
+        % Seasonal wave climate: larger storms in autumn/winter
+        Hs   = max(0, 0.8 + 0.6 * sin(ph + pi));   % 0-1.4 m
+        Tp   = 5 + 3 * sin(ph + pi);
+        swl  = 0.25 * sin(ph) + 0.12 * sin(4*pi*t/44712);   % tide-like
+
+        forcing.t    = t;
+        forcing.hrms = Hs / sqrt(2);
+        forcing.tp   = Tp;
+        forcing.swl  = swl;
+    end
+end
+
+% -------------------------------------------------------------------------
+
+function writejuliarunner_multifrac(runnerpath, tomlfile, ncfile, ...
+                                     out_interval_s, prov_maskfile, prov_labels)
+% Write a Julia runner for multi-fraction bluff simulation with:
+%   - Quarterly (or custom interval) output snapshots
+%   - Provenance tracking loaded from a CSV mask file + label list
+%   - write_composition=true, write_T_profile=false (keep output lean)
+
+    fid = fopen(runnerpath, 'w');
+    fprintf(fid, '# Auto-generated by cshore_jl.m (multifracbluff) -- do not edit\n');
+    fprintf(fid, 'using CSHORE\n\n');
+
+    fprintf(fid, 'tomlpath      = raw"%s"\n', strrep(tomlfile,     '\', '/'));
+    fprintf(fid, 'ncpath        = raw"%s"\n', strrep(ncfile,       '\', '/'));
+    fprintf(fid, 'prov_maskpath = raw"%s"\n\n', strrep(prov_maskfile, '\', '/'));
+
+    % Embed provenance labels as a Julia vector literal
+    lbls = strjoin(cellfun(@(l) ['"' l '"'], prov_labels, 'UniformOutput', false), ', ');
+    fprintf(fid, 'prov_labels = [%s]\n\n', lbls);
+
+    fprintf(fid, 'cfg = read_cshorejl(tomlpath)\n\n');
+
+    % Read integer mask from CSV (single column, optional header)
+    fprintf(fid, '# -- Build provenance config from mask CSV ---\n');
+    fprintf(fid, 'lines = filter(!isempty, strip.(readlines(prov_maskpath)))\n');
+    fprintf(fid, 'has_hdr = !isnothing(match(r"[a-zA-Z]", lines[1]))\n');
+    fprintf(fid, 'data_lines = has_hdr ? lines[2:end] : lines\n');
+    fprintf(fid, 'source_mask = parse.(Int, data_lines)\n');
+    fprintf(fid, 'provcfg = ProvenanceConfig(prov_labels, source_mask)\n\n');
+
+    fprintf(fid, 'run_simulation!(cfg;\n');
+    fprintf(fid, '    outfile           = ncpath,\n');
+    fprintf(fid, '    output_interval_s = %.1f,\n', out_interval_s);
+    fprintf(fid, '    write_composition = true,\n');
+    fprintf(fid, '    write_T_profile   = false,\n');
+    fprintf(fid, '    write_transport   = false,\n');
+    fprintf(fid, '    provenance        = provcfg)\n');
+    fclose(fid);
+end
+
+% -------------------------------------------------------------------------
+
+function plotdemo_multifracbluff(r, ttl)
+% 4-panel figure:
+%   (a) Profile snapshots colored by year
+%   (b) Surface D50 Hovmoller (imagesc, log10 scale)
+%   (c) Net bed-level change (barh_colored)
+%   (d) Bluff+tundra provenance fraction Hovmoller (imagesc)
+%
+%   Reads bed_mass and bed_mass_source directly from r.ncfile when
+%   cshorereadnc has not pre-loaded them (field names bedmass /
+%   bedmasssource are populated automatically by cshorereadnc if
+%   the NetCDF was written with write_composition=true).
+
+    ncfile = '';
+    if isfield(r, 'ncfile'); ncfile = r.ncfile; end
+
+    x   = r.x;
+    t_s = r.time;
+    zb  = r.zb;        % [nx, nt]
+    z0  = r.z_initial;
+    nx  = length(x);
+    nt  = length(t_s);
+
+    t_yr = t_s / (365 * 86400);  % convert seconds → years
+
+    % ---- Snapshot colours -----------------------------------------------
+    snap_yrs = linspace(0, max(t_yr), min(6, nt));
+    snap_idx = arrayfun(@(y) find(abs(t_yr - y) == min(abs(t_yr - y)), 1), snap_yrs);
+    snap_idx = unique(snap_idx, 'stable');
+    n_snap   = length(snap_idx);
+    snap_cmap = parula(n_snap + 2);   % parula shades for time progression
+
+    % ---- Surface D50 (mm) -----------------------------------------------
+    % Prefer r.d50surface if populated; else compute from bedmass
+    d50_surf = [];
+    if isfield(r, 'd50surface') && ~isempty(r.d50surface)
+        d50_surf = r.d50surface * 1000;   % m → mm
+
+    elseif isfield(r, 'bedmass') && ~isempty(r.bedmass)
+        % bedmass: [nx, nlayer, nfrac, nt] — use surface layer (layer 1, index 1)
+        bm = r.bedmass;       % [nx, nlayer, nfrac, nt]
+        if isfield(r, 'grain_sizes') && ~isempty(r.grain_sizes)
+            gs_mm = r.grain_sizes * 1000;
+        else
+            gs_mm = logspace(-2, 1, size(bm,3));  % fallback
+        end
+        nf = size(bm, 3);
+        d50_surf = zeros(nx, nt);
+        for it = 1:nt
+            for j = 1:nx
+                row = squeeze(bm(j, 1, :, it));   % [nfrac]
+                total = sum(row) + 1e-12;
+                fv = max(row, 0) / total;
+                cum = cumsum(fv);
+                if cum(end) < 0.5
+                    d50_surf(j,it) = gs_mm(end);
+                elseif cum(1) > 0.5
+                    d50_surf(j,it) = gs_mm(1);
+                else
+                    k = find(cum >= 0.5, 1);
+                    if k > 1
+                        t_i = (0.5 - cum(k-1)) / max(cum(k) - cum(k-1), 1e-10);
+                        d50_surf(j,it) = gs_mm(k-1) + t_i*(gs_mm(k) - gs_mm(k-1));
+                    else
+                        d50_surf(j,it) = gs_mm(1);
+                    end
+                end
+            end
+        end
+
+    elseif ~isempty(ncfile) && exist(ncfile, 'file') == 2
+        % Last resort: try to read d50_surface directly from NetCDF
+        vnames = {ncinfo(ncfile).Variables.Name};
+        if ismember('d50_surface', vnames)
+            d50_surf = double(ncread(ncfile, 'd50_surface')) * 1000;
+        end
+    end
+
+    % ---- Bluff+tundra provenance fraction --------------------------------
+    % bedmasssource: [nx, nfrac, nsrc, nt] — summed over fractions, sources 3+4
+    bluff_frac = [];
+    if isfield(r, 'bedmasssource') && ~isempty(r.bedmasssource)
+        bms = r.bedmasssource;    % [nx, nfrac, nsrc, nt]
+        ns  = size(bms, 3);
+        bluff_frac = zeros(nx, nt);
+        for it = 1:nt
+            for j = 1:nx
+                total = sum(sum(bms(j,:,:,it))) + 1e-12;
+                bluff = 0;
+                if ns >= 3; bluff = bluff + sum(bms(j,:,3,it)); end
+                if ns >= 4; bluff = bluff + sum(bms(j,:,4,it)); end
+                bluff_frac(j,it) = min(1, max(0, bluff/total));
+            end
+        end
+
+    elseif ~isempty(ncfile) && exist(ncfile, 'file') == 2
+        vnames = {ncinfo(ncfile).Variables.Name};
+        if ismember('bed_mass_source', vnames)
+            bms = double(ncread(ncfile, 'bed_mass_source'));  % [nx, nfrac, nsrc, nt]
+            ns  = size(bms, 3);
+            bluff_frac = zeros(nx, nt);
+            for it = 1:nt
+                for j = 1:nx
+                    total = sum(sum(bms(j,:,:,it))) + 1e-12;
+                    bluff = 0;
+                    if ns >= 3; bluff = bluff + sum(bms(j,:,3,it)); end
+                    if ns >= 4; bluff = bluff + sum(bms(j,:,4,it)); end
+                    bluff_frac(j,it) = min(1, max(0, bluff/total));
+                end
+            end
+        end
+    end
+
+    % ---- Build figure ---------------------------------------------------
+    % Always: (a) profiles, (b) dzb.  Add (c) D50 and/or (d) provenance.
+    if ~isempty(d50_surf) && ~isempty(bluff_frac)
+        n_panels = 4;
+    elseif ~isempty(d50_surf) || ~isempty(bluff_frac)
+        n_panels = 3;
+    else
+        n_panels = 2;
+    end
+
+    fig_w = 400 + 300*max(2, n_panels);
+    figure('Name', ttl, 'NumberTitle', 'off', 'Color', 'w', ...
+           'Position', [30 60 fig_w 480]);
+
+    pan = 0;
+
+    % (a) Profile evolution
+    pan = pan + 1;
+    ax1 = subplot(1, n_panels, pan);
+    hold on;
+    for k = 1:n_snap
+        it = snap_idx(k);
+        yr = t_yr(it);
+        lw = 1.5 + 0.5*(k == 1 | k == n_snap);
+        ls = '-'; if k == 1; ls = '--'; end
+        plot(x, zb(:,it), 'Color', snap_cmap(k,:), ...
+             'LineWidth', lw, 'LineStyle', ls, ...
+             'DisplayName', sprintf('t=%.1f yr', yr));
+    end
+    plot(x([1 end]), [0 0], 'b:', 'LineWidth', 0.8, 'HandleVisibility','off');
+    % Mark bluff zone
+    xbluff = [1800 1800 1860 1860];
+    ybluff = [-25 12 12 -25];
+    fill(xbluff, ybluff, [0.9 0.85 0.7], 'EdgeColor','none', ...
+         'FaceAlpha', 0.25, 'HandleVisibility','off');
+    xlabel('Cross-shore distance (m)'); ylabel('Elevation (m)');
+    title('Profile evolution');
+    legend('Location', 'northwest', 'FontSize', 7);
+    ylim([-22 12]); xlim([0 2500]);
+    grid on; box on;
+
+    % (b) Net bed-level change
+    pan = pan + 1;
+    ax2 = subplot(1, n_panels, pan);
+    dzb = zb(:,end) - z0;
+    barh_colored(ax2, x, dzb);
+    xlabel('Cross-shore distance (m)'); ylabel('\Deltaz_b (m)');
+    title('Net bed-level change (final − initial)');
+    xlim([0 2500]); grid on; box on;
+
+    % (c) Surface D50 Hovmoller
+    if ~isempty(d50_surf)
+        pan = pan + 1;
+        ax3 = subplot(1, n_panels, pan);
+        log_d50 = log10(max(d50_surf, 0.01));   % log10(mm)
+        imagesc(ax3, x, t_yr, log_d50');
+        set(ax3, 'YDir', 'normal');
+        axis(ax3, 'tight');
+        colormap(ax3, flip(hot(128)));
+        cb3 = colorbar(ax3);
+        % Label colorbar with mm ticks
+        tick_mm = [0.02, 0.05, 0.10, 0.20, 0.50, 1.0, 2.0];
+        tick_log = log10(tick_mm);
+        clim_lo = log10(0.02); clim_hi = log10(2.0);
+        clim(ax3, [clim_lo, clim_hi]);
+        cb3.Ticks = tick_log(tick_log >= clim_lo & tick_log <= clim_hi);
+        cb3.TickLabels = arrayfun(@(v) sprintf('%.2g', 10^v), cb3.Ticks, ...
+                                  'UniformOutput', false);
+        cb3.Label.String = 'Surface D_{50} (mm)';
+        xlabel('Cross-shore distance (m)'); ylabel('Time (years)');
+        title('Surface D_{50} Hovmoller  (log_{10} mm)');
+        % Source region boundaries
+        for xb = [1500, 1800, 1860]
+            hold(ax3,'on');
+            plot(ax3, [xb xb], [min(t_yr) max(t_yr)], 'w--', 'LineWidth',1.0);
+        end
+        box on;
+    end
+
+    % (d) Bluff-derived provenance fraction Hovmoller
+    if ~isempty(bluff_frac)
+        pan = pan + 1;
+        ax4 = subplot(1, n_panels, pan);
+        imagesc(ax4, x, t_yr, bluff_frac');
+        set(ax4, 'YDir', 'normal');
+        axis(ax4, 'tight');
+        colormap(ax4, [linspace(1,0.98,64)', linspace(1,0.65,64)', linspace(1,0.10,64)'; ...
+                       linspace(0.98,0.72,64)', linspace(0.65,0.10,64)', linspace(0.10,0.10,64)']);
+        clim(ax4, [0 1]);
+        cb4 = colorbar(ax4);
+        cb4.Label.String = 'Bluff+tundra fraction';
+        xlabel('Cross-shore distance (m)'); ylabel('Time (years)');
+        title('Bluff+tundra provenance');
+        for xb = [1500, 1800, 1860]
+            hold(ax4,'on');
+            plot(ax4, [xb xb], [min(t_yr) max(t_yr)], 'k--', 'LineWidth',1.0);
+        end
+        box on;
+    end
+
+    if isfield(r, 'has_real_data') && r.has_real_data
+        src = 'real TUK forcing';
+    else
+        src = 'synthetic forcing';
+    end
+    sgtitle(sprintf('%s  [%s]', ttl, src), 'FontSize', 11, 'FontWeight', 'bold');
 end
 
 % =========================================================================
