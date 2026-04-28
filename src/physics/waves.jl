@@ -106,48 +106,49 @@ function lwave!(state::CshoreState, config::CshoreConfig,
     # ω² = g·k·tanh(kh)·[1 + (k·a)²·f(kh)]
     # f(kh) = (8 + cosh(4kh) - 2·tanh²(kh)) / (8·sinh⁴(kh))
     # a = Hrms/√2 is the RMS amplitude of the representative wave.
-    # We Newton-iterate from the linear solution since the correction is small.
+    # Newton iteration from the linear solution. K&D always yields k_nl ≤ k_lin
+    # (longer wavelength); if the correction is too large to converge we fall
+    # back to the linear solution gracefully.
     if config.options.inl_dispersion == 1 && hrms_j > 1e-6
-        ω2  = (PI2 / wave.tp)^2
-        a   = hrms_j / sqrt(2.0)          # RMS amplitude (= Hm0/(2√2))
-        k   = disp.wkp
-        for _ in 1:6
-            kh4 = 4.0 * k * wd
-            sh4 = sinh(kh4)
-            abs(sh4) < 1e-10 && break
-            th  = tanh(k * wd)
-            th2 = th * th
-            fkh = (8.0 + cosh(kh4) - 2.0 * th2) / (8.0 * (sh4 / kh4 * k * wd)^4 * (k * wd)^4 / (k * wd)^4)
-            # Recompute f(kh) cleanly:
+        ω   = PI2 / wave.tp
+        ω2  = ω * ω
+        a   = hrms_j / sqrt(2.0)      # RMS amplitude
+        k   = disp.wkp                # start from linear solution
+        for _ in 1:15                 # up to 15 Newton steps
             kh_loc = k * wd
             sh_kh  = sinh(kh_loc)
-            sh_kh < 1e-10 && break
-            fkh  = (8.0 + cosh(4.0 * kh_loc) - 2.0 * tanh(kh_loc)^2) /
-                   (8.0 * sh_kh^4)
-            ka2  = (k * a)^2
-            F    = GRAV * k * tanh(kh_loc) * (1.0 + ka2 * fkh) - ω2
-            # dF/dk via finite-step (avoids messy analytic derivative)
+            sh_kh < 1e-10 && break    # extremely shallow water — keep current k
+            # K&D f(kh), Kirby & Dalrymple (1986) Eq. 5
+            fkh = (8.0 + cosh(4.0 * kh_loc) - 2.0 * tanh(kh_loc)^2) /
+                  (8.0 * sh_kh^4)
+            !isfinite(fkh) && (fkh = 0.0)   # deep water: cosh overflows but correction → 0
+            ka2 = (k * a)^2
+            F   = GRAV * k * tanh(kh_loc) * (1.0 + ka2 * fkh) - ω2
+            # Numerical dF/dk
             dk   = k * 1e-5
             kh2  = (k + dk) * wd
             sh2  = sinh(kh2)
-            fkh2 = sh2 < 1e-10 ? fkh :
-                   (8.0 + cosh(4.0 * kh2) - 2.0 * tanh(kh2)^2) / (8.0 * sh2^4)
+            fkh2 = (sh2 < 1e-10 || !isfinite(sh2)) ? fkh :
+                   (8.0 + cosh(4.0*kh2) - 2.0*tanh(kh2)^2) / (8.0*sh2^4)
+            !isfinite(fkh2) && (fkh2 = fkh)
             ka2b = ((k + dk) * a)^2
             Fdk  = GRAV * (k + dk) * tanh(kh2) * (1.0 + ka2b * fkh2) - ω2
             dFdk = (Fdk - F) / dk
             abs(dFdk) < 1e-20 && break
             k_new = k - F / dFdk
-            k_new = max(k_new, disp.wkp * 0.3)   # clamp: at most ~10× longer wave
-            abs(k_new - k) < 1e-9 && (k = k_new; break)
+            # Physics: K&D always gives k_nl ≤ k_lin. Clamp strictly.
+            # Lower bound: 0.3·k_lin (K&D not valid beyond ~3× wave-length change).
+            k_new = clamp(k_new, disp.wkp * 0.3, disp.wkp)
+            abs(k_new - k) < disp.wkp * 1e-7 && (k = k_new; break)
             k = k_new
         end
-        # Recompute derived quantities from corrected k
-        kh_c    = k * wd
-        x2_c    = 2.0 * kh_c
-        wn_final = 0.5 * (1.0 + x2_c / sinh(x2_c))
-        af_c    = sqrt(GRAV * k * tanh(kh_c))
-        cp_final = af_c / k
-        wt_final = PI2 / af_c
+        # Recompute derived quantities from corrected k.
+        # Period is conserved (ω fixed by offshore forcing); cp = ω/k_nl.
+        kh_c     = k * wd
+        x2_c     = 2.0 * kh_c
+        wn_final  = 0.5 * (1.0 + x2_c / sinh(x2_c))
+        cp_final  = ω / k               # correct K&D phase speed: ω/k_nl
+        wt_final  = disp.wt             # period unchanged — set by offshore forcing
         wkp_final = k
     end
 
@@ -518,7 +519,7 @@ Returns `(Sk, As) = (0, 0)` for unphysical inputs.
     # which gives the "representative" wave amplitude in a random sea.
     a = hrms > 0.0 ? sqrt(2.0) * hrms / 2.0 : 0.0
     a > 0.0 || return (0.0, 0.0)
-    r = 0.75 * a * wn / sinh_kh^3
+    r = 0.75 * a * k / sinh_kh^3
 
     # Cap in deep water: as kh → ∞ the ratio → 0 naturally; in very shallow
     # water the expansion breaks down (Stokes invalid for Ur >> 1).
