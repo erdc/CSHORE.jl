@@ -287,9 +287,17 @@ function step_aeolian!(state::CshoreState, config::CshoreConfig,
             # cells the perturbation is 0 → ust = 0 → no transport.
             ust = ust_uniform * sqrt(state.tau_perturbation[j])
             state.ust[j] = ust
-            # Per-cell moisture: dynamic when cfg.dry_time > 0, else
-            # the static cfg.moisture from config.
-            M_local = cfg.dry_time > 0.0 ? state.ae_moisture[j] : cfg.moisture
+            # Per-cell moisture: three-way priority —
+            #   1. Physics-based Van Genuchten θ from groundwater model (authoritative)
+            #   2. Empirical time-decay ae_moisture (fallback when no groundwater)
+            #   3. Static cfg.moisture scalar (simplest fallback)
+            M_local = if config.groundwater !== nothing
+                state.theta[j, l]                       # physics-based (groundwater)
+            elseif cfg.dry_time > 0.0
+                state.ae_moisture[j]                    # empirical decay
+            else
+                cfg.moisture                            # static scalar
+            end
             # Hardbottom BRF (sediment-thickness limiter). When ISEDAV ≠ 0
             # and the cell has a finite hardbottom (state.zb_hard > -Inf),
             # state.hp[j,l] gives the available sand depth above hardbottom.

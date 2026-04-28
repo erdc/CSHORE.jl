@@ -149,6 +149,10 @@ function wetdry!(state::CshoreState, config::CshoreConfig, itime::Int, l::Int, i
         oc.wpm > 0 ? oc.wpm : 0.0
     end
 
+    # Expose the resolved wpm for use by step_groundwater! (infilt=1 coupling).
+    # When infilt=0, this stays at 0.0 (no seepage).
+    state.wpm_derived = wpm
+
     jcrest = state.jcrest[l]
     hwdmin = 0.001  # minimum swash depth (m)
 

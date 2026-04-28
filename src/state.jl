@@ -93,6 +93,17 @@ mutable struct CshoreState
     hrms_ig::Vector{Float64}    # (nn,) RMS IG wave height (m)
     ustd_ig::Vector{Float64}    # (nn,) RMS IG orbital velocity (m/s) ≈ hrms_ig·√(g/h)/2
 
+    # ----- /GWMODEL/ beach groundwater + surface moisture (GroundwaterConfig) -----
+    # Populated by step_groundwater! each BC window when config.groundwater !== nothing.
+    # gw_eta is initialized to SWL on the first call; theta is always ∈ [theta_res, theta_sat].
+    # Both are zero when GroundwaterConfig is absent; step_aeolian! reads theta as the
+    # physics-based moisture field, overriding the empirical ae_moisture decay.
+    gw_eta::Matrix{Float64}     # (nn, nl) water table elevation above datum (m)
+    theta::Matrix{Float64}      # (nn, nl) volumetric surface moisture (-), Van Genuchten
+    # Forchheimer max seepage velocity (m/s); set by wetdry! each BC window for use
+    # by step_groundwater! when infilt=1.  Zero when infilt=0.
+    wpm_derived::Float64
+
     # ----- /RUNUP/ -----
     xr::Float64; zr::Float64; ssp::Float64; jr::Int
 
@@ -327,6 +338,11 @@ function initialize_state(config::CshoreConfig)
 
         # IGWAVE
         zeros_nn(), zeros_nn(),   # hrms_ig, ustd_ig
+
+        # GWMODEL
+        zeros_nn_nl(),            # gw_eta  (seeded from SWL on first step_groundwater! call)
+        zeros_nn_nl(),            # theta   (Van Genuchten moisture; 0 until first GW step)
+        0.0,                      # wpm_derived
 
         # RUNUP
         0.0, 0.0, 0.0, 0,

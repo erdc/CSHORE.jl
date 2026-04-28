@@ -168,6 +168,20 @@ function open_netcdf(path::AbstractString, config::CshoreConfig, state::CshoreSt
                         "zero everywhere when config.ig is nothing",
         "_FillValue" => NaN,
     ])
+    defVar(ds, "gw_eta", Float64, ("x", "time"); attrib = [
+        "units"      => "m",
+        "long_name"  => "beach groundwater water-table elevation above datum " *
+                        "(GroundwaterConfig Boussinesq model); " *
+                        "zero everywhere when config.groundwater is nothing",
+        "_FillValue" => NaN,
+    ])
+    defVar(ds, "theta", Float64, ("x", "time"); attrib = [
+        "units"      => "1",
+        "long_name"  => "volumetric surface moisture content (Van Genuchten retention curve); " *
+                        "feeds aeolian transport threshold when GroundwaterConfig is active; " *
+                        "zero everywhere when config.groundwater is nothing",
+        "_FillValue" => NaN,
+    ])
 
     # --- Runup / total water level (scalar per time step) ---
     # runup_x / runup_z locate the landward limit of the swash zone.
@@ -324,6 +338,8 @@ function write_step!(w::NetcdfWriter, state::CshoreState, t::Float64;
     w.ds["qbreak"][:, it]  = view(state.qbreak,  1:nn)
     w.ds["q_total"][:, it]  = view(state.q_total, 1:nn)
     w.ds["hrms_ig"][:, it]  = view(state.hrms_ig, 1:nn)
+    w.ds["gw_eta"][:, it]   = view(state.gw_eta,  1:nn, 1)
+    w.ds["theta"][:, it]    = view(state.theta,    1:nn, 1)
 
     # Runup / TWL: prefer jdry (swash limit, iover=1), fall back to jswl
     # (still-water shoreline proxy, iover=0).  Both are 0 at t=0 before

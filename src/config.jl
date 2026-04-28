@@ -473,6 +473,63 @@ end
 const OvertoppingConfig = SwashConfig
 
 """
+    GroundwaterConfig
+
+Configuration for the coupled beach groundwater and surface-moisture model.
+
+Implements the 1D nonlinear Boussinesq equation for water-table dynamics
+in the beach aquifer, forced by CSHORE's native wave-setup and BDJ swash
+fields (replacing the Stockdon parameterisation used in Psamathe).
+The Van Genuchten retention curve converts the water-table depth to
+volumetric surface moisture, which feeds the aeolian transport threshold.
+
+# Groundwater physics
+- `K`   : hydraulic conductivity (m/s); ≈ 1×10⁻³ for medium beach sand,
+          ≈ 5×10⁻³ for coarse sand, ≈ 1×10⁻⁴ for fine sand.
+- `ne`  : effective (drainable) porosity (-); typically 0.20–0.35.
+- `D`   : aquifer thickness below datum (m); distance from MSL to impermeable base.
+
+# Van Genuchten moisture retention (Carsel & Parrish 1988 medium-sand defaults)
+- `vg_alpha`  : α (1/m); inverse of air-entry capillary head.
+- `vg_n`      : n (-); controls curve steepness; m = 1 − 1/n computed internally.
+- `theta_res` : residual volumetric moisture (-); θ as depth-to-table → ∞.
+- `theta_sat` : saturated volumetric moisture (-); θ when table at surface.
+
+# Infiltration source coupling
+- `infiltration_rate` : when `nothing` (default) and `infilt=1`, the rate is
+  automatically set to `wpm` (from `wetdry!`'s Forchheimer calculation) so the
+  swash momentum drain and aquifer recharge use the same flux — mass is conserved.
+  When `nothing` and `infilt=0`, there is no swash source term (seaward BC only).
+  Set explicitly only to override both (raises a validation warning with `infilt=1`).
+
+# Boundary conditions
+- `gw_eta_landward` : fixed water-table elevation (m) at the landward profile
+  boundary. `NaN` (default) applies a no-flux (closed) Neumann condition.
+
+# Solver
+- `dt_gw` : internal Boussinesq sub-step (s). Must satisfy the CFL stability
+  limit `dt ≤ nₑ dx² / (2 K D)`.  For typical beach parameters (K=10⁻³ m/s,
+  dx=1 m, D=3 m, nₑ=0.30) the CFL limit is ≈ 50 s; default 30 s is safe.
+"""
+Base.@kwdef struct GroundwaterConfig
+    # Aquifer hydraulic parameters
+    K::Float64          = 1e-3     # hydraulic conductivity (m/s)
+    ne::Float64         = 0.30     # effective (drainable) porosity (-)
+    D::Float64          = 3.0      # aquifer thickness below datum (m)
+    # Van Genuchten retention curve — medium beach sand defaults
+    vg_alpha::Float64   = 14.5     # α (1/m)
+    vg_n::Float64       = 2.68     # n (-);  m = 1 − 1/n computed in groundwater.jl
+    theta_res::Float64  = 0.045    # residual volumetric moisture (-)
+    theta_sat::Float64  = 0.38     # saturated volumetric moisture (-)
+    # Swash infiltration source coupling (see docstring)
+    infiltration_rate::Union{Nothing,Float64} = nothing
+    # Landward boundary: NaN → no-flux; otherwise fixed WT elevation (m)
+    gw_eta_landward::Float64 = NaN
+    # Solver
+    dt_gw::Float64      = 30.0     # internal Boussinesq sub-step (s)
+end
+
+"""
     IgConfig
 
 Configuration for infragravity (IG) wave energy in the time-averaged
@@ -1155,6 +1212,7 @@ Base.@kwdef struct CshoreConfig
     aeolian::Union{Nothing, AeolianConfig} = nothing
     windshear::Union{Nothing, WindShearConfig} = nothing
     ig::Union{Nothing, IgConfig} = nothing    # infragravity wave energy (Layer 1/2/3)
+    groundwater::Union{Nothing, GroundwaterConfig} = nothing  # beach aquifer + surface moisture
     swash::SwashConfig = SwashConfig()
     thermal::Union{Nothing, ThermalConfig} = nothing
     thermal_bc::Union{Nothing, ThermalBoundaryTimeSeries} = nothing
@@ -1283,6 +1341,33 @@ function validate(c::CshoreConfig)
             "infilt=1 requires iperm=0 (infiltration and porous layer are mutually exclusive)"))
         c.options.iover == 1 || throw(ArgumentError(
             "infilt=1 requires iover=1 (infiltration uses the iterated overtopping flux qo)"))
+    end
+    if c.groundwater !== nothing
+        gw = c.groundwater
+        gw.K  > 0 || throw(ArgumentError("groundwater.K must be > 0"))
+        gw.ne > 0 || throw(ArgumentError("groundwater.ne must be > 0"))
+        gw.D  > 0 || throw(ArgumentError("groundwater.D must be > 0"))
+        (0.0 < gw.theta_res < gw.theta_sat <= 1.0) ||
+            throw(ArgumentError("groundwater: require 0 < theta_res < theta_sat ≤ 1"))
+        gw.vg_n > 1.0 || throw(ArgumentError("groundwater.vg_n must be > 1"))
+        gw.dt_gw > 0  || throw(ArgumentError("groundwater.dt_gw must be > 0"))
+        if gw.infiltration_rate !== nothing && c.options.infilt == 1
+            @warn "groundwater.infiltration_rate is set explicitly while infilt=1. " *
+                  "This may break mass conservation with the INFILT swash drain — the " *
+                  "swash drains at wpm but the aquifer recharges at infiltration_rate. " *
+                  "Leave infiltration_rate=nothing to auto-derive from wpm."
+        end
+        if gw.infiltration_rate !== nothing && gw.infiltration_rate < 0
+            throw(ArgumentError("groundwater.infiltration_rate must be ≥ 0"))
+        end
+        # Warn if aeolian is not active — the main consumer of theta
+        if c.aeolian === nothing
+            @warn "GroundwaterConfig is set but no AeolianConfig is present. " *
+                  "The surface moisture field (state.theta) will be computed but " *
+                  "not used for transport. Add aeolian= to build_config to couple."
+        end
+    end
+    if c.options.infilt == 1
         c.options.iprofl == 1 || throw(ArgumentError(
             "infilt=1 requires iprofl=1 (morphodynamic mode)"))
     end

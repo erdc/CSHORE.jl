@@ -492,6 +492,16 @@ function _run_line_step!(state::CshoreState, config::CshoreConfig,
             # state.ustd_ig; is a no-op when config.ig === nothing.
             compute_ig_field!(state, config, wave, l, itime)
 
+            # ---- Beach groundwater + surface moisture (GroundwaterConfig) ----
+            # Runs after wave+swash so that wsetup, jswl, pwet, hwd, and
+            # wpm_derived are all current.  Advances the Boussinesq water-table
+            # field over the BC window and updates state.theta (Van Genuchten).
+            # No-op when config.groundwater === nothing.
+            if config.groundwater !== nothing
+                step_groundwater!(state, config, wave, l,
+                                  t_window_end - config.boundary.timebc[itime])
+            end
+
             # Convergence check on max change in vmean across the line
             if !wci_along_active
                 break
