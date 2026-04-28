@@ -124,6 +124,10 @@ mutable struct CshoreState
     qsy::Matrix{Float64}
     q::Matrix{Float64}           # (nn, nf) per-fraction total transport (qbx+qsx)/sporo1
     q_total::Vector{Float64}     # (nn,) summed over fractions, smoothed — feeds CHANGE
+    # Longshore volume flux summed over fractions: Σ_k(qby[:,k]+qsy[:,k])/sporo.
+    # Populated by bmi_compute_qby_total! (called after each step_bc_window! when
+    # the Q2D orchestrator is active).  Exposed via BMI "qby_total" for coupling.
+    qby_total::Vector{Float64}   # (nn,) longshore transport for Q2D coupling
 
     # ----- /SEDVOL/ cumulative volumes per line -----
     vbx::Matrix{Float64}         # (nn, nl)
@@ -362,6 +366,7 @@ function initialize_state(config::CshoreConfig)
         zeros_nn_nf(),              # qsy
         zeros_nn_nf(),              # q
         zeros_nn(),                 # q_total
+        zeros_nn(),                 # qby_total
 
         # SEDVOL
         zeros_nn_nl(), zeros_nn_nl(), zeros_nn_nl(),

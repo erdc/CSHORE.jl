@@ -113,30 +113,148 @@ end
 # Register all output variables at module load
 function _register_bmi_vars!()
     empty!(_BMI_VAR_GETTERS); empty!(_BMI_VAR_UNITS); empty!(_BMI_VAR_CFNAMES)
-    _register_bmi_var!("zb",       m -> view(m.state.zb, 1:m.state.jmax[1], 1),
-                       "m", "sea_floor_depth_below_sea_surface")
-    _register_bmi_var!("hrms",     m -> view(m.state.hrms, 1:m.state.jmax[1]),
-                       "m", "sea_surface_wave_rms_height")
-    _register_bmi_var!("h",        m -> view(m.state.h, 1:m.state.jmax[1]),
-                       "m", "sea_water_depth")
+
+    # ── Cross-shore hydrodynamics ─────────────────────────────────────────────
+    _register_bmi_var!("zb",       m -> view(m.state.zb,     1:m.state.jmax[1], 1),
+                       "m",       "sea_floor_depth_below_sea_surface")
+    _register_bmi_var!("hrms",     m -> view(m.state.hrms,   1:m.state.jmax[1]),
+                       "m",       "sea_surface_wave_rms_height")
+    _register_bmi_var!("h",        m -> view(m.state.h,      1:m.state.jmax[1]),
+                       "m",       "sea_water_depth")
     _register_bmi_var!("wsetup",   m -> view(m.state.wsetup, 1:m.state.jmax[1]),
-                       "m", "sea_surface_wave_setup")
-    _register_bmi_var!("sigma",    m -> view(m.state.sigma, 1:m.state.jmax[1]),
-                       "m", "")
-    _register_bmi_var!("umean",    m -> view(m.state.umean, 1:m.state.jmax[1]),
-                       "m s-1", "sea_water_x_velocity")
-    _register_bmi_var!("ustd",     m -> view(m.state.ustd, 1:m.state.jmax[1]),
-                       "m s-1", "")
+                       "m",       "sea_surface_wave_setup")
+    _register_bmi_var!("sigma",    m -> view(m.state.sigma,  1:m.state.jmax[1]),
+                       "m",       "")
+    _register_bmi_var!("umean",    m -> view(m.state.umean,  1:m.state.jmax[1]),
+                       "m s-1",   "sea_water_x_velocity")
+    _register_bmi_var!("ustd",     m -> view(m.state.ustd,   1:m.state.jmax[1]),
+                       "m s-1",   "")
     _register_bmi_var!("qbreak",   m -> view(m.state.qbreak, 1:m.state.jmax[1]),
-                       "1", "")
-    _register_bmi_var!("qbx",      m -> view(m.state.qbx, 1:m.state.jmax[1], :),
-                       "m2 s-1", "")
-    _register_bmi_var!("qsx",      m -> view(m.state.qsx, 1:m.state.jmax[1], :),
-                       "m2 s-1", "")
+                       "1",       "")
+
+    # ── Longshore hydrodynamics (Q2D coupling) ────────────────────────────────
+    # vmean and vstd are the time-averaged longshore current and its std dev.
+    # These are the primary coupling quantities for Q2D momentum exchange.
+    _register_bmi_var!("vmean",    m -> view(m.state.vmean,  1:m.state.jmax[1]),
+                       "m s-1",   "sea_water_y_velocity")
+    _register_bmi_var!("vstd",     m -> view(m.state.vstd,   1:m.state.jmax[1]),
+                       "m s-1",   "")
+
+    # ── Sediment transport ────────────────────────────────────────────────────
+    _register_bmi_var!("qbx",      m -> view(m.state.qbx,    1:m.state.jmax[1], :),
+                       "m2 s-1",  "")
+    _register_bmi_var!("qsx",      m -> view(m.state.qsx,    1:m.state.jmax[1], :),
+                       "m2 s-1",  "")
     _register_bmi_var!("q_total",  m -> view(m.state.q_total, 1:m.state.jmax[1]),
-                       "m2 s-1", "")
+                       "m2 s-1",  "")
+
+    # Longshore transport per fraction — core Q2D coupling flux.
+    # The orchestrator reads these after each BMI.update and computes ∂Qby/∂y.
+    _register_bmi_var!("qby",      m -> view(m.state.qby,    1:m.state.jmax[1], :),
+                       "m2 s-1",  "")
+    _register_bmi_var!("qsy",      m -> view(m.state.qsy,    1:m.state.jmax[1], :),
+                       "m2 s-1",  "")
+    # Scalar sum over fractions: Qby_total = Σ_k (qby[:,k] + qsy[:,k]) / sporo
+    # Pre-computed by the Q2D orchestrator or by set_value("qby_total", ...).
+    # Exposed here as a read-back so the orchestrator can inspect it.
+    _register_bmi_var!("qby_total", m -> view(m.state.qby_total, 1:m.state.jmax[1]),
+                       "m2 s-1",  "")
+
+    # ── Bed composition ───────────────────────────────────────────────────────
     _register_bmi_var!("bed_mass", m -> view(m.state.bed_mass, 1:m.state.jmax[1], 1, :),
-                       "kg m-2", "")
+                       "kg m-2",  "")
+
+    # ── Settable boundary forcing (Q2D angle + SWL injection) ─────────────────
+    # These expose the *full* time series stored in BoundaryTimeSeries as
+    # mutable Vector views. The Q2D orchestrator can overwrite individual
+    # window values before calling BMI.update to inject neighbour-derived
+    # wave angles or alongshore SWL gradients.
+    # NOTE: BoundaryTimeSeries fields are Vector{Float64} (heap-allocated),
+    # so mutating the view is safe even though CshoreConfig is declared immutable.
+    _register_bmi_var!("wangbc",   m -> m.config.boundary.wangbc,
+                       "rad",     "sea_surface_wave_to_direction")
+    _register_bmi_var!("swlbc",    m -> m.config.boundary.swlbc,
+                       "m",       "sea_surface_height_above_mean_sea_level")
+    _register_bmi_var!("hrmsbc",   m -> m.config.boundary.hrmsbc,
+                       "m",       "sea_surface_wave_rms_height")
+
+    return nothing
+end
+
+# --------------------------------------------------------------------------
+# Q2D helpers: dzb injection and qby_total accumulation
+# --------------------------------------------------------------------------
+
+"""
+    bmi_inject_dzb!(m, dzb)
+
+Add a bed-elevation correction `dzb[j]` (m) to each node of transect `m`,
+updating both `state.zb` and rescaling `state.bed_mass` to remain consistent.
+
+This is the mechanism by which the Q2D orchestrator applies the y-direction
+Exner equation result after each coupling step. Positive `dzb` means
+deposition; negative means erosion.
+
+The bed-mass rescaling preserves the *fractional composition* at each node —
+the total mass changes proportionally but the grain-size distribution is
+unchanged. This is the same update strategy used internally by `exner_step!`.
+"""
+function bmi_inject_dzb!(m::CshoreBMI, dzb::AbstractVector{Float64})
+    l      = 1
+    nn     = m.state.jmax[l]
+    sed    = m.config.sediment
+    sporo  = sed.sporo1           # sporo1 = 1 - porosity (CSHORE convention)
+    nf     = nfractions(m.config.multifraction)
+    nlyr   = m.config.multifraction.nlayers
+
+    length(dzb) >= nn || error("dzb length $(length(dzb)) < jmax=$nn")
+
+    @inbounds for j in 1:nn
+        Δz = dzb[j]
+        iszero(Δz) && continue
+
+        # Update bed surface
+        m.state.zb[j, l] += Δz
+
+        # Rescale bed_mass proportionally in all layers to match new zb.
+        # Strategy: the total column mass changes by Δz * ρs * sporo.
+        # We spread the change uniformly across layers weighted by existing mass.
+        total_mass = 0.0
+        @inbounds for k in 1:nf, lyr in 1:nlyr
+            total_mass += m.state.bed_mass[j, lyr, k]
+        end
+
+        if total_mass > 1e-10
+            delta_mass = Δz * sed.sg * 1025.0 * sporo   # ρ_s ≈ sg × ρ_w
+            scale      = (total_mass + delta_mass) / total_mass
+            @inbounds for k in 1:nf, lyr in 1:nlyr
+                m.state.bed_mass[j, lyr, k] = max(0.0, m.state.bed_mass[j, lyr, k] * scale)
+            end
+        end
+    end
+    return nothing
+end
+
+"""
+    bmi_compute_qby_total!(m)
+
+Accumulate `state.qby_total[j]` as the depth-integrated longshore volume
+flux at each node: `Qby[j] = Σ_k (qby[j,k] + qsy[j,k]) / sporo`.
+
+Called by the Q2D orchestrator before reading "qby_total".  Also called
+internally at the end of each `step_bc_window!` to keep the field current.
+"""
+function bmi_compute_qby_total!(m::CshoreBMI)
+    sporo = m.config.sediment.sporo1   # sporo1 = 1 - porosity
+    nn    = m.state.jmax[1]
+    nf    = nfractions(m.config.multifraction)
+    @inbounds for j in 1:nn
+        s = 0.0
+        for k in 1:nf
+            s += m.state.qby[j, k] + m.state.qsy[j, k]
+        end
+        m.state.qby_total[j] = s / sporo
+    end
     return nothing
 end
 

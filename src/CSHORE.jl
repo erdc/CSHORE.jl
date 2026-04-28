@@ -74,6 +74,9 @@ include("driver.jl")
 # BMI bindings (must come after driver.jl — needs step_bc_window!)
 include("bmi.jl")
 
+# Quasi-2D transect-grid framework (must come after bmi.jl — uses CshoreBMI)
+include("q2d/transect_grid.jl")
+
 # High-level presets (must come after driver.jl + io/input.jl)
 include("presets.jl")
 
@@ -109,6 +112,11 @@ export TransportMethod, WatanabeTransport, SvrTransport, OriginalCshoreTransport
 export NetcdfWriter, open_netcdf, write_step!, maybe_write_step!, close_netcdf!
 # BMI wrapper
 export CshoreBMI
+# Quasi-2D transect-grid framework
+export TransectGrid, LongshoreBoundary, WaveAngleMode
+export WaveAngleFixed, WaveAngleShoreline, WaveAngleSnell
+export step_transect_grid!, run_transect_grid!, transect_grid_output
+export bmi_inject_dzb!, bmi_compute_qby_total!
 # Presets — profile builders
 export planar_beach, beach_dune_profile, arctic_bluff_profile, rocky_shore_profile
 # Presets — sediment
