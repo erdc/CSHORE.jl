@@ -617,6 +617,113 @@ ts_path = joinpath(@__DIR__, "q2d_mbes_timeseries.png")
 save(ts_path, fig_ts; px_per_unit=2)
 println("  → $ts_path")
 
+# ─── Figure 5: 2D pcolor — spatial Δzb (Q2D − 1D) at end of simulation ───────
+println("Saving 2D bed-elevation difference map …")
+
+# Build a common cross-shore grid covering the overlap of all profiles.
+# All profiles share x=0 and dx=2 m; they differ only in total length.
+x_common_end = minimum(profiles[i][1][end] for i in 1:N_TR)
+x_grid = collect(0.0:DX:x_common_end)   # common x axis (m)
+nx     = length(x_grid)
+
+# Helper: linear interpolation of a profile onto x_grid
+function interp_to_grid(xp, zv, xg)
+    out = similar(xg)
+    for (k, xq) in enumerate(xg)
+        il = searchsortedlast(xp, xq)
+        ir = il + 1
+        if il < 1
+            out[k] = zv[1]
+        elseif ir > length(xp)
+            out[k] = zv[end]
+        else
+            t = (xq - xp[il]) / (xp[ir] - xp[il])
+            out[k] = zv[il] * (1 - t) + zv[ir] * t
+        end
+    end
+    return out
+end
+
+# Build Δzb matrix: rows = transects (y), cols = cross-shore nodes (x)
+dzb_mat = Matrix{Float64}(undef, N_TR, nx)
+for i in 1:N_TR
+    xp_i = profiles[i][1]
+    jmax_q = length(zb_q2d_final[i])
+    jmax_l = length(zb_1d_final[i])
+    # Use profile x for both (same x array, DX grid)
+    x_i   = xp_i[1:min(length(xp_i), jmax_q, jmax_l)]
+    zq_i  = zb_q2d_final[i][1:length(x_i)]
+    zl_i  = zb_1d_final[i][1:length(x_i)]
+    dz_i  = zq_i .- zl_i   # Q2D minus 1D bed elevation
+    dzb_mat[i, :] = interp_to_grid(x_i, dz_i, x_grid)
+end
+
+# Also build initial mean bed elevation for context (used as background)
+zb_init_mat = Matrix{Float64}(undef, N_TR, nx)
+for i in 1:N_TR
+    xp_i, zp_i = profiles[i]
+    zb_init_mat[i, :] = interp_to_grid(xp_i, zp_i, x_grid)
+end
+
+# Colour limits: symmetric, ignore tiny numerical noise
+clim_dz = max(maximum(abs.(dzb_mat)), 0.05)
+
+fig_dz = Figure(size=(1300, 560), fontsize=13)
+
+# ── Top panel: Δzb pcolor ──────────────────────────────────────────────────
+ax_dz = Axis(fig_dz[1, 1];
+    xlabel = "Cross-shore distance x (m)  [0 = offshore]",
+    ylabel = "Alongshore position y (m)",
+    title  = "Bed-elevation difference  Δzb = Q2D − 1D  at t = $(DAYS) days" *
+             "  [+ve = coupling adds sediment]",
+    yreversed = false,
+)
+
+hm_dz = heatmap!(ax_dz, x_grid, y_pos, dzb_mat';
+    colormap  = :RdBu,
+    colorrange = (-clim_dz, clim_dz))
+Colorbar(fig_dz[1, 2], hm_dz; label="Δzb (m)", width=14)
+
+# Overlay transect positions as thin lines
+for yi in y_pos
+    hlines!(ax_dz, [yi]; color=(:white, 0.25), linewidth=0.5)
+end
+
+# Mark the approximate shoreline position for each transect
+for i in 1:N_TR
+    scatter!(ax_dz, [xsl0[i]], [y_pos[i]];
+             color=:black, marker=:vline, markersize=12)
+end
+# Legend entry for shoreline markers
+scatter!(ax_dz, [NaN], [NaN]; color=:black, marker=:vline,
+         markersize=12, label="Initial shoreline")
+axislegend(ax_dz; position=:lt, framevisible=true, framecolor=:gray80,
+           fontsize=10)
+
+# ── Bottom panel: mean initial bed elevation for spatial reference ──────────
+ax_bk = Axis(fig_dz[2, 1];
+    xlabel = "Cross-shore distance x (m)  [0 = offshore]",
+    ylabel = "Alongshore position y (m)",
+    title  = "Initial bed elevation (mean across transects)  — context",
+    yreversed = false,
+)
+zb_mean_init = vec(mean(zb_init_mat; dims=1))
+hm_bk = heatmap!(ax_bk, x_grid, y_pos, zb_init_mat';
+    colormap  = :deep,
+    colorrange = (minimum(zb_mean_init), 0.0))
+Colorbar(fig_dz[2, 2], hm_bk; label="Elevation (m NAVD88)", width=14)
+for yi in y_pos
+    hlines!(ax_bk, [yi]; color=(:white, 0.20), linewidth=0.5)
+end
+for i in 1:N_TR
+    scatter!(ax_bk, [xsl0[i]], [y_pos[i]];
+             color=:white, marker=:vline, markersize=12)
+end
+
+dzb_path = joinpath(@__DIR__, "q2d_mbes_dzb_spatial.png")
+save(dzb_path, fig_dz; px_per_unit=2)
+println("  → $dzb_path")
+
 # ─── Animation (Q2D shoreline + 1D shoreline overlay) ────────────────────────
 println("Building animation …")
 fig = Figure(size=(1100, 520), fontsize=13)
