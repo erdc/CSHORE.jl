@@ -14,7 +14,7 @@ Base.@kwdef struct OptionFlags
     iroll::Int  = 0         # 0=no roller, 1=roller model
     iwind::Int  = 0         # 0=no wind, 1=wind stress
     iperm::Int  = 0         # 0=impermeable, 1=porous layer (POFLOW)
-    iover::Int  = 0         # 0=no overtopping, 1=overtopping (QORATE, WTRANS)
+    iover::Int  = 0         # 0=single-pass swash (qo fixed at 0), 1=iterate wave+swash flux to convergence
     iwcint::Int = 0         # wave-current interaction
     isedav::Int = 0         # 0=unlimited sand, 1=hardbottom (BEDLM=1), -1=hardbottom (BEDLM=0), 2=wire mesh (OUT-OF-SCOPE)
     iwtran::Int = 0         # landward water transmission (OUT-OF-SCOPE — uses /WATRAN/)
@@ -437,9 +437,27 @@ Base.@kwdef struct VegetationInput
 end
 
 """
-    OvertoppingConfig
+    SwashConfig
+
+Configuration for the BDJ swash-zone model (`wetdry!`) and overtopping flux.
+
+These parameters control the time-averaged swash hydrodynamics that run
+regardless of whether `iover=0` or `iover=1`.  With `iover=0` the overtopping
+flux `qo` is held fixed at zero (single-pass, no wave-solver feedback); with
+`iover=1` the solver iterates until `qo` converges.
+
+Fields
+------
+- `awd`: BDJ swash amplitude parameter (default 1.6 from empirical fit)
+- `ewd`, `cwd`, `aqwd`, `bwd`, `agwd`, `auwd`: derived BDJ parameters
+  (computed internally in `wetdry!` when set to zero)
+- `wpm`: maximum seepage velocity for infiltration (m/s); computed from
+  sediment properties when `infilt=1`
+- `rcrest`: optional crest elevation override per line (m); auto-detected
+  from the profile when empty
+- `rwh`, `diketoe`, `runup_kappa`, `runup_phi`: dike/runup parameters
 """
-Base.@kwdef struct OvertoppingConfig
+Base.@kwdef struct SwashConfig
     rwh::Float64    = 0.0         # runup wire height
     rcrest::Vector{Float64} = Float64[]   # crest elevation per line
     diketoe::Float64 = 0.0
@@ -450,6 +468,9 @@ Base.@kwdef struct OvertoppingConfig
     aqwd::Float64 = 0.0; bwd::Float64 = 0.0; agwd::Float64 = 0.0; auwd::Float64 = 0.0
     wpm::Float64 = 0.0
 end
+
+# Backward-compatibility alias — existing code using OvertoppingConfig continues to work.
+const OvertoppingConfig = SwashConfig
 
 """
     IgConfig
@@ -1134,7 +1155,7 @@ Base.@kwdef struct CshoreConfig
     aeolian::Union{Nothing, AeolianConfig} = nothing
     windshear::Union{Nothing, WindShearConfig} = nothing
     ig::Union{Nothing, IgConfig} = nothing    # infragravity wave energy (Layer 1/2/3)
-    overtopping::OvertoppingConfig = OvertoppingConfig()
+    swash::SwashConfig = SwashConfig()
     thermal::Union{Nothing, ThermalConfig} = nothing
     thermal_bc::Union{Nothing, ThermalBoundaryTimeSeries} = nothing
     snow::Union{Nothing, SnowConfig} = nothing
@@ -1216,8 +1237,8 @@ function validate(c::CshoreConfig)
     c.options.iover in (0, 1) || throw(ArgumentError(
         "iover must be 0 or 1 (got $(c.options.iover))"))
     if c.options.iover == 1
-        # Need a crest elevation to define overtopping
-        any(c.overtopping.rcrest .> -1e10) || @warn "IOVER=1 but no RCREST specified — crest will be auto-detected from bathymetry"
+        # Crest auto-detected when rcrest is empty; warn so the user is aware.
+        any(c.swash.rcrest .> -1e10) || @warn "IOVER=1 but no RCREST specified — crest will be auto-detected from bathymetry"
     end
     c.options.iperm in (0, 1) || throw(ArgumentError(
         "iperm must be 0 or 1 (got $(c.options.iperm))"))
@@ -1261,7 +1282,7 @@ function validate(c::CshoreConfig)
         c.options.iperm == 0 || throw(ArgumentError(
             "infilt=1 requires iperm=0 (infiltration and porous layer are mutually exclusive)"))
         c.options.iover == 1 || throw(ArgumentError(
-            "infilt=1 requires iover=1 (overtopping drives landward infiltration)"))
+            "infilt=1 requires iover=1 (infiltration uses the iterated overtopping flux qo)"))
         c.options.iprofl == 1 || throw(ArgumentError(
             "infilt=1 requires iprofl=1 (morphodynamic mode)"))
     end

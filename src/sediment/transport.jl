@@ -227,19 +227,19 @@ function sedtra!(state::CshoreState, config::CshoreConfig, l::Int;
     end
 
     # ---- Swash-zone transport -----------------------------------------------
-    # When overtopping is active and the swash zone extends past the wave
-    # runup limit, compute transport from jwd to jdry using the BDJ swash
-    # hydrodynamics (pwet, hwd, uswd, umeawd, ustdwd) and the PROBWD
-    # probability-of-motion formula. Calibration factors VBF/BLDS ensure
-    # continuity at the jwd transition.
-    iover = config.options.iover
+    # When the swash zone extends past the wave runup limit, compute transport
+    # from jwd to jdry using the BDJ swash hydrodynamics (pwet, hwd, uswd,
+    # umeawd, ustdwd) and the PROBWD probability-of-motion formula.
+    # Calibration factors VBF/BLDS ensure continuity at the jwd transition.
+    # wetdry! always runs now (iover controls iteration count, not activation),
+    # so swash_active depends only on whether a valid swash zone exists.
     jwd   = state.jwd
     jdry  = state.jdry
-    swash_active = (iover == 1) && (jdry > jr) && (jwd > 0)
+    swash_active = (jdry > jr) && (jwd > 0)
 
     if swash_active
         dx = config.grid.dx
-        agwd_val = config.overtopping.awd^2
+        agwd_val = config.swash.awd^2
         slpot_val = state.slpot
         qo_l = state.qo[l]
         hwdmin = 0.001

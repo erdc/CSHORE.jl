@@ -86,7 +86,7 @@ include("data.jl")
 export CshoreConfig, CshoreState
 export OptionFlags, GridConfig, SedimentConfig, MultifractionConfig
 export BoundaryTimeSeries, BathyInput
-export VegetationInput, OvertoppingConfig, DiffusionConfig
+export VegetationInput, SwashConfig, OvertoppingConfig, DiffusionConfig
 export DikeErosionInput, ClayInput, TidalInput, CurrentInput
 export AeolianConfig, AeolianVegetationModel, ContourVegetation, DensityVegetation
 export IgConfig, compute_ig_field!

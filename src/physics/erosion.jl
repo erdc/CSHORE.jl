@@ -49,7 +49,7 @@ Compute time-invariant EROSON constants at `time == 0` for line `l`. Sets:
 """
 function initialize_erosion!(state::CshoreState, config::CshoreConfig, l::Int)
     jmax = state.jmax[l]
-    awd = config.overtopping.awd > 0 ? config.overtopping.awd : 1.6
+    awd = config.swash.awd > 0 ? config.swash.awd : 1.6
     sqrg = sqrt(GRAV)
     @inbounds for j in 1:jmax
         state.fba3[j, l] = state.fb2[j, l] * sqrg * awd^3
@@ -151,11 +151,11 @@ function eroson!(state::CshoreState, config::CshoreConfig, l::Int;
     end
 
     # ---- 3. DFSWD in swash zone with ED calibration ----
-    aqwd = config.overtopping.aqwd > 0 ? config.overtopping.aqwd :
-           (0.75 * sqrt(π) * (config.overtopping.awd > 0 ? config.overtopping.awd : 1.6) *
-            (config.overtopping.awd > 0 ? config.overtopping.awd : 1.6))
-    cwd = config.overtopping.cwd > 0 ? config.overtopping.cwd :
-          (0.75 * sqrt(π) * (config.overtopping.awd > 0 ? config.overtopping.awd : 1.6))
+    aqwd = config.swash.aqwd > 0 ? config.swash.aqwd :
+           (0.75 * sqrt(π) * (config.swash.awd > 0 ? config.swash.awd : 1.6) *
+            (config.swash.awd > 0 ? config.swash.awd : 1.6))
+    cwd = config.swash.cwd > 0 ? config.swash.cwd :
+          (0.75 * sqrt(π) * (config.swash.awd > 0 ? config.swash.awd : 1.6))
     ed = 1.0
     @inbounds for j in jwd:jdry
         hj = max(state.h[j], 1e-12)

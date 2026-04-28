@@ -376,12 +376,15 @@ function _run_line_step!(state::CshoreState, config::CshoreConfig,
 
     iover = config.options.iover
 
-    # Determine crest node for overtopping (highest point on the profile)
-    if iover == 1
-        jmax_l = state.jmax[l]
-        # If rcrest is specified, find the node closest to that elevation
-        if !isempty(config.overtopping.rcrest) && config.overtopping.rcrest[min(l, length(config.overtopping.rcrest))] > -1e10
-            rc = config.overtopping.rcrest[min(l, length(config.overtopping.rcrest))]
+    # Determine crest node (highest point on the profile).
+    # Always computed — wetdry! needs jcrest regardless of iover value.
+    # iover controls whether the overtopping flux qo is iterated to
+    # convergence (iover=1) or held fixed at zero for a single pass (iover=0).
+    let jmax_l = state.jmax[l]
+        if !isempty(config.swash.rcrest) &&
+           config.swash.rcrest[min(l, length(config.swash.rcrest))] > -1e10
+            # User-supplied crest elevation: find first node at or above it.
+            rc = config.swash.rcrest[min(l, length(config.swash.rcrest))]
             state.jcrest[l] = 1
             for j in 1:jmax_l
                 if state.zb[j, l] ≥ rc
@@ -390,7 +393,7 @@ function _run_line_step!(state::CshoreState, config::CshoreConfig,
                 end
             end
         else
-            # Auto-detect: highest point
+            # Auto-detect: highest point on the profile.
             zmax = -Inf
             state.jcrest[l] = jmax_l
             for j in 1:jmax_l
@@ -448,7 +451,12 @@ function _run_line_step!(state::CshoreState, config::CshoreConfig,
         for iwci_pass in 1:wci_along_maxite
             wci_iters = iwci_pass
 
-            # ---- Wave transform + overtopping convergence loop ----
+            # ---- Wave transform + swash hydrodynamics ----
+            # iover=1: iterate transform_waves! + wetdry! until qo converges.
+            # iover=0: single-pass wave transform, then wetdry! once with qo=0.
+            # In both cases tranwd! blends wave and swash fields when a swash
+            # zone exists (jdry > jr), so that sedtra! always sees consistent
+            # h, ustd, umean across the wet→swash transition.
             if iover == 1
                 itemax = config.options.iprofl ≥ 1 ? 4 : 20
                 for iteqo in 1:itemax
@@ -456,22 +464,26 @@ function _run_line_step!(state::CshoreState, config::CshoreConfig,
                     converged = overtopping_rate!(state, config, itime, l, iteqo)
                     if converged; break; end
                 end
-                # Connect wave field (1:jr) with swash field (jwd:jdry)
-                jr = state.jr
-                jwd = state.jwd
-                jdry = state.jdry
-                if jdry > jr
-                    tranwd!(state.h,      jr, state.hwd,     jwd, jdry)
-                    tranwd!(state.sigma,   jr, state.sigwd,   jwd, jdry)
-                    tranwd!(state.umean,   jr, state.umeawd,  jwd, jdry)
-                    tranwd!(state.ustd,    jr, state.ustdwd,   jwd, jdry)
-                end
-                # Set pwet = 1 seaward of jwd
-                @inbounds for j in 1:min(jwd, jmax_l)
-                    state.pwet[j] = 1.0
-                end
             else
                 transform_waves!(state, config, wave, l)
+                # Single-pass swash: qo[l] stays 0, no iteration needed.
+                overtopping_rate!(state, config, itime, l, 1)
+            end
+
+            # Blend wave field (1:jr) with swash field (jwd:jdry).
+            # Runs whenever a swash zone exists, regardless of iover.
+            jr   = state.jr
+            jwd  = state.jwd
+            jdry = state.jdry
+            if jdry > jr
+                tranwd!(state.h,    jr, state.hwd,    jwd, jdry)
+                tranwd!(state.sigma, jr, state.sigwd,  jwd, jdry)
+                tranwd!(state.umean, jr, state.umeawd, jwd, jdry)
+                tranwd!(state.ustd,  jr, state.ustdwd, jwd, jdry)
+            end
+            # Mark the wet zone as fully wet (pwet = 1 seaward of jwd)
+            @inbounds for j in 1:min(jwd, jmax_l)
+                state.pwet[j] = 1.0
             end
 
             # ---- Infragravity wave energy (IgConfig) -------------------------

@@ -118,8 +118,8 @@ function wetdry!(state::CshoreState, config::CshoreConfig, itime::Int, l::Int, i
     iveg   = config.options.iveg
     jmax_l = state.jmax[l]
 
-    # Swash parameters (from OvertoppingConfig or defaults)
-    oc = config.overtopping
+    # Swash parameters (from SwashConfig or defaults)
+    oc = config.swash
     awd  = oc.awd  > 0 ? oc.awd  : 1.6    # default for erodible profiles
     ewd  = oc.ewd  > 0 ? oc.ewd  : 0.01
     cwd  = 0.75 * sqrt(π) * awd
