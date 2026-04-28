@@ -368,6 +368,8 @@ function _run_line_step!(state::CshoreState, config::CshoreConfig,
     _reject_out_of_scope_flags(config)
 
     # Seaward boundary conditions (set once per BC window).
+    # Note: wsetup[1] is initialized to 0.0 here but will be recalculated from
+    # the radiation stress at the seaward boundary during each substep's transform_waves!
     state.wsetup[1] = 0.0
     state.hrms[1]   = wave.hrms0
     state.qo[l]     = 0.0
@@ -471,6 +473,12 @@ function _run_line_step!(state::CshoreState, config::CshoreConfig,
             else
                 transform_waves!(state, config, wave, l)
             end
+
+            # ---- Infragravity wave energy (IgConfig) -------------------------
+            # Runs after the short-wave field is converged so that hrms, h,
+            # dbsta, and dfsta are all up to date. Populates state.hrms_ig and
+            # state.ustd_ig; is a no-op when config.ig === nothing.
+            compute_ig_field!(state, config, wave, l, itime)
 
             # Convergence check on max change in vmean across the line
             if !wci_along_active
@@ -763,6 +771,18 @@ function transform_waves!(state::CshoreState, config::CshoreConfig,
     if iroll == 1
         state.rq[1] = 0.0
         state.sxxsta[1] += state.rx[1] * state.rq[1]   # = 0, but for consistency
+    end
+
+    # Seaward boundary setup: calculated from radiation stress momentum balance.
+    # Setup at the boundary is driven by the incident wave radiation stress.
+    # η = Sxx / (ρ g h), with small corrections for depth effects.
+    # This replaces the default zero boundary condition to be self-consistent with
+    # the nearshore momentum balance that evolves landward.
+    h_1 = state.h[1]
+    if h_1 > eps1
+        state.wsetup[1] = state.sxxsta[1] / (GRAV * h_1)
+    else
+        state.wsetup[1] = 0.0
     end
 
     # Wave-current interaction: compute cross-shore water flux at j=1
@@ -1188,6 +1208,15 @@ function transform_waves!(state::CshoreState, config::CshoreConfig,
             if iroll == 1
                 state.qwy += state.rq[i] * state.stheta[i]
             end
+        end
+
+        # ICURRENT=1 with iangle=0: propagate imposed current as spatially-uniform
+        # vmean so iv_transport=1 can use it for enhanced bed-shear entrainment.
+        # The longshore momentum balance (Sxy-driven) is not solved at normal
+        # incidence, but the imposed vbc still enhances threshold exceedance and
+        # suspension probability in the transport kernels.
+        if iangle == 0 && config.options.icurrent == 1
+            state.vmean[i] = state.vbc_now
         end
     end
 

@@ -46,6 +46,7 @@ include("physics/erosion.jl")         # grassed dike erosion + sand-over-clay
 include("physics/diffusion.jl")       # hillslope diffusion (non-wave mass wasting)
 include("physics/wind_shear.jl")      # Kroy shear perturbation over topography + lee mask
 include("physics/aeolian.jl")         # wind-driven sediment transport (DRT-style)
+include("physics/infragravity.jl")   # infragravity wave energy (IgConfig)
 
 # Sediment + morphology
 include("sediment/fractions.jl")      # fall velocity, critical Shields, hiding/exposure
@@ -88,6 +89,7 @@ export BoundaryTimeSeries, BathyInput
 export VegetationInput, OvertoppingConfig, DiffusionConfig
 export DikeErosionInput, ClayInput, TidalInput, CurrentInput
 export AeolianConfig, AeolianVegetationModel, ContourVegetation, DensityVegetation
+export IgConfig, compute_ig_field!
 export VegetationSpecies, MultiSpeciesVegetation
 export species_dune_grass, species_shrub, species_forb
 export step_aeolian!, update_vegetation_density!

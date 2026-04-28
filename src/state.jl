@@ -86,6 +86,13 @@ mutable struct CshoreState
     umean::Vector{Float64}; ustd::Vector{Float64}; usta::Vector{Float64}
     vmean::Vector{Float64}; vstd::Vector{Float64}; vsta::Vector{Float64}
 
+    # ----- /IGWAVE/ infragravity wave state (IgConfig) -----
+    # Populated by compute_ig_field! each BC window when config.ig !== nothing.
+    # Zeroed when IgConfig is absent so all downstream code can read them
+    # unconditionally (they simply contribute nothing when zero).
+    hrms_ig::Vector{Float64}    # (nn,) RMS IG wave height (m)
+    ustd_ig::Vector{Float64}    # (nn,) RMS IG orbital velocity (m/s) ≈ hrms_ig·√(g/h)/2
+
     # ----- /RUNUP/ -----
     xr::Float64; zr::Float64; ssp::Float64; jr::Int
 
@@ -317,6 +324,9 @@ function initialize_state(config::CshoreConfig)
 
         # VELOCY
         zeros_nn(), zeros_nn(), zeros_nn(), zeros_nn(), zeros_nn(), zeros_nn(),
+
+        # IGWAVE
+        zeros_nn(), zeros_nn(),   # hrms_ig, ustd_ig
 
         # RUNUP
         0.0, 0.0, 0.0, 0,

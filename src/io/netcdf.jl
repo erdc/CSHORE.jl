@@ -6,7 +6,8 @@ Writes a single self-describing NetCDF-4 file per simulation with:
     user-configurable interval)
   - `x` (cross-shore) coordinate dimension
   - `fraction` and `layer` dimensions for multifraction runs
-  - 2D time-series fields: zb(time,x), hrms, h, wsetup, umean, ustd, q_total
+  - 2D time-series fields: zb(time,x), hrms, h, wsetup, umean, ustd, q_total,
+                           hrms_ig (infragravity RMS height; zeros when IgConfig absent)
   - 1D scalar time-series: runup_x, runup_z (= TWL), overtopping_flux
   - 3D per-fraction fields: qbx(time,x,fraction), qsx, bed_mass
   - CF-1.10 Conventions and provenance attrs
@@ -161,6 +162,12 @@ function open_netcdf(path::AbstractString, config::CshoreConfig, state::CshoreSt
         _attrs("1", "fraction of breaking waves"))
     defVar(ds, "q_total", Float64, ("x", "time"); attrib =
         _attrs("m2 s-1", "total cross-shore sediment transport (summed over fractions)"))
+    defVar(ds, "hrms_ig", Float64, ("x", "time"); attrib = [
+        "units"      => "m",
+        "long_name"  => "infragravity RMS wave height (IgConfig Layer 1/2); " *
+                        "zero everywhere when config.ig is nothing",
+        "_FillValue" => NaN,
+    ])
 
     # --- Runup / total water level (scalar per time step) ---
     # runup_x / runup_z locate the landward limit of the swash zone.
@@ -315,7 +322,8 @@ function write_step!(w::NetcdfWriter, state::CshoreState, t::Float64;
     w.ds["umean"][:, it]   = view(state.umean,   1:nn)
     w.ds["ustd"][:, it]    = view(state.ustd,    1:nn)
     w.ds["qbreak"][:, it]  = view(state.qbreak,  1:nn)
-    w.ds["q_total"][:, it] = view(state.q_total, 1:nn)
+    w.ds["q_total"][:, it]  = view(state.q_total, 1:nn)
+    w.ds["hrms_ig"][:, it]  = view(state.hrms_ig, 1:nn)
 
     # Runup / TWL: prefer jdry (swash limit, iover=1), fall back to jswl
     # (still-water shoreline proxy, iover=0).  Both are 0 at t=0 before

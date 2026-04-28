@@ -513,8 +513,29 @@ surf zone this formula produces little grain-size discrimination because
     gsd50s_k = state.gsd50s_fractions[k]
     wfsgm1_k = ws_k * (sed.sg - 1.0)
 
-    rb = sqrt(max(gsd50s_k / state.fb2[j, l], 0.0)) / ustd_j
-    rs = ws_k / ustd_j / state.fb2[j, l]^0.3333
+    # IG wave orbital velocity contribution (IgConfig, Layer 1–2 output).
+    # Added in quadrature to short-wave ustd: ustd_comb = sqrt(ustd_ss² + ustd_ig²).
+    # Only applied when IgConfig is active AND ustd_ig_in_transport = true.
+    ustd_ss = if config.ig !== nothing && config.ig.ustd_ig_in_transport
+        ustd_ig_j = state.ustd_ig[j]
+        sqrt(ustd_j * ustd_j + ustd_ig_j * ustd_ig_j)
+    else
+        ustd_j
+    end
+
+    # When IV_TRANSPORT=1, augment bed shear with the alongshore current vmean.
+    # The current increases the combined bed orbital+current velocity used for
+    # motion initiation (rb, rs) and bedload magnitude (ustd_eff³), while the
+    # dissipation-driven suspended stirring (vs_k) and undertow-directed
+    # suspended transport (qsx) remain unchanged.  This naturally increases
+    # transport at bar depth where waves alone may be near-threshold, without
+    # disrupting the wave-dissipation peak that tracks the outer bar.
+    v_j = config.options.iv_transport == 1 ? state.vmean[j] : 0.0
+    ustd_eff = sqrt(ustd_ss * ustd_ss + v_j * v_j)
+    ustd_eff = max(ustd_eff, 1e-10)
+
+    rb = sqrt(max(gsd50s_k / state.fb2[j, l], 0.0)) / ustd_eff
+    rs = ws_k / ustd_eff / state.fb2[j, l]^0.3333
 
     pb_k = 0.5 * (erfcc((rb + us) / SQR2) + erfcc((rb - us) / SQR2))
     ps_k = 0.5 * (erfcc((rs + us) / SQR2) + erfcc((rs - us) / SQR2))
@@ -528,7 +549,7 @@ surf zone this formula produces little grain-size discrimination because
     vs_k *= slope_fac
 
     bq = bld * (0.5 + state.qbreak[j])
-    qbx_k = bq * pb_k * state.gslope[j] * ustd_j^3
+    qbx_k = bq * pb_k * state.gslope[j] * ustd_eff^3
 
     # Nonlinear wave asymmetry/skewness (Ruessink et al. 2012).
     # Adds an onshore-biased bedload term proportional to velocity
@@ -539,7 +560,7 @@ surf zone this formula produces little grain-size discrimination because
     # When iskew_spatial=1, facSK/facAS are weighted by tanh(Ur/ur_sk_ref).
     if config.options.iasym > 0
         fsk_j, fas_j = _skew_coupling(config, state.ursell[j])
-        qbx_k += bq * pb_k * state.gslope[j] * ustd_j^3 *
+        qbx_k += bq * pb_k * state.gslope[j] * ustd_eff^3 *
                  (fsk_j * state.skewness[j] + fas_j * state.asymmetry[j])
     end
 
@@ -611,11 +632,23 @@ Key equations:
     # `vmean` contributes to total bed-shear, increasing entrainment when
     # waves are weak. With IV_TRANSPORT=0 (default), behavior is FORTRAN-
     # parity (cross-shore mean only).
+    # svr_wave_scale and svr_current_scale allow independent calibration of the
+    # wave-orbital and mean-flow contributions to Ueff before the power law,
+    # enabling separate tuning of wave-driven vs current-driven transport.
     U_x  = state.umean[j]
     V_y  = config.options.iv_transport == 1 ? state.vmean[j] : 0.0
     Umag = sqrt(U_x * U_x + V_y * V_y)
-    Urms = state.ustd[j]
-    Ueff = sqrt(Umag * Umag + 0.018 / Cd * Urms^2)
+    # IG orbital velocity contribution (IgConfig). Add IG in quadrature to
+    # short-wave Urms so the SVR Ueff integrates both energy components.
+    Urms_ss = state.ustd[j]
+    Urms = if config.ig !== nothing && config.ig.ustd_ig_in_transport
+        sqrt(Urms_ss^2 + state.ustd_ig[j]^2)
+    else
+        Urms_ss
+    end
+    wave_sc = config.multifraction.svr_wave_scale
+    curr_sc = config.multifraction.svr_current_scale
+    Ueff = sqrt(curr_sc * Umag * Umag + wave_sc * 0.018 / Cd * Urms^2)
 
     if Ueff ≤ Ucr
         return 0.0, 0.0, 0.0, 0.0, 0.0
@@ -628,8 +661,9 @@ Key equations:
 
     # Total transport magnitude
     excess = (Ueff - Ucr)^2.4
-    qb_mag = Asb * excess   # bedload component
-    qs_mag = Ass * excess   # suspended component
+    svr_scale = config.multifraction.svr_scale
+    qb_mag = svr_scale * Asb * excess   # bedload component (scaled)
+    qs_mag = svr_scale * Ass * excess   # suspended component (scaled)
 
     # Direction. With IV_TRANSPORT=1, the cross-shore direction smoothly
     # blends from the standard sign(U_x)·gslope formulation (when waves and
@@ -637,31 +671,43 @@ Key equations:
     # (sign(downhill)·bs_factor) when the alongshore current dominates.
     # The blend weight w = |V| / (wave_drive + |V|).
     #
-    # Physical motivation: V doesn't directly transport sediment in the
-    # cross-shore direction (in a 1D model with ∂/∂y = 0), but it entrains
-    # material from the bed, and the entrained material then settles or
-    # rolls *downslope* under gravity. The slope-cascade term captures
-    # that net cross-shore consequence.
-    sign_u = U_x ≥ 0 ? 1.0 : -1.0
-    cross_factor = sign_u * state.gslope[j]   # FORTRAN-parity factor
+    # Direction — split bedload vs suspended, matching the wave-averaged physics
+    # of the original CSHORE formula:
+    #
+    #   Bedload  (qbx): wave-driven → net ONSHORE by default (gslope > 0).
+    #     Waves are the primary driver of near-bed bedload; even in the surf
+    #     zone the asymmetric wave orbital velocity produces a net onshore
+    #     bedload tendency.  This mirrors original CSHORE: bld·pb·gslope·ustd³
+    #     is always positive (onshore) because ustd > 0 and gslope ≈ +1.
+    #
+    #   Suspended load (qsx): undertow-driven → OFFSHORE in the surf zone.
+    #     The mean cross-shore current (umean < 0 = undertow) advects suspended
+    #     material offshore.  sign_u = sign(umean).
+    #
+    # With IV_TRANSPORT=1 and a significant V current, a blended downslope-
+    # cascade term (weight w) represents the cross-shore consequence of
+    # current-driven stirring settling under gravity.
+    sign_u = U_x ≥ 0 ? 1.0 : -1.0   # used by suspended load only
+
+    # ── Bedload: wave-driven, onshore by default ──────────────────────────────
+    cross_factor_bed = state.gslope[j]   # +gslope → onshore (no sign_u)
 
     if config.options.iv_transport == 1 && abs(V_y) > 1e-6
         wave_drive = abs(U_x) + Urms * sqrt(0.018 / Cd)
         w = abs(V_y) / (wave_drive + abs(V_y) + 1e-6)
         bs = state.bslope[j]
         if abs(bs) > 1e-6
-            sign_down = -sign(bs)                       # downhill in CSHORE +x convention
-            bs_factor = min(abs(bs) / sed.tanphi, 1.0)  # 0 on flat, 1 at repose
-            cross_factor = (1.0 - w) * sign_u * state.gslope[j] +
-                                  w  * sign_down * bs_factor
-        else
-            cross_factor = (1.0 - w) * sign_u * state.gslope[j]
+            sign_down = -sign(bs)                        # downhill in CSHORE +x convention
+            bs_factor = min(abs(bs) / sed.tanphi, 1.0)   # 0 on flat, 1 at repose
+            cross_factor_bed = (1.0 - w) * state.gslope[j] +
+                                      w  * sign_down * bs_factor
         end
+        # negligible slope: pure wave-driven onshore, no change
     end
 
-    qbx_k = qb_mag * cross_factor
-    # Suspended load uses aslope (smaller effect from slope) for the
-    # FORTRAN branch; with V-driven cascade we apply the same blend.
+    qbx_k = qb_mag * cross_factor_bed
+
+    # ── Suspended load: undertow-driven, offshore in surf zone ────────────────
     asuspended = state.aslope[j]
     if config.options.iv_transport == 1 && abs(V_y) > 1e-6
         wave_drive = abs(U_x) + Urms * sqrt(0.018 / Cd)
