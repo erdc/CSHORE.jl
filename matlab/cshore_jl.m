@@ -512,28 +512,37 @@ function s = cshorereadnc(ncfile)
 %   s = cshorereadnc('output.nc')
 %
 %   Fields always present:
-%     s.x         cross-shore coordinate (m)            [nx]
-%     s.time      simulation time (s)                   [nt]
-%     s.zb        bed elevation (m)                     [nx x nt]
-%     s.hrms      RMS wave height (m)                   [nx x nt]
-%     s.h         water depth (m)                       [nx x nt]
-%     s.wsetup    wave setup (m)                        [nx x nt]
-%     s.umean     mean cross-shore velocity (m/s)       [nx x nt]
-%     s.ustd      RMS orbital velocity (m/s)            [nx x nt]
-%     s.qbreak    wave breaking probability             [nx x nt]
-%     s.qtotal   total volumetric transport (m^2/s)     [nx x nt]
+%     s.x               cross-shore coordinate (m)            [nx]
+%     s.time            simulation time (s)                   [nt]
+%     s.zb              bed elevation (m)                     [nx x nt]
+%     s.hrms            RMS wave height (m)                   [nx x nt]
+%     s.h               water depth (m)                       [nx x nt]
+%     s.wsetup          wave setup (m)                        [nx x nt]
+%     s.umean           mean cross-shore velocity (m/s)       [nx x nt]
+%     s.ustd            RMS orbital velocity (m/s)            [nx x nt]
+%     s.qbreak          wave breaking probability             [nx x nt]
+%     s.qtotal          total volumetric transport (m^2/s)    [nx x nt]
+%     s.runupx          runup / swash-limit x position (m)   [nt]
+%     s.runupz          runup elevation = TWL (m)             [nt]
+%     s.overtoppingflux mean overtopping flux at crest (m^2/s) [nt]
 %
 %   Additional fields if present in file:
-%     s.qbx       per-fraction bedload (m^2/s)           [nx x nt x nf]
-%     s.qsx       per-fraction suspended load (m^2/s)    [nx x nt x nf]
-%     s.bedmass  bed layer mass (kg/m^2)                [nx x nt x nlayers x nf]
-%     s.d50surface  surface median grain size (m)      [nx x nt]
-%     s.ALT       active-layer thickness (m)            [nx x nt]
-%     s.zbhard   hardbottom elevation (m)              [nx x nt]
+%     s.qbx         per-fraction bedload (m^2/s)             [nx x nt x nf]
+%     s.qsx         per-fraction suspended load (m^2/s)      [nx x nt x nf]
+%     s.bedmass     bed layer mass (kg/m^2)        [nx x nlayers x nf x nt]
+%     s.d50surface  surface median grain size (m)            [nx x nt]
+%     s.ALT         active-layer thickness (m)               [nx x nt]
+%     s.zbhard      hardbottom elevation (m)                 [nx x nt]
 
     % NetCDF variable names as written by Julia (underscores retained).
     % Fields in the returned struct use the same name with underscores
     % stripped so legacy code (r.d50surface, r.zbhard, r.bedmass, …) works.
+    %
+    % Scalar time-series (no x dim) — field names after underscore stripping:
+    %   runup_x          → s.runupx         (m)  cross-shore position of swash limit
+    %   runup_z          → s.runupz         (m)  elevation = TWL at swash limit
+    %   overtopping_flux → s.overtoppingflux (m²/s)  qotf at crest; 0 if iover=0
+    vars_scalar = {'runup_x', 'runup_z', 'overtopping_flux'};
     vars1d = {'x', 'time'};
     vars2d = {'zb', 'hrms', 'h', 'wsetup', 'sigma', 'umean', 'ustd', ...
                'qbreak', 'qtotal', ...
@@ -550,6 +559,13 @@ function s = cshorereadnc(ncfile)
     info = ncinfo(ncfile);
     varnames = {info.Variables.Name};
 
+    for v = vars_scalar
+        vn = v{1};
+        fn = strrep(vn, '_', '');
+        if ismember(vn, varnames)
+            s.(fn) = double(ncread(ncfile, vn));
+        end
+    end
     for v = vars1d
         vn = v{1};
         fn = strrep(vn, '_', '');   % strip underscores for field name
@@ -2751,7 +2767,7 @@ function result = cshoredemo_multifracbluff(opts)
     n_x = length(x);
 
     % ---- 5 grain-size fractions (m) --------------------------------------
-    grain_sizes = [0.02e-3, 0.063e-3, 0.1e-3, 0.20e-3, 2.0e-3];
+    grain_sizes = [0.01e-3, 0.063e-3, 0.1e-3, 0.20e-3, 2.0e-3];
     n_frac = 5;
 
     % Initial sediment composition keyed to elevation
@@ -2793,13 +2809,13 @@ function result = cshoredemo_multifracbluff(opts)
     end
 
     % ---- Load forcing (5 years = 43800 h) --------------------------------
-    n_years = 5;
+    n_years = 20;
     [forcing, has_real] = loadtukforcing(opts, n_years);
     nt = length(forcing.t);
 
     % Seasonal thermal BCs (same formula as Julia demo)
     doy_vec = mod(floor(forcing.t / 86400), 365) + 1;
-    Tair    = 5 + 10 * sin(2*pi*(doy_vec - 100)/365);
+    Tair    = 5+5 + 10 * sin(2*pi*(doy_vec - 100)/365);
     Twater  = 0.796 * Tair + 1.83;
     Twater  = min(12, max(-1.8, Twater));
     Twater(Tair <= 0) = -1.8;
@@ -2835,7 +2851,7 @@ function result = cshoredemo_multifracbluff(opts)
     s = set(s, 'max_dzb_per_step', 0.02);
 
     % Bulk sediment properties (representative of mixed Arctic beach)
-    s = set(s, 'sediment.d50',     0.175e-3);
+    s = set(s, 'sediment.d50',     0.1e-3);
     s = set(s, 'sediment.sg',      2.65);
     s = set(s, 'sediment.sporo',   0.40);
     s = set(s, 'sediment.effb',    0.005);
@@ -2905,7 +2921,7 @@ function result = cshoredemo_multifracbluff(opts)
 
     if opts.plot
         plotdemo_multifracbluff(result, ...
-            'Hypothetical Arctic tundra-bluff -- 5-fraction, 5-year');
+            'Hypothetical Arctic tundra-bluff');
     end
 end
 
@@ -3237,13 +3253,13 @@ function plotdemo_multifracbluff(r, ttl)
         tick_mm = [0.02, 0.05, 0.10, 0.20, 0.50, 1.0, 2.0];
         tick_log = log10(tick_mm);
         clim_lo = log10(0.02); clim_hi = log10(2.0);
-        clim(ax3, [clim_lo, clim_hi]);
+       clim(ax3, [clim_lo, clim_hi]);
         cb3.Ticks = tick_log(tick_log >= clim_lo & tick_log <= clim_hi);
         cb3.TickLabels = arrayfun(@(v) sprintf('%.2g', 10^v), cb3.Ticks, ...
                                   'UniformOutput', false);
         cb3.Label.String = 'Surface D_{50} (mm)';
         xlabel('Cross-shore distance (m)'); ylabel('Time (years)');
-        title('Surface D_{50} Hovmoller  (log_{10} mm)');
+        title('Surface D_{50}');
         % Source region boundaries
         for xb = [1500, 1800, 1860]
             hold(ax3,'on');
@@ -3266,6 +3282,7 @@ function plotdemo_multifracbluff(r, ttl)
         cb4.Label.String = 'Bluff+tundra fraction';
         xlabel('Cross-shore distance (m)'); ylabel('Time (years)');
         title('Bluff+tundra provenance');
+        colormap jet
         for xb = [1500, 1800, 1860]
             hold(ax4,'on');
             plot(ax4, [xb xb], [min(t_yr) max(t_yr)], 'k--', 'LineWidth',1.0);

@@ -7,6 +7,7 @@ Writes a single self-describing NetCDF-4 file per simulation with:
   - `x` (cross-shore) coordinate dimension
   - `fraction` and `layer` dimensions for multifraction runs
   - 2D time-series fields: zb(time,x), hrms, h, wsetup, umean, ustd, q_total
+  - 1D scalar time-series: runup_x, runup_z (= TWL), overtopping_flux
   - 3D per-fraction fields: qbx(time,x,fraction), qsx, bed_mass
   - CF-1.10 Conventions and provenance attrs
 
@@ -161,6 +162,35 @@ function open_netcdf(path::AbstractString, config::CshoreConfig, state::CshoreSt
     defVar(ds, "q_total", Float64, ("x", "time"); attrib =
         _attrs("m2 s-1", "total cross-shore sediment transport (summed over fractions)"))
 
+    # --- Runup / total water level (scalar per time step) ---
+    # runup_x / runup_z locate the landward limit of the swash zone.
+    # With iover=1 this is state.jdry (the node where swash depth → 0),
+    # which is the true process-based runup position.  With iover=0 no
+    # swash march is performed and the still-water shoreline (jswl) is
+    # used as a proxy — the resulting runup_z then equals the bed
+    # elevation at the SWL crossing, a lower bound on the true runup.
+    # runup_z equals the total water level (TWL) at the swash limit
+    # because water depth is zero there by construction.
+    # overtopping_flux is the converged mean discharge per unit width
+    # at the crest node (m²/s); zero when iover=0 or no overtopping.
+    defVar(ds, "runup_x", Float64, ("time",); attrib = [
+        "units"     => "m",
+        "long_name" => "cross-shore position of wave runup / swash limit " *
+                       "(jdry node when iover=1, jswl proxy when iover=0)",
+        "_FillValue" => NaN,
+    ])
+    defVar(ds, "runup_z", Float64, ("time",); attrib = [
+        "units"     => "m",
+        "long_name" => "elevation of wave runup / swash limit = total water level (TWL) " *
+                       "(bed elevation at runup position; NaN before first wave step)",
+        "_FillValue" => NaN,
+    ])
+    defVar(ds, "overtopping_flux", Float64, ("time",); attrib = [
+        "units"     => "m2 s-1",
+        "long_name" => "mean wave overtopping discharge per unit width at crest (qotf); " *
+                       "0.0 when iover=0 or when swash does not reach the crest",
+    ])
+
     if write_transport
         defVar(ds, "qbx", Float64, ("x", "fraction", "time"); attrib =
             _attrs("m2 s-1", "per-fraction cross-shore bedload transport rate"))
@@ -286,6 +316,21 @@ function write_step!(w::NetcdfWriter, state::CshoreState, t::Float64;
     w.ds["ustd"][:, it]    = view(state.ustd,    1:nn)
     w.ds["qbreak"][:, it]  = view(state.qbreak,  1:nn)
     w.ds["q_total"][:, it] = view(state.q_total, 1:nn)
+
+    # Runup / TWL: prefer jdry (swash limit, iover=1), fall back to jswl
+    # (still-water shoreline proxy, iover=0).  Both are 0 at t=0 before
+    # the first wave solve, in which case we write NaN.
+    let j_run = state.jdry > 0 ? state.jdry :
+                (!isempty(state.jswl) && state.jswl[1] > 0 ? state.jswl[1] : 0)
+        if j_run > 0 && j_run <= nn
+            w.ds["runup_x"][it] = state.xb[j_run]
+            w.ds["runup_z"][it] = state.zb[j_run, 1]
+        else
+            w.ds["runup_x"][it] = NaN
+            w.ds["runup_z"][it] = NaN
+        end
+    end
+    w.ds["overtopping_flux"][it] = state.qotf
 
     if w.write_transport
         w.ds["qbx"][:, :, it] = view(state.qbx, 1:nn, :)
