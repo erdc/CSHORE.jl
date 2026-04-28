@@ -749,7 +749,7 @@ function transform_waves!(state::CshoreState, config::CshoreConfig,
     state.sigsta[1] = state.sigma[1] / state.h[1]
     state.qwx = 0.0; state.qwy = 0.0
 
-    lwave!(state, config, 1, l, state.h[1], wave)
+    lwave!(state, config, 1, l, state.h[1], wave; hrms_j=state.hrms[1])
 
     # Friction terms at J=1
     sigma2 = state.sigma[1]^2
@@ -878,7 +878,7 @@ function transform_waves!(state::CshoreState, config::CshoreConfig,
         end
 
         qdisp_jp1 = qdisp_at(jp1)
-        lwave!(state, config, jp1, l, hite, wave; qdisp=qdisp_jp1)
+        lwave!(state, config, jp1, l, hite, wave; qdisp=qdisp_jp1, hrms_j=sigite*SQR8)
 
         # Spatially-varying friction (IFRICTION_SPATIAL=1): update fb2 at jp1
         # using the predictor orbital velocity before the corrector loop so that
@@ -1017,7 +1017,7 @@ function transform_waves!(state::CshoreState, config::CshoreConfig,
             end
 
             qdisp_jp1 = qdisp_at(jp1)
-            lwave!(state, config, jp1, l, state.h[jp1], wave; qdisp=qdisp_jp1)
+            lwave!(state, config, jp1, l, state.h[jp1], wave; qdisp=qdisp_jp1, hrms_j=sigite*SQR8)
 
             # Convergence check
             esigma = abs(state.sigma[jp1] - sigite)
@@ -1045,7 +1045,7 @@ function transform_waves!(state::CshoreState, config::CshoreConfig,
 
         # Final LWAVE + DBREAK at the converged state
         qdisp_jp1 = qdisp_at(jp1)
-        lwave!(state, config, jp1, l, state.h[jp1], wave; qdisp=qdisp_jp1)
+        lwave!(state, config, jp1, l, state.h[jp1], wave; qdisp=qdisp_jp1, hrms_j=state.hrms[jp1])
         dbreak!(state, config, jp1, l, state.hrms[jp1], state.h[jp1], state.wt[jp1])
         # Final vegetation dissipation (IVEG=3) at the converged state
         if iveg == 3
@@ -1114,13 +1114,41 @@ function transform_waves!(state::CshoreState, config::CshoreConfig,
         # Wave nonlinearity: always store Ursell; compute Sk/As by chosen
         # method (1=Ruessink empirical, 2=Stokes 2nd-order zero-calibration).
         # Transport coupling is gated by options.iasym in sedtra!.
-        state.ursell[i] = ursell_number(state.hrms[i], state.wn[i], state.h[i])
+        # Note: use wkp_arr[i] (local wavenumber) — NOT wn[i] (Cg/Cp ratio).
+        state.ursell[i] = ursell_number(state.hrms[i], state.wkp_arr[i], state.h[i])
         sk, as_ = if config.options.iasym == 2
-            stokes2_skewness(state.wn[i], state.h[i], state.hrms[i])
+            stokes2_skewness(state.wkp_arr[i], state.h[i], state.hrms[i])
         else
             # Default (iasym=0 diagnostic OR iasym=1 transport): Ruessink
             ruessink_skewness_asymmetry(state.ursell[i])
         end
+
+        # ── Feature 3: biphase relaxation along profile ───────────────────────
+        # When biphase_relax_L > 0, the Ruessink equilibrium biphase β_eq(Ur)
+        # is not applied instantaneously; instead it relaxes spatially:
+        #   β[i] = β[i-1] + (β_eq[i] - β[i-1]) * dx / L_relax
+        # The amplitude B is taken from the equilibrium value at each node.
+        if config.biphase_relax_L > 0.0 && config.options.iasym == 1
+            ur_i   = state.ursell[i]
+            if ur_i > 0.0
+                # Extract equilibrium B and β from Ruessink
+                p1, p2, p3, p4, p5, p6 = 0.0, 0.857, -0.471, 0.297, 0.815, 0.672
+                B_eq   = p1 + (p2 - p1) / (1.0 + exp((p3 - log(ur_i)) / p4))
+                β_eq   = -π / 2.0 * (1.0 - tanh(p5 / ur_i^p6))
+                β_prev = i == 1 ? β_eq : state.biphase[i - 1]
+                α      = min(1.0, dx / config.biphase_relax_L)
+                β_i    = β_prev + α * (β_eq - β_prev)
+                state.biphase[i] = β_i
+                sk  = B_eq * cos(β_i)
+                as_ = B_eq * sin(β_i)
+            else
+                state.biphase[i] = 0.0
+            end
+        else
+            state.biphase[i] = config.options.iasym == 1 ?
+                atan(as_, sk) : 0.0   # store static biphase for diagnostics
+        end
+
         state.skewness[i]  = sk
         state.asymmetry[i] = as_
         if iangle == 1

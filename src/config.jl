@@ -86,6 +86,13 @@ Base.@kwdef struct OptionFlags
                             # most-offshore valid cell. Compatible with ITIDE=1 (which then
                             # only handles SWL-rate forcing). Requires IANGLE=1 and a
                             # CurrentInput passed via `current=`.
+    inl_dispersion::Int = 0 # 0 = linear dispersion (default);
+                            # 1 = Kirby & Dalrymple (1986) finite-amplitude
+                            #     correction to k: ω²=g·k·tanh(kh)·[1+(ka)²·f(kh)]
+                            #     where f(kh)=(8+cosh(4kh)-2tanh²(kh))/(8sinh⁴(kh)).
+                            #     Gives longer wavelength (k_nl < k_lin) → larger Ursell,
+                            #     stronger Sk/As, and shifts the steepness-based breaking
+                            #     criterion toward the physically correct location.
     iskew_spatial::Int = 0  # 0 = global facSK / facAS scalars (default);
                             # 1 = Ursell-weighted local coupling: the skewness/asymmetry
                             #     contribution is modulated by tanh(Ur / ur_sk_ref), so
@@ -1289,6 +1296,24 @@ Base.@kwdef struct CshoreConfig
     # ur_sk_ref ≈ 0.2 gives half-weight at moderate shoaling nonlinearity
     # (kh ~ 0.8); increase to extend coupling further offshore.
     ur_sk_ref::Float64 = 0.20
+    # ── Wave nonlinearity — breaking crest-height correction ──────────────────
+    # When alpha_sk > 0, the maximum breaker height hm is reduced by the local
+    # wave skewness before computing the breaking fraction:
+    #   hm_eff = hm / (1 + alpha_sk · max(0, Sk))
+    # A skewed wave has a higher crest than Hrms/2 implies, so it breaks at
+    # lower Hrms. Typical literature values: 0.0 (off) to ~0.5.
+    # Only active when iasym ≥ 1 (Sk computed from Ruessink or Stokes).
+    alpha_sk::Float64 = 0.0
+    # ── Wave nonlinearity — biphase relaxation along profile ──────────────────
+    # When biphase_relax_L > 0, the Ruessink (2012) biphase β is not applied
+    # instantaneously from the local Ursell number, but instead evolves along
+    # the cross-shore profile with a spatial relaxation length L_relax (m):
+    #   dβ/dx = (β_eq(Ur) - β) / L_relax
+    # This captures the spatial lag between the nonlinear wave shape and the
+    # local depth — waves stay asymmetric past the breakpoint and only relax
+    # to the equilibrium skewed state over O(L_relax). Typical: 50–200 m.
+    # 0.0 = static Ruessink (default, original behaviour).
+    biphase_relax_L::Float64 = 0.0
     # Shields-regime-adaptive friction (IFRICTION_SPATIAL=1).
     # f_min     — grain-roughness friction factor (no bedforms); also used as
     #             the reference for Shields computation (breaks the fb2 circularity).
@@ -1357,6 +1382,15 @@ function validate(c::CshoreConfig)
         "iwind must be 0 or 1 (got $(c.options.iwind))"))
     c.options.iasym in (0, 1, 2) || throw(ArgumentError(
         "iasym must be 0, 1 (Ruessink 2012), or 2 (Stokes 2nd-order); got $(c.options.iasym)"))
+    c.options.inl_dispersion in (0, 1) || throw(ArgumentError(
+        "inl_dispersion must be 0 (linear) or 1 (Kirby-Dalrymple nonlinear); got $(c.options.inl_dispersion)"))
+    c.alpha_sk >= 0.0 || throw(ArgumentError(
+        "alpha_sk must be ≥ 0; got $(c.alpha_sk)"))
+    c.biphase_relax_L >= 0.0 || throw(ArgumentError(
+        "biphase_relax_L must be ≥ 0 (0 = static Ruessink); got $(c.biphase_relax_L)"))
+    if c.alpha_sk > 0.0 && c.options.iasym == 0
+        @warn "alpha_sk=$(c.alpha_sk) has no effect when iasym=0 (skewness not computed)"
+    end
     0.0 ≤ c.breaker_delay ≤ 1.0 || throw(ArgumentError(
         "breaker_delay must be in [0.0, 1.0], got $(c.breaker_delay)"))
     c.options.infilt in (0, 1) || throw(ArgumentError(

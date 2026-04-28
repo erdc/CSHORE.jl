@@ -45,9 +45,10 @@ mutable struct CshoreState
     sigsta::Vector{Float64}
 
     # ----- /LINEAR/ linear wave + /PERIOD/ -----
-    wkp::Float64                 # offshore wavenumber (scalar)
+    wkp::Float64                 # offshore wavenumber (scalar; updated each node by lwave!)
     cp::Vector{Float64}          # (nn,) phase speed
     wn::Vector{Float64}          # (nn,) Cg/Cp
+    wkp_arr::Vector{Float64}     # (nn,) local wavenumber k at each node (stored in lwave!)
     wt::Vector{Float64}          # (nn,) local wave period per node (usually = tp)
     stheta::Vector{Float64}      # sin(theta)
     ctheta::Vector{Float64}      # cos(theta)
@@ -72,6 +73,7 @@ mutable struct CshoreState
     ursell::Vector{Float64}     # (nn,) dimensionless
     skewness::Vector{Float64}   # (nn,) Sk in [-0.86, 0.86]
     asymmetry::Vector{Float64}  # (nn,) As in [-0.86, 0.86]
+    biphase::Vector{Float64}    # (nn,) evolved biphase β (rad); = static Ruessink when biphase_relax_L=0
 
     # ----- /CRSMOM/ + /LOGMOM/ + /ENERGY/ -----
     sxxsta::Vector{Float64}; tbxsta::Vector{Float64}
@@ -319,7 +321,7 @@ function initialize_state(config::CshoreConfig)
         zeros_nn(), zeros_nn(), zeros_nn(), zeros_nn(), zeros_nn(),
 
         # LINEAR + PERIOD
-        0.0, zeros_nn(), zeros_nn(), zeros_nn(),
+        0.0, zeros_nn(), zeros_nn(), zeros_nn(), zeros_nn(),
         zeros_nn(), zeros_nn(),
         0.0, 0.0, 0.0, 0.0, 0.0, 0.0,
 
@@ -329,8 +331,8 @@ function initialize_state(config::CshoreConfig)
         # WBREAK
         zeros_nn(), zeros_nn(), zeros_nn(),
 
-        # Wave nonlinearity (Ursell, skewness, asymmetry)
-        zeros_nn(), zeros_nn(), zeros_nn(),
+        # Wave nonlinearity (Ursell, skewness, asymmetry, biphase)
+        zeros_nn(), zeros_nn(), zeros_nn(), zeros_nn(),
 
         # CRSMOM/LOGMOM/ENERGY/VEGDISS
         zeros_nn(), zeros_nn(), zeros_nn(), zeros_nn(),
