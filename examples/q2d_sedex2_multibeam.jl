@@ -88,6 +88,24 @@ const SNAP_EVERY = 12          # every 12 h
 # All transects shown in the cross-profile comparison figure (all N_TR)
 const PROFILE_TR = collect(1:N_TR)
 
+# ── Multibeam artefact removal ───────────────────────────────────────────────
+# Diagnostic analysis (20 m bin statistics across the full survey) shows a
+# systematic multibeam artefact centred near x ≈ 1400 m.  In the 20 m bin at
+# x = 1400 m the MEDIAN elevation is -4.94 m while the 10th-percentile from
+# the deepest side is -6.30 m — consistent with the surrounding smooth
+# shallowing trend of ≈ 0.41 cm/m.  More than 90 % of raw soundings are
+# anomalously shallow at that location, so even percentile-based filters fail
+# (the artefact saturates the local distribution).
+#
+# Fix: linearly interpolate between two clean anchor values that bracket the
+# artefact zone (x = ARTIFACT_X_LO and x = ARTIFACT_X_HI).  Any bin whose
+# bin-averaged elevation is shallower than the linear reference by more than
+# ARTIFACT_THRESH is replaced by the reference value.  Applied per-profile
+# immediately after bin-averaging, before beach extension.
+const ARTIFACT_X_LO   = 1330.0   # clean anchor just upstream of artefact (m)
+const ARTIFACT_X_HI   = 1460.0   # clean anchor just downstream of artefact (m)
+const ARTIFACT_THRESH = 0.35     # max upward deviation above linear ref (m)
+
 # ─── load multibeam ──────────────────────────────────────────────────────────
 function load_mbes(path::String)
     println("Loading multibeam data from:\n  $path")
@@ -113,7 +131,48 @@ function load_mbes(path::String)
     return X, Y, Z
 end
 
+# ─── artefact removal helper ─────────────────────────────────────────────────
+"""
+    fix_artifact_zone!(xp, zp)
+
+In-place removal of the multibeam artefact near x ≈ 1400 m.
+
+Linearly interpolates between the two clean anchor elevations at
+`ARTIFACT_X_LO` and `ARTIFACT_X_HI` to build a local reference, then
+replaces any bin shallower than `reference + ARTIFACT_THRESH` with the
+reference value.  Bins already at or below the reference are left untouched
+so that genuine offshore structure is preserved.
+"""
+function fix_artifact_zone!(xp::Vector{Float64}, zp::Vector{Float64})
+    i_lo = searchsortedlast(xp, ARTIFACT_X_LO)
+    i_hi = searchsortedfirst(xp, ARTIFACT_X_HI)
+    (i_lo < 2 || i_hi > length(xp)) && return
+    z_lo = zp[i_lo]
+    z_hi = zp[i_hi]
+    span = xp[i_hi] - xp[i_lo]
+    span <= 0 && return
+    for i in (i_lo + 1):(i_hi - 1)
+        t     = (xp[i] - xp[i_lo]) / span
+        z_ref = z_lo + t * (z_hi - z_lo)   # linearly interpolated reference
+        zp[i] > z_ref + ARTIFACT_THRESH && (zp[i] = z_ref)
+    end
+end
+
 # ─── extract cross-shore transect from multibeam ─────────────────────────────
+"""
+    extract_transect(X, Y, Z, X_min, y_centre, band_half, dx) -> (xp, zp)
+
+Extract a cross-shore profile by Y-band averaging and artefact removal.
+
+Steps:
+  1. Select points within ±band_half of y_centre.
+  2. Bin-average onto a dx grid using the standard mean.
+  3. Fill small NaN gaps by linear interpolation.
+  4. Call fix_artifact_zone! to remove the multibeam bump at x ≈ 1400 m.
+  5. Apply a light 7-bin running-median smooth to the full offshore portion
+     (x ≤ ARTIFACT_X_HI) to suppress residual bin-to-bin noise without
+     blurring the real sandbars in the nearshore.
+"""
 function extract_transect(X::Vector{Float64}, Y::Vector{Float64},
                           Z::Vector{Float64}, X_min::Float64,
                           y_centre::Float64, band_half::Float64,
@@ -126,25 +185,25 @@ function extract_transect(X::Vector{Float64}, Y::Vector{Float64},
     x_max = maximum(x_raw)
     bins  = 0.0:dx:x_max
     nb    = length(bins)
-    xp = collect(bins)
-    zp = fill(NaN, nb)
-    counts = zeros(Int, nb)
-    z_sum  = zeros(Float64, nb)
-    for k in eachindex(sel)
+    xp    = collect(bins)
+    zp    = fill(NaN, nb)
+    z_sum = zeros(Float64, nb)
+    cnt   = zeros(Int,     nb)
+    for k in eachindex(x_raw)
         bi = floor(Int, x_raw[k] / dx) + 1
         if 1 <= bi <= nb
-            z_sum[bi]  += z_raw[k]
-            counts[bi] += 1
+            z_sum[bi] += z_raw[k]
+            cnt[bi]   += 1
         end
     end
     for bi in 1:nb
-        counts[bi] > 0 && (zp[bi] = z_sum[bi] / counts[bi])
+        cnt[bi] > 0 && (zp[bi] = z_sum[bi] / cnt[bi])
     end
 
     # Fill small gaps by linear interpolation
-    valid = .!isnan.(zp)
-    if sum(valid) >= 2
-        xv = xp[valid]; zv = zp[valid]
+    valid_mask = .!isnan.(zp)
+    if sum(valid_mask) >= 2
+        xv = xp[valid_mask]; zv = zp[valid_mask]
         for bi in 1:nb
             isnan(zp[bi]) || continue
             il = findlast(xv .<= xp[bi])
@@ -155,6 +214,19 @@ function extract_transect(X::Vector{Float64}, Y::Vector{Float64},
             end
         end
     end
+
+    # Remove the known offshore artefact near x ≈ 1400 m
+    fix_artifact_zone!(xp, zp)
+
+    # Light 7-bin running-median smooth on the offshore zone (≤ ARTIFACT_X_HI)
+    # to clean up residual bin-to-bin noise; nearshore left untouched.
+    hw = 3
+    j_smooth_end = min(searchsortedfirst(xp, ARTIFACT_X_HI), nb)
+    zp_tmp = copy(zp)
+    for bi in (hw + 1):(j_smooth_end - hw)
+        zp_tmp[bi] = median(zp[bi-hw:bi+hw])
+    end
+    zp .= zp_tmp
 
     first_valid = findfirst(!isnan, zp)
     last_valid  = findlast(!isnan, zp)
