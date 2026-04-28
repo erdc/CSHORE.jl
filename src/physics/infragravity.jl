@@ -95,23 +95,46 @@ function compute_ig_field!(state::CshoreState, config::CshoreConfig,
     end
 
     # Reference offshore depth at j=1 (used for Green's-law shoaling).
-    # Use the still-water depth at the seaward node (swldep includes setup).
+    # Use the total water depth (including setup) at the seaward node.
     h0 = max(state.h[1], 0.01)
 
+    # Still-water shoreline node: first node above SWL.
+    # state.h[j] = 0 for j ≥ jswl (dry nodes).  Beyond jswl, we use the BDJ
+    # swash depth state.hwd[j] — which is the time-averaged water depth during
+    # swash occupation — as the physically meaningful depth for the IG
+    # saturation cap and orbital velocity.  This is the only reliable depth
+    # estimate in the swash zone; state.h[j] = 0 there and would force the
+    # saturation limit to gamma_ig × 0.01 m = 0.003 m (physically wrong).
+    jswl_l = state.jswl[l]   # first dry node (zb > SWL)
+
     # ── Layer 1: algebraic Green's law shoaling + saturation cap ─────────────
+    # Wet zone (j ≤ jswl): use state.h[j] (wave setup + SWL depth).
+    # Swash zone (j > jswl): shoaling continues from the last wet-zone value
+    # but the saturation cap and orbital velocity use state.hwd[j] (BDJ
+    # swash depth), which is only available after overtopping_rate! has run.
     @inbounds for j in 1:jmax_l
-        hj = max(state.h[j], 0.01)
+        # Choose depth: wave-field depth in wet zone, swash depth in dry zone.
+        # hwd[j] > 0 only in the active swash (jwd:jdry); outside it is 0.
+        h_wave  = state.h[j]
+        h_swash = state.hwd[j]
+        hj = if j < jswl_l || h_wave > h_swash
+            max(h_wave, 0.01)
+        else
+            # Swash zone: prefer hwd when it gives a physical depth estimate.
+            # Floor at hwdmin so we don't divide by zero or saturate trivially.
+            max(h_swash, 0.001)
+        end
 
         # Green's law: E ∝ h^{-1/2} → H ∝ h^{-1/4}
         hrms_ig_j = hrms_ig_0 * (h0 / hj)^0.25
 
-        # Saturation cap: IG cannot exceed gamma_ig * local depth
+        # Saturation cap: IG cannot exceed gamma_ig × local depth
         hrms_ig_j = min(hrms_ig_j, ig.gamma_ig * hj)
 
         state.hrms_ig[j] = hrms_ig_j
     end
 
-    # Zero dry nodes (j > jmax_l)
+    # Zero beyond the profile
     @inbounds for j in (jmax_l + 1):nn
         state.hrms_ig[j] = 0.0
     end
@@ -124,8 +147,16 @@ function compute_ig_field!(state::CshoreState, config::CshoreConfig,
     # ── Compute ustd_ig from hrms_ig ─────────────────────────────────────────
     # Shallow-water orbital velocity: u_rms = H_rms · sqrt(g/h) / 2
     # (derived from U_rms = H_rms · c / (2h) with c = sqrt(g·h))
+    # Use the same depth selection as above so that orbital velocity is
+    # consistent with the IG height (no depth mismatch between hrms_ig and hj).
     @inbounds for j in 1:jmax_l
-        hj = max(state.h[j], 0.01)
+        h_wave  = state.h[j]
+        h_swash = state.hwd[j]
+        hj = if j < jswl_l || h_wave > h_swash
+            max(h_wave, 0.01)
+        else
+            max(h_swash, 0.001)
+        end
         state.ustd_ig[j] = 0.5 * state.hrms_ig[j] * sqrt(GRAV / hj)
     end
     @inbounds for j in (jmax_l + 1):nn

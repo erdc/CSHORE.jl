@@ -304,7 +304,18 @@ function sedtra!(state::CshoreState, config::CshoreConfig, l::Int;
 
                 slope_fac = sqrt(1.0 + state.bslope[j, l]^2)
                 vswd[j] = vbf * pswd[j] * slope_fac
-                qbxwd[j] = blds_k * pbwd[j] * state.gslope[j] * state.ustd[j]^3
+
+                # Swash bedload orbital velocity: state.ustd[j] is already
+                # ustdwd[j] here (blended in by tranwd! before sedtra! runs).
+                # Add IG orbital velocity in quadrature when IgConfig is active,
+                # consistent with the wet-zone augmentation in _transport_kernel.
+                ustd_sw_j = state.ustd[j]
+                ustd_swash_j = if config.ig !== nothing && config.ig.ustd_ig_in_transport
+                    sqrt(ustd_sw_j * ustd_sw_j + state.ustd_ig[j] * state.ustd_ig[j])
+                else
+                    ustd_sw_j
+                end
+                qbxwd[j] = blds_k * pbwd[j] * state.gslope[j] * ustd_swash_j^3
 
                 # Force swash values to match wet-zone values at the jwd transition.
                 if j == jwd
