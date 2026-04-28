@@ -252,8 +252,12 @@ function run_jetty_demo()
     qby_mat   = hcat(qby_all...)'   |> collect   # (n_snaps, N)
     dzb_mat   = hcat(dzb_surf_all...)' |> collect # (n_snaps, N)
 
-    # Shoreline CHANGE: Δx_sl = x_sl(t) − x_sl(0)
-    dx_sl_mat = x_sl_mat .- reshape(x_sl0, 1, N)  # (n_snaps, N)
+    # Shoreline CHANGE in CSHORE coords (x increases landward, offshore boundary = x=0).
+    # Positive raw Δx_sl = landward retreat (erosion).
+    # We flip sign so that Δx_sl_plot > 0 = seaward advance (accretion), matching
+    # the standard coastal-engineering convention.
+    dx_sl_raw = x_sl_mat .- reshape(x_sl0, 1, N)  # raw: +ve = landward
+    dx_sl_mat = -dx_sl_raw                           # plot: +ve = seaward (accretion)
 
     t_days_snaps = snap_times ./ 86400.0
     y_km = y ./ 1000.0
@@ -261,7 +265,7 @@ function run_jetty_demo()
     jetty_y_km = y[I_JETTY] / 1000.0   # y coordinate of jetty in km
 
     # ── Diagnostics ──────────────────────────────────────────────────────────
-    println("\nFinal shoreline change (last snapshot):")
+    println("\nFinal shoreline change (last snapshot, +ve = seaward / accretion):")
     for i in [I_JETTY-2, I_JETTY-1, I_JETTY, I_JETTY+1, I_JETTY+2]
         1 <= i <= N || continue
         side = i <= I_JETTY ? "updrift " : "downdrift"
@@ -398,7 +402,7 @@ function run_jetty_demo()
         colormap   = :RdBu,
         colorrange = (-dx_max, dx_max),
     )
-    Colorbar(fig_hov[1, 2], hm; label="Δx_sl (m)", width=15)
+    Colorbar(fig_hov[1, 2], hm; label="Δx_sl (m)  [+ve = seaward]", width=15)
 
     # Jetty line
     vlines!(ax_hov, [jetty_y_km];
@@ -416,9 +420,9 @@ function run_jetty_demo()
     println("\n" * "=" ^ 72)
     println("Summary of jetty effect at end of simulation:")
     println("  Updrift accretion  (transect $I_JETTY,   y=$(y[I_JETTY]) m):   " *
-            @sprintf("Δx_sl = %+.2f m", dx_sl_mat[end, I_JETTY]))
+            @sprintf("Δx_sl = %+.2f m  (+ve = seaward)", dx_sl_mat[end, I_JETTY]))
     println("  Downdrift erosion  (transect $(I_JETTY+1), y=$(y[I_JETTY+1]) m): " *
-            @sprintf("Δx_sl = %+.2f m", dx_sl_mat[end, I_JETTY+1]))
+            @sprintf("Δx_sl = %+.2f m  (-ve = landward)", dx_sl_mat[end, I_JETTY+1]))
     println("  Max accretion anywhere: " *
             @sprintf("%+.2f m", maximum(dx_sl_mat[end, :])))
     println("  Max erosion anywhere:   " *

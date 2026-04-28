@@ -203,6 +203,20 @@ function add_beach_topography(xp::Vector{Float64}, zp::Vector{Float64},
     return vcat(xp, append_x), vcat(zp, append_z)
 end
 
+# ─── surf-zone node helper ───────────────────────────────────────────────────
+"""
+    surf_zone_node(m, z_target=-1.5) -> Int
+
+Return the cross-shore node index nearest to `z_target` m elevation.
+Used to pick a representative inner-surf node for Qby measurements, since
+mid-profile depth (~-6 m) has essentially zero sediment flux.
+"""
+function surf_zone_node(m::CshoreBMI, z_target::Float64=-1.5)::Int
+    nn = m.state.jmax[1]
+    zb_col = [m.state.zb[j, 1] for j in 1:nn]
+    return argmin(abs.(zb_col .- z_target))
+end
+
 # ─── shoreline helper ────────────────────────────────────────────────────────
 function shoreline_x(m::CshoreBMI)::Float64
     jsl = m.state.jswl[1]
@@ -320,15 +334,24 @@ function run_mbes_q2d()
     t_hist   = Vector{Float64}(undef, n_snap)
 
     snap_idx = Dict(s => i for (i, s) in enumerate(snaps_at))
+    # Find surf-zone nodes (near z=-1.5 m = inner surf zone) once at initialization
+    j_surf = [surf_zone_node(m, -1.5) for m in transects]
+    println("Surf-zone node depths:")
+    for i in 1:N_TR
+        j = j_surf[i]
+        @printf("  TR %2d: j=%d  x=%.1f m  z=%.2f m\n",
+                i, j, transects[i].state.xb[j], transects[i].state.zb[j,1])
+    end
 
     function record!(itime)
         si = snap_idx[itime]
         for i in 1:N_TR
             xsl_hist[i, si] = shoreline_x(transects[i])
             m  = transects[i]
-            nn = m.state.jmax[1]
             bmi_compute_qby_total!(m)
-            qby_hist[i, si] = m.state.qby_total[clamp(nn ÷ 2, 1, nn)]
+            # Use surf-zone node for representative Qby (not mid-profile deep water)
+            j = min(j_surf[i], m.state.jmax[1])
+            qby_hist[i, si] = m.state.qby_total[j]
         end
         t_hist[si] = itime == 0 ? 0.0 : T_BC[itime + 1]
     end
@@ -354,7 +377,8 @@ end
 # ─── run ─────────────────────────────────────────────────────────────────────
 y_pos, xsl0, xsl_hist, qby_hist, t_hist, profiles = run_mbes_q2d()
 
-dxsl   = xsl_hist .- xsl0
+dxsl_raw = xsl_hist .- xsl0   # CSHORE coords: +ve = landward (erosion)
+dxsl     = -dxsl_raw           # flipped: +ve = seaward (accretion)
 t_day  = t_hist ./ 86400.0
 y_km   = y_pos ./ 1e3
 n_snap = length(t_hist)

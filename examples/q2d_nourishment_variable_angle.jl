@@ -193,14 +193,18 @@ end
 y_pos, xsl0, xsl_hist, qby_hist, theta_hist, t_hist, y_nourish =
     run_sim()
 
-dxsl   = xsl_hist .- xsl0
+# CSHORE convention: x=0 at offshore, x increases landward.
+# Seaward advance (accretion) → x_sl decreases → raw dxsl < 0.
+# We negate for plotting so +ve = seaward (accretion), matching coastal convention.
+dxsl_raw = xsl_hist .- xsl0   # raw: +ve = landward retreat
+dxsl     = -dxsl_raw           # plot: +ve = seaward advance (accretion)
 t_day  = t_hist ./ 86400.0
 y_km   = y_pos ./ 1e3
 n_snap = length(t_hist)
 
 println("\nFinal shoreline change:")
-println("  min Δx_sl = $(round(minimum(dxsl[:,end]);digits=2)) m")
-println("  max Δx_sl = $(round(maximum(dxsl[:,end]);digits=2)) m")
+println("  min Δx_sl = $(round(minimum(dxsl[:,end]);digits=2)) m  (−ve = erosion)")
+println("  max Δx_sl = $(round(maximum(dxsl[:,end]);digits=2)) m  (+ve = accretion)")
 
 # ─── Volume balance plot ──────────────────────────────────────────────────────
 println("Saving volume balance …")

@@ -170,12 +170,17 @@ end
 # ─── main ────────────────────────────────────────────────────────────────────
 y_pos, xsl0, xsl_hist, qby_hist, t_hist = run_q2d()
 
-dxsl  = xsl_hist .- xsl0       # change relative to initial
+dxsl  = xsl_hist .- xsl0       # change relative to initial (CSHORE coords: +ve = landward)
+# Note: in CSHORE, x=0 is the offshore boundary and x increases onshore.
+# So seaward advance (accretion) gives NEGATIVE dxsl; landward retreat (erosion) gives POSITIVE.
+# For plotting we negate so that: +ve = seaward/accretion (blue), -ve = erosion (red).
+dxsl_plot = -dxsl   # sign-flipped for intuitive coastal-engineering convention
 t_day = t_hist ./ 86400.0
 n_snap = length(t_hist)
 
-println("\nFinal Δx_sl: min=$(round(minimum(dxsl[:,end]),digits=2)) m, " *
-        "max=$(round(maximum(dxsl[:,end]),digits=2)) m")
+println("\nFinal shoreline change:")
+println("  min = $(round(minimum(dxsl_plot[:,end]),digits=2)) m  (−ve = erosion)")
+println("  max = $(round(maximum(dxsl_plot[:,end]),digits=2)) m  (+ve = accretion)")
 
 # ─── Hovmöller (static) ──────────────────────────────────────────────────────
 println("Saving Hovmöller …")
@@ -183,12 +188,12 @@ fig_h = Figure(size=(760, 420), fontsize=13)
 ax_h  = Axis(fig_h[1, 1];
     xlabel = "Alongshore position y (km)",
     ylabel = "Time (days)",
-    title  = "Shoreline change Δx_sl (m)  [+ve = seaward]",
+    title  = "Shoreline change (m)  [blue = accretion, red = erosion]",
 )
-clim  = max(maximum(abs.(dxsl)), 0.1)
-hm    = heatmap!(ax_h, y_pos ./ 1e3, t_day, dxsl';
+clim  = max(maximum(abs.(dxsl_plot)), 0.1)
+hm    = heatmap!(ax_h, y_pos ./ 1e3, t_day, dxsl_plot';
     colormap=:RdBu, colorrange=(-clim, clim))
-Colorbar(fig_h[1, 2], hm; label="Δx_sl (m)")
+Colorbar(fig_h[1, 2], hm; label="Δx_sl (m)  [+ve = seaward]")
 vlines!(ax_h, [Y_NOURISH / 1e3]; color=:black, linestyle=:dash,
         linewidth=1.5, label="Nourishment centre")
 axislegend(ax_h; position=:rt, framevisible=false)
