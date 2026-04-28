@@ -85,8 +85,8 @@ const N_BC      = floor(Int, DAYS * 24 / DT_BC_H) + 1
 const T_BC      = collect(range(0.0, DAYS * 86400.0; length=N_BC))
 const SNAP_EVERY = 12          # every 12 h
 
-# Transects highlighted in the cross-profile comparison figure
-const PROFILE_TR = [2, 4, 7, 9]   # 1-based indices into 1:N_TR
+# All transects shown in the cross-profile comparison figure (all N_TR)
+const PROFILE_TR = collect(1:N_TR)
 
 # ─── load multibeam ──────────────────────────────────────────────────────────
 function load_mbes(path::String)
@@ -438,67 +438,71 @@ ch_path = joinpath(@__DIR__, "q2d_mbes_coupling_hovmoller.png")
 save(ch_path, fig_ch; px_per_unit=2)
 println("  → $ch_path")
 
-# ─── Figure 3: Cross-shore profile comparison (4 selected transects) ─────────
+# ─── Figure 3: Cross-shore profile comparison (all transects) ────────────────
 println("Saving cross-shore profile comparison …")
-fig_p = Figure(size=(1300, 900), fontsize=13)
+n_profile_tr = length(PROFILE_TR)
+n_cols_p     = 2
+n_rows_p     = ceil(Int, n_profile_tr / n_cols_p)
+fig_p = Figure(size=(1400, n_rows_p * 260 + 60), fontsize=12)
 
-Label(fig_p[0, 1:2],
-    "Cross-shore profile evolution: Q2D (coupled) vs 1D (uncoupled)  — 30-day run  |  θ = $(THETA_DEG)°  Hrms = $(HRMS0) m";
+Label(fig_p[0, 1:n_cols_p],
+    "Cross-shore profile evolution: Q2D (coupled) vs 1D (uncoupled)  — $(DAYS)-day run" *
+    "  |  θ = $(THETA_DEG)°  Hrms = $(HRMS0) m";
     fontsize=14, font=:bold, halign=:center)
 
+# Global elevation range across all profiles (full depth to dune top)
+z_all = vcat([vcat(profiles[i][2], zb_q2d_final[i], zb_1d_final[i])
+              for i in PROFILE_TR]...)
+z_lo = max(floor(minimum(z_all) - 0.5), -14.0)
+z_hi = min(ceil(maximum(z_all)  + 0.5),  5.5)
+
 for (panel_i, tr_i) in enumerate(PROFILE_TR)
-    row = (panel_i - 1) ÷ 2 + 1
-    col = (panel_i - 1) % 2 + 1
+    row = (panel_i - 1) ÷ n_cols_p + 1
+    col = (panel_i - 1) % n_cols_p + 1
 
     xp_init, zp_init = profiles[tr_i]
-    jmax_q2d = length(zb_q2d_final[tr_i])
-    jmax_1d  = length(zb_1d_final[tr_i])
-    # Common x array: use initial profile x (same spacing)
-    jmax_common = min(length(xp_init), jmax_q2d, jmax_1d)
+    jmax_common = min(length(xp_init), length(zb_q2d_final[tr_i]),
+                      length(zb_1d_final[tr_i]))
     xp = xp_init[1:jmax_common]
     zi = zp_init[1:jmax_common]
     zq = zb_q2d_final[tr_i][1:jmax_common]
     zl = zb_1d_final[tr_i][1:jmax_common]
-
-    # Zoom to inner shelf + surf zone (last 1200 m of profile)
-    zoom_width = min(1200.0, xp[end] - xp[1])
-    x_zoom_lo  = xp[end] - zoom_width
-    mask = xp .>= x_zoom_lo
-    xz = xp[mask]; zi_z = zi[mask]; zq_z = zq[mask]; zl_z = zl[mask]
+    # Full profile — no zoom crop
 
     ax = Axis(fig_p[row, col];
-        xlabel = "Cross-shore distance (m)",
+        xlabel = "Cross-shore distance (m)  [0 = offshore]",
         ylabel = "Elevation (m NAVD88)",
-        title  = "Transect $tr_i  (y = $(round(y_pos[tr_i]/1e3;digits=2)) km)",
-        limits = (nothing, nothing, -4.5, 5.0),
+        title  = "Transect $tr_i  (y = $(round(y_pos[tr_i];digits=0)) m)",
+        limits = (xp[1], xp[end], z_lo, z_hi),
     )
 
-    # Sub-aqueous fill (initial profile below SWL)
-    band!(ax, xz, fill(-4.5, length(xz)), min.(zi_z, 0.0);
-          color=(:lightblue, 0.30))
+    # Ocean fill below initial profile
+    band!(ax, xp, fill(z_lo, length(xp)), min.(zi, 0.0);
+          color=(:lightblue, 0.25))
     # SWL reference
-    hlines!(ax, [0.0]; color=(:steelblue, 0.5), linestyle=:dash, linewidth=1)
+    hlines!(ax, [0.0]; color=(:steelblue, 0.45), linestyle=:dash, linewidth=1)
 
     # Initial profile
-    lines!(ax, xz, zi_z;   color=(:gray40, 0.80), linewidth=2.0, label="Initial")
+    lines!(ax, xp, zi; color=(:gray35, 0.80), linewidth=1.8, label="Initial")
     # 1D final
-    lines!(ax, xz, zl_z;   color=:steelblue,      linewidth=2.0, linestyle=:dash,
+    lines!(ax, xp, zl; color=:steelblue, linewidth=2.0, linestyle=:dash,
            label="1D (uncoupled)")
     # Q2D final
-    lines!(ax, xz, zq_z;   color=:crimson,         linewidth=2.5, label="Q2D (coupled)")
+    lines!(ax, xp, zq; color=:crimson, linewidth=2.5, label="Q2D (coupled)")
 
-    # Shade region between Q2D and 1D (coupling signal in bed elevation)
-    band!(ax, xz, zl_z, zq_z; color=(:gold, 0.35))
+    # Gold shading between Q2D and 1D (bed-level coupling signal)
+    band!(ax, xp, zl, zq; color=(:gold, 0.40))
 
-    # Annotate shoreline difference
+    # Annotate coupling effect at shoreline
     Δxsl = dxsl_q2d[tr_i, end] - dxsl_1d[tr_i, end]
     sign_str = Δxsl >= 0 ? "+" : ""
-    text!(ax, xz[end] - 20, 4.2;
-          text="ΔΔx_sl = $(sign_str)$(round(Δxsl;digits=1)) m\n(Q2D − 1D)",
-          fontsize=10, align=(:right,:top), color=:darkorange)
+    text!(ax, xp[end] * 0.97, z_hi - 0.3;
+          text="ΔΔx_sl = $(sign_str)$(round(Δxsl;digits=1)) m",
+          fontsize=10, align=(:right,:top), color=:darkorange, font=:bold)
 
-    axislegend(ax; position=:lb, framevisible=true, framecolor=:gray80,
-               patchsize=(18,4), rowgap=2)
+    panel_i == 1 && axislegend(ax; position=:lb, framevisible=true,
+                                framecolor=:gray80, patchsize=(18,4), rowgap=2,
+                                fontsize=10)
 end
 
 cp_path = joinpath(@__DIR__, "q2d_mbes_coupling_profiles.png")
