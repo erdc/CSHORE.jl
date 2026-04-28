@@ -191,61 +191,102 @@ function _read_qby_total!(Qby::Matrix{Float64}, grid::TransectGrid)
 end
 
 """
-    _longshore_exner!(dzb, Qby, grid, dt_couple, itime) -> dzb
+    _resolve_lsbc(bc_val, itime) -> Float64
 
-Compute the y-direction bed-level change `dzb[j,i]` (m) from the divergence of
-the longshore flux `Qby[j,i]` (m²/s) over a coupling step of `dt_couple` (s).
+Return the scalar BC value at window `itime` for a lateral boundary condition
+that may be `NaN` (open boundary), a constant `Float64`, or a `Vector`.
+"""
+@inline function _resolve_lsbc(bc_val, itime::Int)
+    bc_val isa Vector && return Float64(bc_val[min(itime, length(bc_val))])
+    return Float64(bc_val)   # NaN → NaN, scalar → scalar
+end
 
-Uses central differences for interior transects; one-sided at boundaries.
-The lateral boundary conditions (prescribed supply or zero-gradient) are
-applied via the `grid.lsbc` struct.
+"""
+    _longshore_exner!(dzb, Qby, F, grid, dt_couple, itime) -> dzb
+
+Compute the y-direction bed-level change `dzb[j,i]` (m) using a **donor-cell
+(upwind) finite-volume** scheme.
+
+## Why upwind?
+
+The longshore Exner equation
+
+    (1−p) ∂zb/∂t = −∂Qby/∂y
+
+is a first-order hyperbolic PDE: information propagates in the direction of
+the longshore transport.  A central-difference stencil has a dispersion error
+that generates spurious oscillations when the flux is unidirectional, and is
+only marginally stable (requires artificial diffusion).  An upwind (donor-cell)
+scheme is unconditionally stable for the explicit step and free of spurious
+oscillations, at the cost of a small amount of numerical diffusion.
+
+## Donor-cell flux at the i+½ interface:
+
+    F[j, i+½] = Qby[j, i]   if Qby[j, i+½] > 0  (transport in +y direction)
+              = Qby[j, i+1]  if Qby[j, i+½] < 0  (transport in −y direction)
+
+The interface flux sign is estimated from the average of the two cell values:
+    Qby_face = 0.5*(Qby[j,i] + Qby[j,i+1])
+
+This is the standard **donor-cell upwind** method (equivalent to a first-order
+Godunov scheme with a Roe flux).
+
+## Sweep direction
+
+For a purely explicit update (fluxes from the previous step feed the current
+Δzb), the loop order over transects does not affect the result — each Δzb[j,i]
+depends only on the *old* flux values.  The user note is most relevant for:
+  - Semi-implicit or predictor-corrector updates (future extension).
+  - The order in which wave-angle updates propagate (handled by WaveAngleShoreline
+    mode, which can be called with a direction-dependent sweep).
 
 `itime` is the current BC-window index (1-based) used to index time-series BCs.
+`F` is a pre-allocated scratch vector of length N+1 for face fluxes (reused to
+avoid allocation per node).
 """
 function _longshore_exner!(dzb::Matrix{Float64}, Qby::Matrix{Float64},
+                           F::Vector{Float64},
                            grid::TransectGrid, dt_couple::Float64, itime::Int)
-    N        = length(grid.transects)
-    porosity = grid.porosity
-    sporo    = 1.0 - porosity
+    N     = length(grid.transects)
+    sporo = 1.0 - grid.porosity
 
-    for i in 1:N
-        m  = grid.transects[i]
-        nn = m.state.jmax[1]
+    # Resolve lateral BCs once (same for all cross-shore nodes at fixed itime)
+    Qby_left_bc  = _resolve_lsbc(grid.lsbc.Qby_left,  itime)
+    Qby_right_bc = _resolve_lsbc(grid.lsbc.Qby_right, itime)
 
-        # Resolve lateral BC fluxes (scalar or time-indexed vector)
-        function _resolve_lsbc(bc_val)
-            if bc_val isa Vector
-                return bc_val[min(itime, length(bc_val))]
-            elseif isnan(bc_val)
-                return NaN
-            else
-                return Float64(bc_val)
-            end
+    # Determine the max active nodes across all transects
+    nn_max = size(Qby, 1)
+
+    @inbounds for j in 1:nn_max
+        # ── Build face fluxes F[1..N+1] for this cross-shore row ─────────────
+        # Face i+½ lies between transect i and transect i+1.
+        # F[1]   = left  boundary flux (into transect 1 from the left)
+        # F[N+1] = right boundary flux (out of transect N to the right)
+
+        # Left boundary face (F[1]):
+        #   NaN lsbc → zero-gradient open boundary → F[1] = Qby[j,1]
+        #   Prescribed → F[1] = Qby_left_bc (supply entering from updrift)
+        F[1] = isnan(Qby_left_bc) ? Qby[j, 1] : Qby_left_bc
+
+        # Interior faces F[2..N] (between transects i and i+1):
+        for i in 1:(N-1)
+            Qface = 0.5 * (Qby[j, i] + Qby[j, i+1])   # interface-averaged flux
+            # Donor-cell: take value from upwind cell
+            F[i+1] = Qface >= 0.0 ? Qby[j, i] : Qby[j, i+1]
         end
-        Qby_left_bc  = _resolve_lsbc(grid.lsbc.Qby_left)
-        Qby_right_bc = _resolve_lsbc(grid.lsbc.Qby_right)
 
-        @inbounds for j in 1:nn
-            # Cross-shore node j: compute ∂Qby/∂y
-            Qij = Qby[j, i]
+        # Right boundary face (F[N+1]):
+        F[N+1] = isnan(Qby_right_bc) ? Qby[j, N] : Qby_right_bc
 
-            dQby_dy = if i == 1
-                # Left boundary
-                Q_right = Qby[j, 2]
-                Q_left  = isnan(Qby_left_bc) ? Qij : Qby_left_bc
-                (Q_right - Q_left) / (grid.dy_left[1] + grid.dy_right[1])
-            elseif i == N
-                # Right boundary
-                Q_left  = Qby[j, N-1]
-                Q_right = isnan(Qby_right_bc) ? Qij : Qby_right_bc
-                (Q_right - Q_left) / (grid.dy_left[N] + grid.dy_right[N])
-            else
-                # Interior: central difference over the asymmetric stencil
-                dy_total = grid.dy_left[i] + grid.dy_right[i]
-                (Qby[j, i+1] - Qby[j, i-1]) / dy_total
-            end
-
-            dzb[j, i] = -dt_couple * dQby_dy / sporo
+        # ── Apply Exner for each transect cell ────────────────────────────────
+        # dzb[j,i] = -dt * (F[i+1] - F[i]) / (sporo * dy_cell)
+        # dy_cell for cell i = half-distance to left + half-distance to right
+        #                     = dy_left[i] + dy_right[i]   (stored on grid)
+        for i in 1:N
+            nn_i = grid.transects[i].state.jmax[1]
+            j > nn_i && continue   # this transect is shorter; skip
+            dy_cell = grid.dy_left[i] + grid.dy_right[i]
+            dzb[j, i] = -dt_couple * (F[i+1] - F[i]) / (sporo * dy_cell)
         end
     end
     return dzb
@@ -350,6 +391,7 @@ function step_transect_grid!(grid::TransectGrid, itime::Int)
     # Scratch arrays (allocated once per step — cheap relative to physics)
     Qby = zeros(Float64, nn_max, N)
     dzb = zeros(Float64, nn_max, N)
+    F   = zeros(Float64, N + 1)    # face fluxes for upwind Exner
 
     # ── Step 1: parallel cross-shore physics ─────────────────────────────────
     Threads.@threads for i in 1:N
@@ -365,8 +407,8 @@ function step_transect_grid!(grid::TransectGrid, itime::Int)
     it  = min(m1.itime, length(bc.timebc) - 1)
     dt_couple = bc.timebc[it + 1] - bc.timebc[it]
 
-    # ── Step 3: y-Exner ──────────────────────────────────────────────────────
-    _longshore_exner!(dzb, Qby, grid, dt_couple, itime)
+    # ── Step 3: y-Exner (donor-cell upwind) ──────────────────────────────────
+    _longshore_exner!(dzb, Qby, F, grid, dt_couple, itime)
     _cfl_check(Qby, dzb, minimum(grid.dy_left), dt_couple)
 
     # ── Step 4: inject bed corrections ───────────────────────────────────────
