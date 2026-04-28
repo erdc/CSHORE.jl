@@ -50,6 +50,12 @@ Physics layers
    by wetdry!).  This equates the swash momentum drain (INFILT side) with
    the aquifer recharge source (groundwater side), conserving mass.
 
+   When GroundwaterConfig.rainfall_rate is set (m/s), a uniform vertical
+   recharge flux is added at every dry-backshore node (landward of the swash
+   runup limit).  During active rain, state.theta[j, l] is set to theta_sat
+   (or rainfall_wet_theta if specified), overriding Van Genuchten — rainfall
+   fully wets the surface and suppresses aeolian transport.
+
 4. Aeolian coupling:
    state.theta[j, l] is consumed by step_aeolian! as the local volumetric
    moisture M for the Belly-Johnson / Kawamura threshold modification.
@@ -123,14 +129,37 @@ function step_groundwater!(state::CshoreState, config::CshoreConfig,
         0.0
     end
 
-    # Build per-node source vector (m/s → recharge = q_src / nₑ in Boussinesq)
+    # ── Rainfall recharge (m/s) ───────────────────────────────────────────────
+    # Uniform rainfall applied over the dry backshore (j > jdry or j > jswl
+    # when no swash zone exists).  Positive recharge → raises the water table.
+    # The rain rate is independent of the swash infiltration pathway: it
+    # operates at the surface and enters the aquifer as vertical infiltration.
+    # CFL: rainfall rate is typically O(10⁻⁷–10⁻⁵) m/s, far below the
+    # hydraulic-diffusivity driven CFL, so it does not constrain dt_gw.
+    q_rain = gw.rainfall_rate !== nothing ? gw.rainfall_rate : 0.0
+
+    # ── Build per-node source vector ──────────────────────────────────────────
+    # gw_source[j] (m/s): vertical recharge flux entering node j.
+    # The Boussinesq solver divides by nₑ to convert flux → rate-of-table-rise.
+    # Two source types share the vector (additive):
+    #   (1) Swash zone infiltration (jwd:jdry)
+    #   (2) Rainfall recharge      (jdry+1:jmax_l, i.e. dry backshore)
     gw_source = zeros(Float64, jmax_l)   # allocation is cheap; jmax_l ~ O(100–1000)
+
+    # Swash infiltration over the wet-dry front
     if q_infilt_rate > 0.0 && jdry > jr && jwd > 0
         @inbounds for j in jwd:min(jdry, jmax_l)
-            # pwet[j] is the time-averaged wet probability at each swash node;
-            # hwd[j] gives the mean swash depth.  Product → mean infiltration head.
+            # pwet[j] is the time-averaged wet probability at each swash node.
             # Clamp to avoid negative source from numerical noise.
             gw_source[j] = q_infilt_rate * max(state.pwet[j], 0.0)
+        end
+    end
+
+    # Rainfall recharge over the dry backshore (landward of swash runup limit)
+    if q_rain > 0.0
+        j_rain_start = max(j_bc + 1, jdry + 1)   # start landward of swash
+        @inbounds for j in j_rain_start:jmax_l
+            gw_source[j] += q_rain   # additive in case swash zone overlaps
         end
     end
 
@@ -156,9 +185,26 @@ function step_groundwater!(state::CshoreState, config::CshoreConfig,
     end
 
     # ── Van Genuchten surface moisture ────────────────────────────────────────
+    # theta_wet_rain: surface moisture to assign at rain-covered nodes.
+    # Defaults to theta_sat (full saturation); can be overridden to model
+    # partial wetting from light rain events.
+    theta_rain = if q_rain > 0.0
+        gw.rainfall_wet_theta !== nothing ? gw.rainfall_wet_theta : gw.theta_sat
+    else
+        -1.0   # sentinel — never used
+    end
+
+    j_rain_start = max(j_bc + 1, jdry + 1)   # same threshold as recharge loop
+
     @inbounds for j in 1:jmax_l
-        h_to_table = state.zb[j, l] - eta[j]   # depth below surface to WT (m)
-        state.theta[j, l] = _van_genuchten(h_to_table, gw)
+        if q_rain > 0.0 && j >= j_rain_start
+            # Active rainfall: surface is wet regardless of water-table depth.
+            # This overrides Van Genuchten and suppresses aeolian transport.
+            state.theta[j, l] = theta_rain
+        else
+            h_to_table = state.zb[j, l] - eta[j]   # depth below surface to WT (m)
+            state.theta[j, l] = _van_genuchten(h_to_table, gw)
+        end
     end
     # Zero beyond the active profile
     @inbounds for j in (jmax_l + 1):size(state.theta, 1)

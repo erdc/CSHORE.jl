@@ -502,6 +502,20 @@ volumetric surface moisture, which feeds the aeolian transport threshold.
   When `nothing` and `infilt=0`, there is no swash source term (seaward BC only).
   Set explicitly only to override both (raises a validation warning with `infilt=1`).
 
+# Rainfall recharge
+- `rainfall_rate` : uniform rainfall intensity (m/s) applied over the entire
+  dry backshore (landward of the swash zone).  Positive values add recharge to
+  the Boussinesq equation at every dry-backshore node.  When active, surface
+  moisture is forced to `theta_sat` at all nodes receiving rain, overriding the
+  Van Genuchten calculation — rainfall fully wets the surface regardless of
+  water-table depth.  This suppresses aeolian transport during storm rain events
+  and prevents overwetting of the swash zone (rainfall is only applied seaward of
+  `j > jdry`).  Typical values: light rain ≈ 5e-7 m/s (2 mm/h), heavy storm
+  ≈ 5e-6 m/s (18 mm/h).  `nothing` (default) disables rainfall.
+- `rainfall_wet_theta` : surface moisture to assign at rain-wetted nodes.
+  Defaults to `theta_sat`; can be set lower (e.g. 0.25) to model partial
+  saturation from light rain.
+
 # Boundary conditions
 - `gw_eta_landward` : fixed water-table elevation (m) at the landward profile
   boundary. `NaN` (default) applies a no-flux (closed) Neumann condition.
@@ -523,6 +537,9 @@ Base.@kwdef struct GroundwaterConfig
     theta_sat::Float64  = 0.38     # saturated volumetric moisture (-)
     # Swash infiltration source coupling (see docstring)
     infiltration_rate::Union{Nothing,Float64} = nothing
+    # Rainfall recharge (see docstring)
+    rainfall_rate::Union{Nothing,Float64} = nothing   # (m/s); nothing = no rain
+    rainfall_wet_theta::Union{Nothing,Float64} = nothing  # surface θ under rain (default=theta_sat)
     # Landward boundary: NaN → no-flux; otherwise fixed WT elevation (m)
     gw_eta_landward::Float64 = NaN
     # Solver
@@ -1359,6 +1376,14 @@ function validate(c::CshoreConfig)
         end
         if gw.infiltration_rate !== nothing && gw.infiltration_rate < 0
             throw(ArgumentError("groundwater.infiltration_rate must be ≥ 0"))
+        end
+        if gw.rainfall_rate !== nothing && gw.rainfall_rate < 0
+            throw(ArgumentError("groundwater.rainfall_rate must be ≥ 0 (m/s)"))
+        end
+        if gw.rainfall_wet_theta !== nothing
+            (gw.theta_res ≤ gw.rainfall_wet_theta ≤ gw.theta_sat) ||
+                throw(ArgumentError("groundwater.rainfall_wet_theta must be " *
+                    "in [theta_res, theta_sat] = [$(gw.theta_res), $(gw.theta_sat)]"))
         end
         # Warn if aeolian is not active — the main consumer of theta
         if c.aeolian === nothing
