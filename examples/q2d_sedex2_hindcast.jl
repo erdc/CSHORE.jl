@@ -43,6 +43,7 @@ using DataFrames
 using Printf
 using Statistics
 using Dates
+using Serialization
 import BasicModelInterface as BMI
 
 # ─── Paths ────────────────────────────────────────────────────────────────────
@@ -72,19 +73,23 @@ const DY            = 50.0         # alongshore spacing (m)
 const DX            = 0.5          # cross-shore grid spacing (m)
 const SEAWARD_DEPTH = -9.0         # clip profiles at this depth (m NAVD88)
 const SMOOTH_WIN_M  = 10.0         # Gaussian smoothing window for profiles (m)
-const DT_BC_H       = 1.0          # BC window width (hours)
-const SNAP_EVERY    = 6            # snapshot every 6 h
+const DT_BC_H       = 0.25         # BC window width (hours) — 15 min, matching RBR
+const SNAP_EVERY    = 24           # snapshot every 24 windows = 6 h
 
 # ─── Sediment parameters ─────────────────────────────────────────────────────
 # 5 grain-size classes: 0.15 mm (offshore) → 0.25 mm (beach face)
 const D50_CLASSES   = [0.150, 0.175, 0.200, 0.225, 0.250] .* 1e-3   # m
 const N_CLASSES     = length(D50_CLASSES)
 const D50_MEAN      = D50_CLASSES[3]   # representative d50 for scalar params
-# Calibrated parameters (from sedex2_hindcast.jl baseline; re-tune as needed)
+# Sediment transport parameters.
+# First-guess: effb/efff from sedex2_hindcast.jl baseline.
+# slp/blp increased from 0.015/0.004 to reduce excess onshore transport:
+#   slp scales gravity/return-flow bedload (↑ slp → more offshore bedload)
+#   blp scales gravity-driven suspended load (↑ blp → more offshore suspension)
 const EFFB   = 0.004
 const EFFF   = 0.035
-const SLP    = 0.015
-const BLP    = 0.004
+const SLP    = 0.025   # was 0.015 — increased to counter excess onshore transport
+const BLP    = 0.008   # was 0.004 — doubled for same reason
 const TANPHI = 0.63
 const GAMMA  = 0.50   # fallback γ (gamma_sr uses formula)
 
@@ -247,13 +252,29 @@ function load_awac_forcing()
     # Hrms from Hs (Rayleigh assumption)
     hrmsbc = Hs ./ sqrt(2)
 
-    return (timebc   = timebc,
-            hrmsbc   = hrmsbc,
-            tpbc     = Tm,
-            swlbc    = swl,
-            wangbc   = wangbc,
-            hs_awac  = Hs,          # kept for reference / plotting
-            dir_awac = dir_mean,
+    # ── Interpolate hourly AWAC data to 15-minute BC windows ─────────────────
+    # The RBR/intertidal sensors run at 15 min; using the same resolution lets
+    # the model capture tidal variability more faithfully and aligns BC windows
+    # with the validation timeseries without any time-averaging mismatch.
+    dt_fine  = DT_BC_H * 3600.0          # 900 s  (DT_BC_H = 0.25 h)
+    t_fine   = collect(0.0:dt_fine:timebc[end])
+    function interp_to_fine(t_c, v_c)
+        [interp1_safe(t_c, v_c, ti) for ti in t_fine]
+    end
+    timebc_f = t_fine
+    hrmsbc_f = interp_to_fine(timebc, hrmsbc)
+    tpbc_f   = interp_to_fine(timebc, Tm)
+    swlbc_f  = interp_to_fine(timebc, swl)
+    wangbc_f = interp_to_fine(timebc, wangbc)
+    hs_fine  = interp_to_fine(timebc, Hs)
+
+    return (timebc   = timebc_f,
+            hrmsbc   = hrmsbc_f,
+            tpbc     = tpbc_f,
+            swlbc    = swlbc_f,
+            wangbc   = wangbc_f,
+            hs_awac  = hs_fine,     # 15-min Hs for plotting
+            dir_awac = dir_mean,    # hourly, reference only
             t_matlab = t_matlab)
 end
 
@@ -466,10 +487,9 @@ rbr_x_cshore = (RBR41404_X_SP - LINE29_X_SP_OFFSHORE) - xclip29
 println(@sprintf("\n       RBR 41404 → x_cshore (Line 29 frame) = %.0f m", rbr_x_cshore))
 
 # ── 4. Snapshot setup ─────────────────────────────────────────────────────────
-# Sep 2 = 30 days after Aug 3 → BC window index 720 + 1 = 721 (1-based)
-# (each step advances 1 hour; step 1 covers t=0→3600 s, so day 30 = step 720)
-T_SEP2_H = 30 * 24                        # 720 h from Aug 3 = Sep 2 00:18 UTC
-I_SEP2   = min(T_SEP2_H, N_STEPS)
+# Sep 2 = 30 days after Aug 3.  Index is in BC windows (DT_BC_H hours each).
+T_SEP2_S = 30 * 86400.0                   # 30 days in seconds
+I_SEP2   = min(round(Int, T_SEP2_S / (DT_BC_H * 3600.0)), N_STEPS)  # = 2880 at 15 min
 
 # Snapshot grid (every SNAP_EVERY hours, plus t=0, Sep 2, and final)
 snaps_at = sort(unique(vcat(0,
@@ -536,6 +556,34 @@ end
 
 elapsed = round(time() - t_wall0; digits=1)
 println("\n       Done ($(elapsed) s).  $(N_SNAP) snapshots.")
+
+# ─── Save simulation checkpoint ──────────────────────────────────────────────
+# Serialise key arrays (Julia stdlib Serialization) so post-processing figures
+# can be regenerated without re-running the ~13-min simulation.
+const CHECKPOINT_FILE = joinpath(OUTDIR, "q2d_hcast_checkpoint.jls")
+let ck = Dict{String, Any}(
+        "xsl_hist"     => xsl_hist,
+        "xsl0"         => xsl0,
+        "hrms_tr5"     => hrms_tr5,
+        "r2_tr5"       => r2_tr5,
+        "t_hist"       => t_hist,
+        "y_pos"        => y_pos,
+        "y_sp"         => y_sp,
+        "xb_sep2"      => xb_sep2,
+        "zb_sep2"      => zb_sep2,
+        "xp17"         => xp17,    "zp17" => zp17,
+        "xp29"         => xp29,    "zp29" => zp29,
+        "xp_common"    => xp_common,
+        "profiles_x"   => [profiles[i][1] for i in 1:N_TR],
+        "profiles_z"   => [profiles[i][2] for i in 1:N_TR],
+        "rbr_x_cshore" => rbr_x_cshore,
+        "awac_timebc"  => F.timebc,
+        "awac_hs"      => F.hs_awac,
+        "awac_wangbc"  => F.wangbc,
+    )
+    open(CHECKPOINT_FILE, "w") do io; serialize(io, ck); end
+    println("Checkpoint saved → $CHECKPOINT_FILE")
+end
 
 # ─── Post-process ─────────────────────────────────────────────────────────────
 dxsl_raw = xsl_hist .- xsl0     # raw: +ve = landward (CSHORE convention)
@@ -828,8 +876,9 @@ t_awac_day  = F.timebc ./ 86400.0
 ang_deg_all = rad2deg.(F.wangbc)
 lines!(ax_hs2, t_awac_day, ang_deg_all; color = :steelblue, linewidth = 1.2)
 hlines!(ax_hs2, [0.0]; color = (:gray50, 0.5), linestyle = :dash, linewidth = 1)
-time_marker = Observable(Point2f(0.0, ang_deg_all[1]))
-scatter!(ax_hs2, @lift([$time_marker[]];); color = :crimson, markersize = 12)
+time_marker_x = Observable(0.0f0)
+time_marker_y = Observable(Float32(ang_deg_all[1]))
+scatter!(ax_hs2, time_marker_x, time_marker_y; color = :crimson, markersize = 12)
 xlims!(ax_hs2, 0.0, t_end_days)
 
 xlims!(ax_sl, y_pos[1] - 5, y_pos[end] + 5)
@@ -843,7 +892,8 @@ record(fig_anim, gif_path, 1:N_SNAP; framerate = 8) do si
     bc_i           = clamp(round(Int, t_s / 3600.0) + 1, 1, N_BC)
     θ_d            = rad2deg(F.wangbc[bc_i])
     ang_obs[]      = θ_d
-    time_marker[]  = Point2f(t_d, θ_d)
+    time_marker_x[] = Float32(t_d)
+    time_marker_y[] = Float32(θ_d)
     txt_lbl.text[] = @sprintf(
         "t = %.1f days  |  θ_AWAC = %+.1f°  |  RMSE_17 = %.3f m",
         t_d, θ_d, isnan(sk17.rmse) ? 0.0 : sk17.rmse)
