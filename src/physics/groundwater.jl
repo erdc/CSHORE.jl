@@ -136,7 +136,27 @@ function step_groundwater!(state::CshoreState, config::CshoreConfig,
     # operates at the surface and enters the aquifer as vertical infiltration.
     # CFL: rainfall rate is typically O(10⁻⁷–10⁻⁵) m/s, far below the
     # hydraulic-diffusivity driven CFL, so it does not constrain dt_gw.
-    q_rain = gw.rainfall_rate !== nothing ? gw.rainfall_rate : 0.0
+    #
+    # Scalar: constant for all BC windows.
+    # Vector: linearly interpolated from the boundary time series at state.time.
+    t_now = state.time
+    q_rain = if gw.rainfall_rate === nothing
+        0.0
+    elseif gw.rainfall_rate isa Float64
+        gw.rainfall_rate
+    else  # Vector — interpolate at current simulation time
+        interp1(config.boundary.timebc, gw.rainfall_rate, t_now)
+    end
+
+    # Resolve the surface-moisture value to assign during rain (θ_rain).
+    # Scalar or time-interpolated vector; defaults to theta_sat when not set.
+    theta_rain_cfg = if gw.rainfall_wet_theta === nothing
+        gw.theta_sat
+    elseif gw.rainfall_wet_theta isa Float64
+        gw.rainfall_wet_theta
+    else
+        interp1(config.boundary.timebc, gw.rainfall_wet_theta, t_now)
+    end
 
     # ── Build per-node source vector ──────────────────────────────────────────
     # gw_source[j] (m/s): vertical recharge flux entering node j.
@@ -185,22 +205,16 @@ function step_groundwater!(state::CshoreState, config::CshoreConfig,
     end
 
     # ── Van Genuchten surface moisture ────────────────────────────────────────
-    # theta_wet_rain: surface moisture to assign at rain-covered nodes.
-    # Defaults to theta_sat (full saturation); can be overridden to model
-    # partial wetting from light rain events.
-    theta_rain = if q_rain > 0.0
-        gw.rainfall_wet_theta !== nothing ? gw.rainfall_wet_theta : gw.theta_sat
-    else
-        -1.0   # sentinel — never used
-    end
-
+    # theta_rain_cfg was resolved above (scalar or time-interpolated).
+    # During active rain, override Van Genuchten with the wet-surface value.
     j_rain_start = max(j_bc + 1, jdry + 1)   # same threshold as recharge loop
+    rain_active  = q_rain > 0.0
 
     @inbounds for j in 1:jmax_l
-        if q_rain > 0.0 && j >= j_rain_start
+        if rain_active && j >= j_rain_start
             # Active rainfall: surface is wet regardless of water-table depth.
-            # This overrides Van Genuchten and suppresses aeolian transport.
-            state.theta[j, l] = theta_rain
+            # Suppresses aeolian transport; overrides Van Genuchten.
+            state.theta[j, l] = theta_rain_cfg
         else
             h_to_table = state.zb[j, l] - eta[j]   # depth below surface to WT (m)
             state.theta[j, l] = _van_genuchten(h_to_table, gw)

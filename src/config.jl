@@ -503,18 +503,23 @@ volumetric surface moisture, which feeds the aeolian transport threshold.
   Set explicitly only to override both (raises a validation warning with `infilt=1`).
 
 # Rainfall recharge
-- `rainfall_rate` : uniform rainfall intensity (m/s) applied over the entire
-  dry backshore (landward of the swash zone).  Positive values add recharge to
-  the Boussinesq equation at every dry-backshore node.  When active, surface
-  moisture is forced to `theta_sat` at all nodes receiving rain, overriding the
-  Van Genuchten calculation — rainfall fully wets the surface regardless of
-  water-table depth.  This suppresses aeolian transport during storm rain events
-  and prevents overwetting of the swash zone (rainfall is only applied seaward of
-  `j > jdry`).  Typical values: light rain ≈ 5e-7 m/s (2 mm/h), heavy storm
-  ≈ 5e-6 m/s (18 mm/h).  `nothing` (default) disables rainfall.
-- `rainfall_wet_theta` : surface moisture to assign at rain-wetted nodes.
-  Defaults to `theta_sat`; can be set lower (e.g. 0.25) to model partial
-  saturation from light rain.
+- `rainfall_rate` : rainfall intensity (m/s) applied over the dry backshore
+  (landward of the swash zone).  Can be:
+    - `nothing` (default) — no rainfall.
+    - `Float64` — constant rate for all BC windows.
+    - `Vector{Float64}` of length `length(boundary.timebc)` — time-varying rate
+      that is linearly interpolated at each BC window, e.g. to simulate a storm
+      hyetograph, diurnal convective pattern, or seasonal rainfall cycle.
+  Positive values add recharge to the Boussinesq equation at every dry-backshore
+  node (`j > jdry`).  When active, surface moisture is forced to `theta_sat`
+  (or `rainfall_wet_theta`) at rain-receiving nodes, overriding Van Genuchten —
+  rainfall suppresses aeolian transport regardless of water-table depth.
+  Typical values: light rain ≈ 5e-7 m/s (2 mm/h); heavy storm ≈ 5e-6 m/s
+  (18 mm/h); extreme (1-in-10 yr) ≈ 2e-5 m/s (72 mm/h).
+- `rainfall_wet_theta` : surface moisture during rain events.  Scalar or
+  time-series (same length rules as `rainfall_rate`).  Defaults to `theta_sat`.
+  Set lower (e.g. 0.25) to represent partial wetting from light rain, or vary
+  in time to simulate drying between events.
 
 # Boundary conditions
 - `gw_eta_landward` : fixed water-table elevation (m) at the landward profile
@@ -538,8 +543,11 @@ Base.@kwdef struct GroundwaterConfig
     # Swash infiltration source coupling (see docstring)
     infiltration_rate::Union{Nothing,Float64} = nothing
     # Rainfall recharge (see docstring)
-    rainfall_rate::Union{Nothing,Float64} = nothing   # (m/s); nothing = no rain
-    rainfall_wet_theta::Union{Nothing,Float64} = nothing  # surface θ under rain (default=theta_sat)
+    # Scalar: constant rate for all BC windows.
+    # Vector: time series of length == length(boundary.timebc); interpolated each BC window.
+    rainfall_rate::Union{Nothing,Float64,Vector{Float64}} = nothing
+    # Surface θ during rain: scalar constant or time series (same length rules as rainfall_rate).
+    rainfall_wet_theta::Union{Nothing,Float64,Vector{Float64}} = nothing
     # Landward boundary: NaN → no-flux; otherwise fixed WT elevation (m)
     gw_eta_landward::Float64 = NaN
     # Solver
@@ -1377,13 +1385,36 @@ function validate(c::CshoreConfig)
         if gw.infiltration_rate !== nothing && gw.infiltration_rate < 0
             throw(ArgumentError("groundwater.infiltration_rate must be ≥ 0"))
         end
-        if gw.rainfall_rate !== nothing && gw.rainfall_rate < 0
-            throw(ArgumentError("groundwater.rainfall_rate must be ≥ 0 (m/s)"))
+        if gw.rainfall_rate !== nothing
+            nbc = length(c.boundary.timebc)
+            if gw.rainfall_rate isa Float64
+                gw.rainfall_rate < 0 &&
+                    throw(ArgumentError("groundwater.rainfall_rate must be ≥ 0 (m/s)"))
+            else  # Vector
+                length(gw.rainfall_rate) == nbc ||
+                    throw(ArgumentError("groundwater.rainfall_rate vector length " *
+                        "($(length(gw.rainfall_rate))) must equal length(boundary.timebc) ($nbc)"))
+                any(<(0), gw.rainfall_rate) &&
+                    throw(ArgumentError("all groundwater.rainfall_rate values must be ≥ 0"))
+            end
         end
         if gw.rainfall_wet_theta !== nothing
-            (gw.theta_res ≤ gw.rainfall_wet_theta ≤ gw.theta_sat) ||
-                throw(ArgumentError("groundwater.rainfall_wet_theta must be " *
-                    "in [theta_res, theta_sat] = [$(gw.theta_res), $(gw.theta_sat)]"))
+            nbc = length(c.boundary.timebc)
+            _check_theta = (θ, tag) -> begin
+                (gw.theta_res ≤ θ ≤ gw.theta_sat) ||
+                    throw(ArgumentError("groundwater.rainfall_wet_theta $tag must be " *
+                        "in [theta_res, theta_sat] = [$(gw.theta_res), $(gw.theta_sat)]"))
+            end
+            if gw.rainfall_wet_theta isa Float64
+                _check_theta(gw.rainfall_wet_theta, "")
+            else  # Vector
+                length(gw.rainfall_wet_theta) == nbc ||
+                    throw(ArgumentError("groundwater.rainfall_wet_theta vector length " *
+                        "($(length(gw.rainfall_wet_theta))) must equal length(boundary.timebc) ($nbc)"))
+                for (i, θ) in enumerate(gw.rainfall_wet_theta)
+                    _check_theta(θ, "[$i]")
+                end
+            end
         end
         # Warn if aeolian is not active — the main consumer of theta
         if c.aeolian === nothing
