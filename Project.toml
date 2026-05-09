@@ -1,23 +1,13 @@
 name = "CSHORE"
 uuid = "a1c92f1e-4d5b-4a7e-9f8c-2b3c4d5e6f70"
 version = "0.1.0-dev"
-authors = ["CSHORE.jl contributors"]
+authors = ["N. Cohn (US Army Engineer Research and Development Center, Coastal and Hydraulics Laboratory)"]
 
-# Notes on the lean dep tree:
-#
-# - SymbolicRegression and Evolutionary: not in [deps]. Only used by the
-#   calibration scripts under examples/sedex2_calibrate_*.jl. SR alone
-#   wants ~2 GB peak during sysimage compilation. Use `examples/`
-#   Project.toml when running those scripts.
-#
-# - CairoMakie, HTTP, JSON3, CSV, DataFrames: WEAK deps. CairoMakie powers
-#   the optional plotting extension; the latter four power the optional
-#   environmental-data-fetching extension (NDBC/NOAA). Excluded from the
-#   compiled binary so the headless `cshore-julia.exe` doesn't drag in
-#   ~200 MB of DataFrames/HTTP machinery + the full Makie stack.
-#
-# Net effect: PackageCompiler builds peak ~3-4 GB instead of ~8-10 GB,
-# and the bundled binary is 300-400 MB instead of 800-1200 MB.
+# CairoMakie / HTTP / JSON3 / CSV / DataFrames are weak deps: CairoMakie
+# powers the optional plotting extension (CSHOREMakieExt) and the latter
+# four power the optional environmental-data-fetching extension
+# (CSHOREDataExt, NDBC / NOAA CO-OPS). Add them to your environment to
+# enable those features.
 
 [deps]
 BasicModelInterface = "59605e27-edc0-445a-b93d-c09a3a50b330"
