@@ -115,26 +115,6 @@ done
 
 ---
 
-## Running the examples
-
-Two proof-of-concept scripts live under [`examples/`](examples/). They share an
-environment under [`examples/Project.toml`](examples/Project.toml) which is
-auto-instantiated on first run.
-
-| Script | What it does |
-| ------ | ------------ |
-| `revetment_demo.jl`       | Multi-fraction beach + gravel revetment + bluff, 1-year run with hardbottom and 10 grain-size classes |
-| `thermal_seasonal_1yr.jl` | Annual active-layer cycle on an Arctic bluff with thermal/permafrost coupling |
-
-Run with:
-
-```bash
-julia --project=examples examples/revetment_demo.jl
-julia --project=examples examples/thermal_seasonal_1yr.jl
-```
-
----
-
 ## Setting up a new case
 
 Three input paths are supported. Pick whichever fits your workflow.
@@ -199,8 +179,7 @@ run_simulation!(cfg; outfile = "out.nc")
 ```
 
 For thermal / permafrost coupling, additionally pass `thermal = ThermalConfig()`,
-plus `thermal_time`, `T_air`, `T_water` time series. See `thermal_seasonal_1yr.jl`
-for a full example.
+plus `thermal_time`, `T_air`, `T_water` time series.
 
 ---
 
