@@ -48,6 +48,47 @@ representation of the bed. All layers have **fixed equal target mass**
 7. Bed elevation: `dz = dm / (ρ_s·(1-n))`, then `zb += dz`.
 ==============================================================================#
 
+# ----------------------------------------------------------------------------
+# Diagnostic counters (active when ENV["CSHORE_TRACK_MASS"] = "1").
+# Mutated in place by update_bed_composition! and the helpers it calls.
+# Read by external diagnostic scripts (see local_debug/track_mass.jl).
+# Zero overhead when the env var is unset: the gating happens once via
+# `MASS_DEBUG_ON[]` and the increments are skipped entirely.
+# ----------------------------------------------------------------------------
+const MASS_DEBUG_ON = Ref(false)
+
+mutable struct MassDebugCounters
+    n_clamp_fired::Int           # Step 8: how many (j, layer, k) entered with neg
+    m_clamp_unrecovered::Float64 # Step 8: total kg created by unrecovered deficits
+    m_step5_active_removed::Float64  # Step 5: total kg removed from active layer
+    m_step7_reservoir::Float64   # Step 7: total kg added by reservoir feed
+    n_thin_cover_nodes::Int      # nodes where cover < layer_thickness this call
+end
+MassDebugCounters() = MassDebugCounters(0, 0.0, 0.0, 0.0, 0)
+const MASS_DEBUG_COUNTERS = MassDebugCounters()
+
+"""
+    enable_mass_debug!(on::Bool=true)
+
+Turn on/off the diagnostic counters in `MASS_DEBUG_COUNTERS`. The
+counters are accumulated across every `update_bed_composition!` call
+until reset. See `reset_mass_debug!`.
+"""
+function enable_mass_debug!(on::Bool=true)
+    MASS_DEBUG_ON[] = on
+    return nothing
+end
+
+function reset_mass_debug!()
+    c = MASS_DEBUG_COUNTERS
+    c.n_clamp_fired = 0
+    c.m_clamp_unrecovered = 0.0
+    c.m_step5_active_removed = 0.0
+    c.m_step7_reservoir = 0.0
+    c.n_thin_cover_nodes = 0
+    return nothing
+end
+
 """
     _normalize_by_fraction(m::AbstractArray{Float64})
 
@@ -374,6 +415,13 @@ function update_bed_composition!(state::CshoreState, config::CshoreConfig,
     @inbounds for k in 1:nf, j in 1:jmax_l
         m_arr[j, 1, k] -= pickup[j, k]
     end
+    if MASS_DEBUG_ON[]
+        s5 = 0.0
+        @inbounds for k in 1:nf, j in 1:jmax_l
+            s5 += pickup[j, k]
+        end
+        MASS_DEBUG_COUNTERS.m_step5_active_removed += s5
+    end
 
     # -------- 6. Arrange mass through the layer stack --------
     # We pass views restricted to 1:jmax_l so the helper doesn't iterate past
@@ -397,7 +445,25 @@ function update_bed_composition!(state::CshoreState, config::CshoreConfig,
                 # `-dm * initial_frac` is positive → adds mass to deepest layer
                 m_arr[j, nlayers, k] -= dm[j] * init_frac[k]
             end
+            if MASS_DEBUG_ON[]
+                MASS_DEBUG_COUNTERS.m_step7_reservoir += -dm[j]
+            end
         end
+    end
+
+    # Diagnostic: count thin-cover nodes (cover above hardbottom < one layer
+    # thickness). These are the geometry where the rolling stack runs out of
+    # buried sediment to rotate against — the suspected leak site.
+    if MASS_DEBUG_ON[]
+        layer_h = config.multifraction.layer_thickness
+        thin = 0
+        @inbounds for j in 1:jmax_l
+            zh = state.zb_hard[j]
+            if zh > -1e29 && (state.zb[j, l] - zh) < layer_h
+                thin += 1
+            end
+        end
+        MASS_DEBUG_COUNTERS.n_thin_cover_nodes += thin
     end
 
     # -------- 8. Hard non-negative clamp --------
@@ -406,13 +472,30 @@ function update_bed_composition!(state::CshoreState, config::CshoreConfig,
     # the bluff toe exceeds the available mass in that fraction (common
     # with thermal permafrost + multifraction). Borrowing from deeper
     # layers within the same fraction, or zeroing if exhausted.
+    # Mass-strict version: zeroing a negative `m[j, il, k]` adds `deficit` kg
+    # to the node's total. We MUST debit that same magnitude back to keep
+    # the per-node total invariant. Three passes:
+    #
+    #   pass 1: borrow same fraction `k` from deeper layers (preserves
+    #           per-fraction composition where possible)
+    #   pass 2: borrow ANY fraction from ANY (layer, fraction) at this
+    #           node that still has positive mass (preserves total mass,
+    #           accepts a small composition shift — this is "we ran out
+    #           of fraction k so we drew on the reservoir instead")
+    #   pass 3: if even pass 2 can't cover the deficit, the entire node
+    #           is exhausted → reduce `dm[j]` so the zb update in Step 9
+    #           reflects that the erosion was supply-limited.
     @inbounds for j in 1:jmax_l
         for k in 1:nf
             for il in 1:nlayers
                 if m_arr[j, il, k] < 0.0
                     deficit = -m_arr[j, il, k]
+                    if MASS_DEBUG_ON[]
+                        MASS_DEBUG_COUNTERS.n_clamp_fired += 1
+                    end
                     m_arr[j, il, k] = 0.0
-                    # Try to borrow from deeper layers of same fraction
+
+                    # Pass 1 — same fraction, deeper layers
                     for il2 in (il+1):nlayers
                         avail = m_arr[j, il2, k]
                         if avail > 0.0
@@ -422,7 +505,37 @@ function update_bed_composition!(state::CshoreState, config::CshoreConfig,
                             if deficit ≤ 0.0; break; end
                         end
                     end
-                    # Any remaining deficit is simply lost (fraction exhausted)
+
+                    # Pass 2 — any fraction, any layer at this node
+                    if deficit > 0.0
+                        for k2 in 1:nf
+                            for il2 in 1:nlayers
+                                if k2 == k && il2 == il
+                                    continue
+                                end
+                                avail = m_arr[j, il2, k2]
+                                if avail > 0.0
+                                    take = min(avail, deficit)
+                                    m_arr[j, il2, k2] -= take
+                                    deficit -= take
+                                    if deficit ≤ 0.0; break; end
+                                end
+                            end
+                            if deficit ≤ 0.0; break; end
+                        end
+                    end
+
+                    # Pass 3 — node fully exhausted: reduce dm[j] so zb
+                    # update reflects supply-limited erosion. `dm[j]` was
+                    # negative (erosion); adding `deficit` makes it less
+                    # negative → smaller zb drop → physically consistent
+                    # with "the bookkeeping had no more sediment to give".
+                    if deficit > 0.0
+                        dm[j] += deficit
+                        if MASS_DEBUG_ON[]
+                            MASS_DEBUG_COUNTERS.m_clamp_unrecovered += deficit
+                        end
+                    end
                 end
             end
         end

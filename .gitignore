@@ -108,3 +108,6 @@ matlab/
 
 # Internal development notes — local only, not pushed to the public repo.
 DEVELOPMENT_NOTES.md
+
+# Local-only debug/diagnostic scripts (mass-balance trackers, ad-hoc repros)
+local_debug/
