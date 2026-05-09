@@ -389,8 +389,36 @@ function update_bed_composition!(state::CshoreState, config::CshoreConfig,
     # Sub-view into state.bed_mass — we mutate it directly.
     m = view(state.bed_mass, 1:jmax_l, :, :)
 
-    # -------- 3. Prevent negative mass BEFORE shuffling --------
+    # -------- 2b. Geometric guard — supply-limit pickup at thin-cover nodes --
+    # When `(zb − zb_hard) < layer_thickness`, the rolling-stack invariant is
+    # geometrically broken: buried layers are nearly empty, so the standard
+    # arrange_layers / reservoir-feed mechanism can't honour an erosion
+    # request that exceeds what's physically present. Pre-clamp pickup so
+    # the rolling-stack machinery never sees an over-erosion request, and
+    # propagate the supply limit into dm[j] so the zb update reflects it.
+    # No-op for nodes without hardbottom (zb_hard ≤ -1e29 → cover = +Inf).
     m_arr = state.bed_mass    # full (nn, nlayers, nf)
+    layer_h = config.multifraction.layer_thickness
+    @inbounds for j in 1:jmax_l
+        zh = state.zb_hard[j]
+        if zh > -1e29 && (state.zb[j, l] - zh) < layer_h
+            for k in 1:nf
+                if pickup[j, k] > 0.0
+                    avail = 0.0
+                    for il in 1:nlayers
+                        avail += m_arr[j, il, k]
+                    end
+                    if pickup[j, k] > avail
+                        excess = pickup[j, k] - avail
+                        pickup[j, k] = avail
+                        dm[j] += excess   # less negative → smaller zb drop
+                    end
+                end
+            end
+        end
+    end
+
+    # -------- 3. Prevent negative mass BEFORE shuffling --------
     prevent_negative_mass!(m_arr, dm, pickup, jmax_l, nlayers, nf)
 
     # -------- 4. Snapshot per-layer normalized compositions --------
