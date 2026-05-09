@@ -259,9 +259,15 @@ NCDatasets.NCDataset(nc_path, "r") do ds
     time_s = if eltype(time_raw) <: Dates.AbstractDateTime
         t0 = time_raw[1]; Float64[Dates.value(t - t0) / 1000.0 for t in time_raw]
     else Float64.(time_raw) end
-    divisor, _, _ = CSHORE._time_unit(time_s[end])
+    # Pick a display unit for the time axis based on run length.
+    total = time_s[end]
+    divisor = total >= 2 * 365.25 * 86400 ? 365.25 * 86400 :
+              total >= 86400              ? 86400.0         :
+              total >= 3600               ? 3600.0          : 1.0
+    t_unit  = divisor == 365.25 * 86400 ? "yr" :
+              divisor == 86400.0        ? "d"  :
+              divisor == 3600.0         ? "h"  : "s"
     time_disp = time_s ./ divisor
-    t_unit = divisor == 86400.0 ? "d" : divisor == 3600.0 ? "h" : "yr"
 
     nx_nc = size(zb_nc, 1)
     nt_nc = size(zb_nc, 2)
