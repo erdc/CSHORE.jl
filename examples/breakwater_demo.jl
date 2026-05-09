@@ -39,19 +39,34 @@ mkpath(OUTDIR)
 const dx = 1.0
 x = collect(0.0:dx:500.0)
 
-# Profile: gentle shoreface to MSL at x=400, narrow beach to x=420,
-# bluff face from +0 to +5 m between x=420 and x=440, plateau at +5 m.
+# Profile (three-piece shoreface + beach + bluff):
+#   x = 0      — z = -10.5 m  (deeper offshore boundary than the previous
+#                              -8 m, gives the gentler slope room to work)
+#   x = 0..200 — slope 1:80  (gentle offshore — eases wave shoaling onto
+#                              the breakwater seaward face / apron)
+#   x = 200..350 — slope 1:21 (mid-shoreface transition — steeper here so
+#                              the inshore section stays close to 1:50)
+#   x = 350..400 — slope 1:50 (inshore shoreface — same as the original
+#                              full-domain slope, preserves beach-front
+#                              wave climate near MSL)
+#   x = 400..420 — narrow beach, +0.5 m at x=420
+#   x = 420..440 — bluff face, +5 m at x=440
+#   x = 440+    — plateau
 function build_z(x)
     z = similar(x)
     for (i, xi) in pairs(x)
-        z[i] = if xi < 400.0
-            -8.0 + xi * (8.0 / 400.0)        # offshore −8 m → MSL at x=400
+        z[i] = if xi < 200.0
+            -10.5 + xi * (2.5 / 200.0)               # 1:80 slope, -10.5 → -8 m
+        elseif xi < 350.0
+            -8.0 + (xi - 200.0) * (7.0 / 150.0)      # 1:21 slope, -8 → -1 m
+        elseif xi < 400.0
+            -1.0 + (xi - 350.0) * (1.0 / 50.0)       # 1:50 slope, -1 → 0 m
         elseif xi < 420.0
-            0.0 + (xi - 400.0) * (0.5 / 20.0) # short beach, +0.5 m at x=420
+            0.0 + (xi - 400.0) * (0.5 / 20.0)        # short beach, +0.5 m
         elseif xi < 440.0
-            0.5 + (xi - 420.0) * (4.5 / 20.0) # bluff face, +5 m at x=440
+            0.5 + (xi - 420.0) * (4.5 / 20.0)        # bluff face, +5 m
         else
-            5.0                               # plateau
+            5.0                                      # plateau
         end
     end
     return z
@@ -150,9 +165,9 @@ tbc    = collect(range(0.0, NDAYS * 86400.0; length=NTIMES))
 # breakwater crest at +0.5 m, this places the still-water level above the
 # crest only briefly at the storm peak — enough to drive overtopping but
 # small enough that the breakwater still dominates the wave field.
-hrmsbc = [0.5 + 3.5 * exp(-((t - 0.5*NDAYS*86400.0)/86400.0)^2) for t in tbc]
-tpbc   = fill(11.0, NTIMES)
-swlbc  = [0.0 + 1.0 * exp(-((t - 0.5*NDAYS*86400.0)/86400.0)^2) for t in tbc]
+hrmsbc = [0.5 + 2.5 * exp(-((t - 0.5*NDAYS*86400.0)/86400.0)^2) for t in tbc]
+tpbc   = fill(10.0, NTIMES)
+swlbc  = [0.0 + 0.6 * exp(-((t - 0.5*NDAYS*86400.0)/86400.0)^2) for t in tbc]
 
 # ============================================================================
 # 4. Build & run both cases
