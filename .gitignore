@@ -52,7 +52,22 @@ bin/*.png
 # re-creates these as needed.
 # ---------------------------------------------------------------------------
 examples/benchmarks/cache/
-examples/benchmarks/field/data/
+examples/benchmarks/field/
+
+# Output subdirs that the benchmark runners drop in each case folder
+examples/benchmarks/erdc_usace/cases/*/output/
+
+# Diagnostic GEE scratch scripts (ad-hoc, not part of the curated suite)
+examples/benchmarks/gee_*.jl
+
+# Research / calibration / SEDEX2 / CRLC scripts — these stay local while
+# the curated example set in the README is the supported user-facing surface.
+examples/q2d_crlc_*.jl
+examples/q2d_sedex2_*.jl
+examples/sedex2_*.jl
+examples/current_transport_sweep.jl
+examples/gw_debug.jl
+examples/groundwater_tidal_output.nc
 
 # ---------------------------------------------------------------------------
 # Symbolic-regression hall-of-fame outputs (left in repo root by SR runs)
@@ -79,3 +94,16 @@ LocalPreferences.toml
 # user-facing front-end; the alternates are kept locally for now.
 # ---------------------------------------------------------------------------
 gui/
+
+# ---------------------------------------------------------------------------
+# Local-only top-level dirs (not part of the public release):
+#   docs/       LaTeX methods write-ups (used for manuscript drafting)
+#   compile/    PackageCompiler build driver (for binary distribution)
+#   matlab/     MATLAB-side helpers
+# ---------------------------------------------------------------------------
+docs/
+compile/
+matlab/
+
+# Internal development notes — local only, not pushed to the public repo.
+DEVELOPMENT_NOTES.md

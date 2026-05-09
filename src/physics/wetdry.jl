@@ -1,3 +1,6 @@
+# Developed by N. Cohn, US Army Engineer Research and Development Center —
+# Coastal and Hydraulics Laboratory (2026).
+
 #==============================================================================
 wetdry.jl — Wet/dry swash zone dynamics.
 

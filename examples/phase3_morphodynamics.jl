@@ -1,7 +1,7 @@
 #==============================================================================
 phase3_morphodynamics.jl
 
-Runs the 30-day planar-beach morphodynamic smoke test at several snapshots
+Runs a 30-day planar-beach morphodynamic test case at several snapshots
 and dumps CSV files for plotting. Use `phase3_morphodynamics_plot.py` to
 turn the CSVs into a multi-panel PNG.
 

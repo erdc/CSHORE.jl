@@ -1,3 +1,6 @@
+# Developed by N. Cohn, US Army Engineer Research and Development Center —
+# Coastal and Hydraulics Laboratory (2026).
+
 #==============================================================================
 vegetation.jl — Vegetation drag and dissipation (IVEG=1,2,3).
 

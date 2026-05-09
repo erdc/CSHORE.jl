@@ -1,3 +1,6 @@
+# Developed by N. Cohn, US Army Engineer Research and Development Center —
+# Coastal and Hydraulics Laboratory (2026).
+
 #==============================================================================
 presets.jl — High-level helpers for common CSHORE setups.
 
