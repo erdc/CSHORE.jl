@@ -72,3 +72,10 @@ compile/build/
 # different local settings, their copy stays out of git.
 # ---------------------------------------------------------------------------
 LocalPreferences.toml
+
+# ---------------------------------------------------------------------------
+# Python tkinter / PowerShell GUI prototypes — work in progress, not yet
+# ready for distribution. The QML GUI under `qml_gui/` is the supported
+# user-facing front-end; the alternates are kept locally for now.
+# ---------------------------------------------------------------------------
+gui/
