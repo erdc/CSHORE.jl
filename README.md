@@ -2,8 +2,7 @@
 
 Cross-shore wave, hydrodynamic, sediment-transport, and morphology model in Julia.
 
-This README is a usage guide. For the underlying physics, see the methods write-ups
-under [`docs/`](docs/).
+This README is a usage guide.
 
 ---
 
@@ -269,50 +268,6 @@ benchmark regressions.
 
 ---
 
-## Compiling a standalone binary
-
-For distribution to users without Julia, [`compile/`](compile/) contains a
-`PackageCompiler.jl` build driver. From the repo root:
-
-```bash
-# macOS / Linux
-./compile/build.sh
-
-# Windows (PowerShell)
-.\compile\build.ps1
-```
-
-Produces `compile/build/cshore-julia-<os>-<arch>/bin/cshore-julia[.exe]`. The
-binary accepts a `.infile`, `.cshore` TOML, or directory containing an XBeach
-`params.txt`:
-
-```bash
-./compile/build/cshore-julia-macos-aarch64/bin/cshore-julia path/to/run.cshore \
-    --outdir ./out --interval 3600
-```
-
-PackageCompiler does **not** cross-compile — run the build natively on each
-target OS. First build takes 20–60 minutes; subsequent builds are faster.
-
----
-
-## Documentation
-
-Methods write-ups (LaTeX, drop-in for a manuscript or supplement) under
-[`docs/`](docs/):
-
-- `thermal_model.tex` / `thermal_model_short.tex` — 1D permafrost / active-layer
-  submodel
-- `multifraction_short.tex` / `multifraction_simple.tex` — multi-fraction bed
-  composition + per-fraction transport
-- `hydro_waves_short.tex` — wave and hydrodynamic solvers
-- `diffusion_snow_short.tex` — hillslope diffusion + snow cover
-
-Each has a corresponding `.bib` file with citation stubs for inclusion in a
-manuscript bibliography.
-
----
-
 ## Repository layout
 
 ```
@@ -334,8 +289,6 @@ ext/
 └── CSHOREDataExt.jl    # NDBC / NOAA fetching (optional, weak-dep)
 
 qml_gui/                # QML.jl desktop GUI
-compile/                # PackageCompiler build driver
-docs/                   # methods write-ups (LaTeX)
 examples/               # demo + benchmark scripts
 test/                   # test suite + fixtures
 ```
