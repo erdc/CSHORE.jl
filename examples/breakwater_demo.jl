@@ -86,11 +86,11 @@ end
 #     practice (e.g. CIRIA, ASCE rubble-mound design guidance).
 zh_break = copy(zh_base)
 # Genuine offshore breakwater: in the surf-zone outer edge at ~3 m depth,
-# crest just barely submerged so it's an effective wave-energy filter.
+# crest emergent at +0.5 m so it overtops only at the storm-surge peak.
 # Toe-protection apron (defined below in `break_z`) extends 20 m on each
 # flank to suppress the unrealistic toe scour that an unprotected
 # hardbottom edge produces in a single-grain CSHORE setup.
-const BREAK_CREST = -0.5      # crest 0.5 m below MSL — emergent at low tide
+const BREAK_CREST = 0.5       # crest 0.5 m above MSL (emergent rubble-mound)
 const CREST_X_LO = 220.0
 const CREST_X_HI = 270.0
 const FLANK_W    = 10.0
@@ -146,9 +146,13 @@ end
 const NDAYS = 7
 const NTIMES = NDAYS * 24 + 1
 tbc    = collect(range(0.0, NDAYS * 86400.0; length=NTIMES))
-hrmsbc = [0.5 + 2.0 * exp(-((t - 0.5*NDAYS*86400.0)/86400.0)^2) for t in tbc]
-tpbc   = fill(10.0, NTIMES)
-swlbc  = [0.0 + 0.8 * exp(-((t - 0.5*NDAYS*86400.0)/86400.0)^2) for t in tbc]
+# Stronger storm: peak Hrms = 4.0 m, peak surge = +1.0 m. With an emergent
+# breakwater crest at +0.5 m, this places the still-water level above the
+# crest only briefly at the storm peak — enough to drive overtopping but
+# small enough that the breakwater still dominates the wave field.
+hrmsbc = [0.5 + 3.5 * exp(-((t - 0.5*NDAYS*86400.0)/86400.0)^2) for t in tbc]
+tpbc   = fill(11.0, NTIMES)
+swlbc  = [0.0 + 1.0 * exp(-((t - 0.5*NDAYS*86400.0)/86400.0)^2) for t in tbc]
 
 # ============================================================================
 # 4. Build & run both cases
