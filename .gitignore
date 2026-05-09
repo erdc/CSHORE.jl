@@ -40,8 +40,9 @@ quickrun_*/
 
 # Stray test NetCDFs / images that land in the repo root or bin/
 /*.nc
-bin/*.nc
-bin/*.png
+
+# Compiled binary output directory (built locally, shipped out-of-band)
+bin/
 
 # ---------------------------------------------------------------------------
 # Benchmark data (downloaded lazily; can be many GB)
