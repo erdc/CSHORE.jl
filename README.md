@@ -2,6 +2,10 @@
 
 Cross-shore wave, hydrodynamic, sediment-transport, and morphology model in Julia.
 
+Julia port of the original FORTRAN CSHORE
+([erdc/cshore](https://github.com/erdc/cshore)), with extensions for Arctic
+thermal / active-layer processes and multi-fraction sediment transport.
+
 This README is a usage guide.
 
 ---
@@ -68,8 +72,7 @@ A typical thermal demo: load `bathy_beach_dune.csv` + `waves_year.csv` + tick
 
 ## Running the benchmark suites
 
-There are five tracked benchmark sets under [`examples/benchmarks/`](examples/benchmarks/),
-each with its own `README.md` and a runner script.
+Three tracked benchmark sets under [`examples/benchmarks/`](examples/benchmarks/).
 
 ### ERDC USACE testbed
 
@@ -110,58 +113,24 @@ for f in examples/benchmarks/analytical/*.jl; do
 done
 ```
 
-### Aeolian
-
-20 cases under [`examples/benchmarks/aeolian/`](examples/benchmarks/aeolian/) covering
-dry-beach buildup, vegetation-mediated deposition, multi-fraction armouring, dune
-growth, and Arctic-composite scenarios. Run individually:
-
-```bash
-julia --project=. examples/benchmarks/aeolian/01_dry_beach_buildup.jl
-```
-
-### Fluvial
-
-Stable-channel and degradation tests under
-[`examples/benchmarks/fluvial/`](examples/benchmarks/fluvial/).
-
 ---
 
 ## Running the examples
 
-Stand-alone demonstration scripts live under [`examples/`](examples/). All assume
-the main project is active (`julia --project=.`).
+Two proof-of-concept scripts live under [`examples/`](examples/). They share an
+environment under [`examples/Project.toml`](examples/Project.toml) which is
+auto-instantiated on first run.
 
 | Script | What it does |
 | ------ | ------------ |
-| `phase3_morphodynamics.jl`  | Single-grain morphodynamic test case (planar beach, 30 days) |
-| `phase4_multifraction.jl`   | Three-fraction grain-sorting test |
-| `phase4_long_term.jl`       | Multi-year variable wave climate run |
-| `phase4_mass_balance.jl`    | Mass-balance comparison across BC depths |
-| `phase5_bmi_example.jl`     | BMI v2.0 wrapper demo (lifecycle + grid info + value access) |
-| `thermal_seasonal_1yr.jl`   | Annual seasonal active-layer cycle on an arctic bluff |
-| `revetment_demo.jl`         | Hardbottom + dynamic revetment configuration |
-| `nbs_comparison.jl`         | Nature-based solutions: vegetation, gravel, breakwater comparisons |
-| `interactive_notebook.jl`   | Pluto reactive notebook (open via `using Pluto; Pluto.run()`) |
-| `q2d_oblique_wave_evolution.jl`     | Quasi-2D transect-grid example |
-| `q2d_jetty_longshore_drift.jl`      | Jetty / longshore-drift Q2D demo |
-| `q2d_nourishment_variable_angle.jl` | Beach nourishment under variable wave angle |
-| `sedex2_hindcast.jl`        | SEDEX2 field hindcast (Oysterville, WA) |
-| `tuktoyaktuk_hindcast.jl`   | Tuktoyaktuk Arctic-coast hindcast |
-| `tuktoyaktuk_calibration.jl`| Calibration sweep for the Tuktoyaktuk site |
+| `revetment_demo.jl`       | Multi-fraction beach + gravel revetment + bluff, 1-year run with hardbottom and 10 grain-size classes |
+| `thermal_seasonal_1yr.jl` | Annual active-layer cycle on an Arctic bluff with thermal/permafrost coupling |
 
-Run one with:
+Run with:
 
 ```bash
-julia --project=. examples/phase4_multifraction.jl
-```
-
-The calibration scripts (`sedex2_calibrate_*.jl`) use `SymbolicRegression` and
-`Evolutionary` and live in a separate environment under
-[`examples/Project.toml`](examples/Project.toml):
-
-```bash
-julia --project=examples examples/sedex2_calibrate_ga.jl
+julia --project=examples examples/revetment_demo.jl
+julia --project=examples examples/thermal_seasonal_1yr.jl
 ```
 
 ---
@@ -285,8 +254,8 @@ src/                    # simulation core
 └── io/                 # .infile / .cshore / NetCDF / XBeach readers + writer
 
 ext/
-├── CSHOREMakieExt.jl   # CairoMakie plotting (optional, weak-dep)
-└── CSHOREDataExt.jl    # NDBC / NOAA fetching (optional, weak-dep)
+├── CSHOREMakieExt.jl   # CairoMakie plotting (optional)
+└── CSHOREDataExt.jl    # NDBC / NOAA fetching (optional)
 
 qml_gui/                # QML.jl desktop GUI
 examples/               # demo + benchmark scripts

@@ -12,7 +12,17 @@ Produces:
   - Static diagnostic PNGs
 =============================================================================#
 
-import Pkg; Pkg.activate(joinpath(@__DIR__, ".."))
+import Pkg
+const CSHORE_PATH = get(ENV, "CSHORE_PATH", joinpath(@__DIR__, ".."))
+Pkg.activate(@__DIR__)
+try
+    using CSHORE
+    import CairoMakie, NCDatasets, Dates
+catch
+    Pkg.develop(path=CSHORE_PATH)
+    Pkg.add(["CairoMakie", "NCDatasets", "Dates", "Printf"])
+    Pkg.instantiate()
+end
 using CSHORE
 import CairoMakie, NCDatasets, Dates
 using Printf

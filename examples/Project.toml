@@ -1,17 +1,11 @@
 [deps]
-BasicModelInterface = "59605e27-edc0-445a-b93d-c09a3a50b330"
 CSHORE = "a1c92f1e-4d5b-4a7e-9f8c-2b3c4d5e6f70"
-CSV = "336ed68f-0bac-5ca0-87d4-7b16caf5d00b"
 CairoMakie = "13f3f980-e62b-5c42-98c6-ff1f3baf88f0"
-DataFrames = "a93c6f00-e57d-5684-b7b6-d8193f3e46c0"
-Evolutionary = "86b6b26d-c046-49b6-aa0b-5f0f74682bd6"
-MAT = "23992714-dd62-5051-b70f-ba57cb901cac"
+Dates = "ade2ca70-3891-5945-98fb-dc099432e06a"
+DelimitedFiles = "8bb1440f-4735-579b-a4ab-409b98df4dab"
 NCDatasets = "85f8d34a-cbdd-5861-8df4-14fed0d494ab"
-SymbolicRegression = "8254be44-1295-4e6a-a16d-46603ac705cb"
+Printf = "de0858da-6303-5e67-8744-51eddeeeb8d7"
+Random = "9a3f8284-a2c9-5f02-9a11-845980a1fd5c"
 
 [sources]
 CSHORE = {path = ".."}
-
-[compat]
-Evolutionary = "0.11"
-SymbolicRegression = "0.20"
