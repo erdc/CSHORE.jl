@@ -35,7 +35,8 @@ function run_simulation!(config::CshoreConfig;
                          write_composition::Bool=true,
                          write_T_profile::Bool=true,
                          write_transport::Bool=true,
-                         provenance::Union{ProvenanceConfig,Nothing}=nothing)
+                         provenance::Union{ProvenanceConfig,Nothing}=nothing,
+                         progress_callback::Union{Function,Nothing}=nothing)
     state = initialize_state(config)
     apply_initial_bathymetry!(state, config)
     compute_derived_constants!(state, config)
@@ -89,11 +90,23 @@ function run_simulation!(config::CshoreConfig;
         # ILAB=0 (field mode): timebc has NWAVE+1 entries; NWAVE windows between them.
         # ILAB=1 (lab mode):   timebc has NWAVE entries;   each entry is its own run.
         n_steps = config.options.ilab == 1 ? ntimes : ntimes - 1
-        for itime in 1:max(1, n_steps)
+        n_steps_total = max(1, n_steps)
+        for itime in 1:n_steps_total
             step_bc_window!(state, config, itime; prov_state=prov_state,
                             prov_cfg=provenance)
             if writer !== nothing
                 maybe_write_step!(writer, state, state.time; prov_state=prov_state)
+            end
+            # Optional progress hook — used by the GUIs to update a progress
+            # bar between BC windows. Wrapped in a try/catch so a misbehaving
+            # callback can't take down the simulation.
+            if progress_callback !== nothing
+                try
+                    progress_callback(itime, n_steps_total, state)
+                catch err
+                    @warn "run_simulation!: progress_callback raised — disabling" exception=err
+                    progress_callback = nothing
+                end
             end
         end
     finally
@@ -1112,14 +1125,29 @@ function transform_waves!(state::CshoreState, config::CshoreConfig,
         state.usta[i]  = sigt > 1e-10 ? min(state.umean[i] / sigt, 1.0) : 0.0
 
         # Wave nonlinearity: always store Ursell; compute Sk/As by chosen
-        # method (1=Ruessink empirical, 2=Stokes 2nd-order zero-calibration).
+        # method. Method selection precedence:
+        #   1. AsymmetryConfig (config.asymm) — preferred, allows :boussinesq_diss
+        #   2. Legacy options.iasym integer (1=Ruessink, 2=Stokes2)
         # Transport coupling is gated by options.iasym in sedtra!.
         # Note: use wkp_arr[i] (local wavenumber) — NOT wn[i] (Cg/Cp ratio).
         state.ursell[i] = ursell_number(state.hrms[i], state.wkp_arr[i], state.h[i])
-        sk, as_ = if config.options.iasym == 2
-            stokes2_skewness(state.wkp_arr[i], state.h[i], state.hrms[i])
+        sk_method = if config.asymm !== nothing
+            config.asymm.method
+        elseif config.options.iasym == 2
+            :stokes2
         else
-            # Default (iasym=0 diagnostic OR iasym=1 transport): Ruessink
+            :ruessink
+        end
+        sk, as_ = if sk_method == :stokes2 || sk_method == :boussinesq_diss
+            # Sk from Stokes2 (zero-calibration); As filled by Ruessink as a
+            # fallback so :stokes2 still has a non-zero As value if the user
+            # has facAS > 0. For :boussinesq_diss this gets overwritten in
+            # a second pass below using the dissipation gradient.
+            sk_s2, _ = stokes2_skewness(state.wkp_arr[i], state.h[i], state.hrms[i])
+            _, as_r = ruessink_skewness_asymmetry(state.ursell[i])
+            (sk_s2, sk_method == :boussinesq_diss ? 0.0 : as_r)
+        else
+            # :ruessink (default) — Ursell-based Sk and As
             ruessink_skewness_asymmetry(state.ursell[i])
         end
 
@@ -1270,6 +1298,54 @@ function transform_waves!(state::CshoreState, config::CshoreConfig,
         end
     end
 
+    # ── Boussinesq asymmetry from breaker-dissipation gradient ──────────────
+    # When config.asymm.method == :boussinesq_diss, override state.asymmetry
+    # with the Doering & Bowen (1995) / Reniers et al. (2004) closure:
+    #
+    #   As(j) = -K_as · (∂Db/∂x · h) / (g · max(Hrms², ε) · ω)
+    #
+    # The breaker-dissipation gradient is naturally peaked across the breaking
+    # transition zone and changes sign across the bar crest, capturing the
+    # acceleration-skewness signature that the Ursell-based Ruessink form
+    # misses. Sk has already been set above (Stokes2). The result is clamped
+    # to ±diss_grad_cap to prevent runaway in numerically rough zones.
+    if config.asymm !== nothing && config.asymm.method == :boussinesq_diss && jp1 ≥ 3
+        K_as = config.asymm.K_as
+        cap  = config.asymm.diss_grad_cap
+        win  = max(1, config.asymm.smooth_diss_window)
+
+        # Optional pre-smooth Db with a centered boxcar (helps numerical noise)
+        Db_smooth = similar(state.dbsta, jp1)
+        @inbounds for i in 1:jp1
+            i0 = max(1, i - win); i1 = min(jp1, i + win)
+            s = 0.0; n = 0
+            for k in i0:i1
+                s += state.dbsta[k]; n += 1
+            end
+            Db_smooth[i] = n > 0 ? s / n : 0.0
+        end
+
+        @inbounds for i in 2:(jp1-1)
+            # Centered gradient (∂Db/∂x). Positive on the seaward face of
+            # the bar (Db rising toward break point), negative beyond.
+            dDbdx = (Db_smooth[i+1] - Db_smooth[i-1]) / (2.0 * dx)
+            # ω = 2π / Tp from current BC window (Tp is window-constant).
+            ωj = wave.tp > 0.0 ? (2.0 * π / wave.tp) : 0.0
+            ωj <= 0.0 && continue
+            Hrms2 = max(state.hrms[i] * state.hrms[i], 1e-6)
+            h_j   = max(state.h[i], 0.05)
+            # Dimensionless As proxy. Sign convention: positive ∂Db/∂x
+            # (waves breaking → dissipation rising) → As < 0 (front-leaning,
+            # acceleration-skewed) which drives onshore bedload via the
+            # Ruessink-style coupling. Hence the leading minus.
+            As_j = -K_as * dDbdx * h_j / (GRAV * Hrms2 * ωj)
+            state.asymmetry[i] = clamp(As_j, -cap, cap)
+        end
+        # Boundary nodes: copy adjacent value to avoid spurious endpoints.
+        state.asymmetry[1]   = state.asymmetry[2]
+        state.asymmetry[jp1] = state.asymmetry[jp1-1]
+    end
+
     # Smooth h, sigma, ustd, umean, usta, dfsta, dbsta
     if config.options.ismooth == 1 && jp1 ≥ 3
         smooth_tridiagonal!(view(state.h,      1:jp1))
@@ -1279,6 +1355,11 @@ function transform_waves!(state::CshoreState, config::CshoreConfig,
         smooth_tridiagonal!(view(state.usta,   1:jp1))
         smooth_tridiagonal!(view(state.dfsta,  1:jp1))
         smooth_tridiagonal!(view(state.dbsta,  1:jp1))
+        # Smooth the Boussinesq-derived As alongside dbsta (consistent with
+        # the smoothing applied to its source field).
+        if config.asymm !== nothing && config.asymm.method == :boussinesq_diss
+            smooth_tridiagonal!(view(state.asymmetry, 1:jp1))
+        end
         if iveg == 3
             smooth_tridiagonal!(view(state.dvegsta, 1:jp1))
         end

@@ -1,0 +1,83 @@
+% =============================================================================
+% diffusion_snow_short.tex --- Two short paragraphs on the hillslope-
+% diffusion and snow-cover submodels in CSHORE.jl. Drop-in: no preamble,
+% expects amsmath. Replace \texttt{cite-...} placeholders with your bib keys.
+% =============================================================================
+
+\subsection*{Hillslope diffusion}
+
+Non-wave, gravity-driven mass wasting of the subaerial bluff and dune face
+is represented by a nonlinear hillslope-diffusion submodel solved jointly
+with the wave / sediment / Exner step at every BC window. Letting
+$s = |\partial z_{b}/\partial x|$ denote the local slope magnitude, the
+bed elevation evolves as
+\begin{equation}
+  \frac{\partial z_{b}}{\partial t}
+   \;=\; \frac{\partial}{\partial x}\!\left(D\,\frac{\partial z_{b}}{\partial x}\right),
+   \qquad
+   D(s) \;=\; D_{0}\!\left[\,1 + f_{c}\,(s/s_{c})^{n}\,\right],
+\end{equation}
+where $D_{0}$ is the linear (small-slope) diffusivity, $s_{c}$ is a
+critical slope close to the angle of repose, and $f_{c}$, $n$ control
+how strongly the diffusivity is amplified as $s\!\to\!s_{c}$
+\citep{cite-roering1999,cite-culling1960}. The first term in the bracket
+is the classical linear hillslope-creep term ($D \approx D_{0}$ for
+$s\!\ll\!s_{c}$); the second introduces the steep, scarp-preserving
+nonlinear response expected for cohesive, ice-bonded permafrost bluffs as
+$s$ approaches $s_{c}$. The hardbottom
+$z_{b,\text{hard}}$ from the thermal model is enforced as a non-erodible
+floor, so frozen or armored cells block the diffusive flux to and from
+their neighbours. When the thermal submodel is active and
+\code{thermal\_control=true}, $D$ is set to zero wherever the active layer
+is thinner than a configurable threshold (\code{thaw\_threshold},
+default $0.01$\,m), so frozen ground neither moves nor accepts sediment
+from above --- consistent with the conceptual block-failure framework of
+Arctic bluff retreat \citep{cite-hoquepollard,cite-barnhart}. An optional
+swash-zone variant uses a separate, typically gentler critical slope and
+larger $D_{0}$ between two wetting-probability thresholds, so wave-loaded
+sediment slumps on a shallower angle of repose while the dry bluff above
+keeps its steep-scarp behaviour.
+
+\subsection*{Snow cover}
+
+A simple snow-cover submodel modulates the surface boundary condition of
+the thermal solver to capture the strong winter insulation that sets the
+ground-temperature regime in cold regions \citep{cite-goodrich1982,
+cite-sturm1997}. At every cross-shore node, snow depth $d_{\text{snow}}(j)$
+is updated each BC window by either (i) a prescribed time series supplied
+in the boundary forcing, or (ii) a degree-day mass-balance model
+\citep{cite-hock2003},
+\begin{equation}
+  \frac{\Delta d_{\text{snow}}}{\Delta t} \;=\;
+  \begin{cases}
+    a_{\text{accum}}, & T_{\text{air}} < 0,\\[2pt]
+    -\,a_{\text{melt}}\,T_{\text{air}}, & T_{\text{air}} > 0,
+  \end{cases}
+  \qquad
+  d_{\text{snow}} \in [0,\,d_{\max}],
+\end{equation}
+with default accumulation and melt rates of
+$a_{\text{accum}}=2\,\mathrm{mm\,h^{-1}}$ when air is below freezing and
+$a_{\text{melt}}=5\,\mathrm{mm\,h^{-1}\,K^{-1}}$ above freezing, capped at
+a user-set $d_{\max}$ ($0.3$\,m by default). Submerged nodes are held at
+$d_{\text{snow}}=0$, and within the swash band the existing snow depth is
+attenuated by $(1-p_{\text{wet}})$ each call so wave-driven wetting strips
+seasonal snow from the foreshore. The instantaneous snow depth is then
+converted to an additional surface thermal resistance
+$R_{\text{snow}} = d_{\text{snow}}/k_{\text{snow}}$ and added in series
+with any permanent sod / moss insulation $R_{\text{sod}}$, reducing the
+top-of-column heat flux $q_{\text{top}}$,
+\begin{equation}
+  q_{\text{top}} \;=\; -\,\frac{T_{\text{near-surface}} - T_{\text{surface}}}
+                       {\,R_{\text{cond}} + R_{\text{sod}} + R_{\text{snow}}\,},
+\end{equation}
+where $R_{\text{cond}}$ is the near-surface conductive resistance of the
+ground itself. Because $q_{\text{top}}$ is the upper boundary value of the
+heat flux $q$ that appears in the Fourier heat equation, a thicker or less
+conductive snowpack reduces $|q_{\text{top}}|$ and therefore the
+near-surface energy-input rate $Q = -\partial q/\partial z$, slowing both
+the winter cooling and the summer warming of the underlying active layer. The default snow conductivity
+$k_{\text{snow}}=0.15\,\mathrm{W\,m^{-1}\,K^{-1}}$ is in the range
+reported for low-density tundra snow
+\citep{cite-sturm1997}; for sites with measured snow stratigraphy a
+prescribed depth time series is the recommended forcing route.

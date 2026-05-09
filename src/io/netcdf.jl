@@ -158,6 +158,8 @@ function open_netcdf(path::AbstractString, config::CshoreConfig, state::CshoreSt
         _attrs("m s-1", "mean cross-shore velocity (undertow)", "sea_water_x_velocity"))
     defVar(ds, "ustd", Float64, ("x", "time"); attrib =
         _attrs("m s-1", "cross-shore velocity standard deviation (orbital)"))
+    defVar(ds, "vmean", Float64, ("x", "time"); attrib =
+        _attrs("m s-1", "mean alongshore velocity (longshore current)", "sea_water_y_velocity"))
     defVar(ds, "qbreak", Float64, ("x", "time"); attrib =
         _attrs("1", "fraction of breaking waves"))
     defVar(ds, "q_total", Float64, ("x", "time"); attrib =
@@ -335,6 +337,7 @@ function write_step!(w::NetcdfWriter, state::CshoreState, t::Float64;
     w.ds["sigma"][:, it]   = view(state.sigma,   1:nn)
     w.ds["umean"][:, it]   = view(state.umean,   1:nn)
     w.ds["ustd"][:, it]    = view(state.ustd,    1:nn)
+    w.ds["vmean"][:, it]   = view(state.vmean,   1:nn)
     w.ds["qbreak"][:, it]  = view(state.qbreak,  1:nn)
     w.ds["q_total"][:, it]  = view(state.q_total, 1:nn)
     w.ds["hrms_ig"][:, it]  = view(state.hrms_ig, 1:nn)

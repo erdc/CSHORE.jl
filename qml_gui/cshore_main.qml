@@ -1,0 +1,543 @@
+// =============================================================================
+// cshore_main.qml -- declarative UI for the CSHORE.jl QML GUI.
+//
+// Two-way bound to JuliaPropertyMaps:
+//   params : editable model + I/O parameters
+//   ui     : live UI state observables (statusMsg, running, progress, ...)
+//
+// Buttons call @qmlfunction-registered Julia functions:
+//   Julia.run_quick_sim()       run the simulation
+//   Julia.test_click()          diagnostic
+//   Julia.set_csv_path(k, url)  set params[k] from a FileDialog URL
+//   Julia.clear_csv_path(k)     reset params[k] to ""
+// =============================================================================
+
+import QtQuick
+import QtQuick.Controls
+import QtQuick.Layouts
+import QtQuick.Dialogs
+import jlqml
+
+ApplicationWindow {
+    id: root
+    visible: true
+    width: 1080
+    height: 820
+    title: "CSHORE.jl — Quick Run (QML)"
+
+    function fnum(v, digits) {
+        if (digits === undefined) digits = 3;
+        return Number(v).toFixed(digits);
+    }
+    function setNum(key, txt) {
+        var n = parseFloat(txt);
+        if (!isNaN(n)) params[key] = n;
+    }
+
+    // --------- File dialogs (one each for bathy + waves) ---------------
+    FileDialog {
+        id: bathyDialog
+        title: "Select bathymetry CSV (columns: x, z)"
+        nameFilters: ["CSV files (*.csv *.txt)", "All files (*)"]
+        onAccepted: Julia.set_csv_path("bathy_csv", selectedFile.toString())
+    }
+    FileDialog {
+        id: wavesDialog
+        title: "Select waves CSV (columns: time, hrms, tp, swl[, wangle])"
+        nameFilters: ["CSV files (*.csv *.txt)", "All files (*)"]
+        onAccepted: Julia.set_csv_path("waves_csv", selectedFile.toString())
+    }
+    FileDialog {
+        id: thermalDialog
+        title: "Select thermal CSV (columns: time, T_air, T_water[, snow_depth])"
+        nameFilters: ["CSV files (*.csv *.txt)", "All files (*)"]
+        onAccepted: Julia.set_csv_path("thermal_csv", selectedFile.toString())
+    }
+
+    RowLayout {
+        anchors.fill: parent
+        anchors.margins: 12
+        spacing: 12
+
+        // ===================================================================
+        // LEFT: parameter form (scrollable so it fits more sections)
+        // ===================================================================
+        ScrollView {
+            Layout.preferredWidth: 480
+            Layout.fillHeight: true
+            clip: true
+
+            ColumnLayout {
+                width: 460
+                spacing: 8
+
+                // ---------- Case ------------------------------------------
+                GroupBox {
+                    title: "Case"
+                    Layout.fillWidth: true
+                    GridLayout {
+                        columns: 2
+                        anchors.fill: parent
+                        columnSpacing: 12
+
+                        Label { text: "Case name" }
+                        TextField {
+                            Layout.fillWidth: true
+                            text: params.case_name
+                            onEditingFinished: params.case_name = text
+                        }
+
+                        Label { text: "Profile (preset)" }
+                        ComboBox {
+                            Layout.fillWidth: true
+                            model: ["planar_beach", "beach_dune"]
+                            currentIndex: model.indexOf(params.profile) >= 0
+                                          ? model.indexOf(params.profile) : 0
+                            onActivated: params.profile = currentText
+                        }
+                    }
+                }
+
+                // ---------- External CSVs ---------------------------------
+                GroupBox {
+                    title: "External time series (optional — overrides preset/form)"
+                    Layout.fillWidth: true
+                    ColumnLayout {
+                        anchors.fill: parent
+                        spacing: 4
+
+                        // Bathy CSV
+                        RowLayout {
+                            Layout.fillWidth: true
+                            Label { text: "Bathy CSV"; Layout.preferredWidth: 90 }
+                            TextField {
+                                Layout.fillWidth: true
+                                readOnly: true
+                                placeholderText: "(none — using preset)"
+                                text: params.bathy_csv
+                            }
+                            Button {
+                                text: "Browse…"
+                                onClicked: bathyDialog.open()
+                            }
+                            Button {
+                                text: "✕"
+                                Layout.preferredWidth: 30
+                                enabled: params.bathy_csv.length > 0
+                                onClicked: Julia.clear_csv_path("bathy_csv")
+                            }
+                        }
+
+                        // Waves CSV
+                        RowLayout {
+                            Layout.fillWidth: true
+                            Label { text: "Waves CSV"; Layout.preferredWidth: 90 }
+                            TextField {
+                                Layout.fillWidth: true
+                                readOnly: true
+                                placeholderText: "(none — using form values)"
+                                text: params.waves_csv
+                            }
+                            Button {
+                                text: "Browse…"
+                                onClicked: wavesDialog.open()
+                            }
+                            Button {
+                                text: "✕"
+                                Layout.preferredWidth: 30
+                                enabled: params.waves_csv.length > 0
+                                onClicked: Julia.clear_csv_path("waves_csv")
+                            }
+                        }
+
+                        Label {
+                            Layout.fillWidth: true
+                            wrapMode: Text.Wrap
+                            font.pointSize: 9
+                            color: "#666"
+                            text: "Bathy columns: x, z (m). Waves columns: time (s), hrms (m), " +
+                                  "tp (s), swl (m), wangle (rad, optional). Either or both " +
+                                  "can be supplied."
+                        }
+                    }
+                }
+
+                // ---------- Geometry (preset only) ------------------------
+                GroupBox {
+                    title: "Geometry (used when no bathy CSV)"
+                    Layout.fillWidth: true
+                    enabled: params.bathy_csv.length === 0
+                    ColumnLayout {
+                        anchors.fill: parent
+                        spacing: 4
+
+                        GridLayout {
+                            columns: 2
+                            Layout.fillWidth: true
+                            columnSpacing: 12
+
+                            Label { text: "Offshore depth (m below SWL)" }
+                            TextField { Layout.fillWidth: true
+                                text: fnum(params.depth_m, 2)
+                                onEditingFinished: setNum("depth_m", text) }
+
+                            Label { text: "Beach slope (rise/run)" }
+                            TextField { Layout.fillWidth: true
+                                text: fnum(params.slope_rr, 3)
+                                onEditingFinished: setNum("slope_rr", text) }
+
+                            Label { text: "Backshore elevation (m above SWL)" }
+                            TextField { Layout.fillWidth: true
+                                text: fnum(params.backshore_elev_m, 2)
+                                onEditingFinished: setNum("backshore_elev_m", text) }
+
+                            Label { text: "Dune height (m above backshore)" }
+                            TextField { Layout.fillWidth: true
+                                text: fnum(params.dune_m, 2)
+                                onEditingFinished: setNum("dune_m", text) }
+
+                            Label { text: "Grid spacing dx (m)" }
+                            TextField { Layout.fillWidth: true
+                                text: fnum(params.dx_m, 2)
+                                onEditingFinished: setNum("dx_m", text) }
+                        }
+
+                        Label {
+                            Layout.fillWidth: true
+                            wrapMode: Text.Wrap
+                            font.pointSize: 9
+                            color: "#666"
+                            text: "Profile length is computed from the geometry. " +
+                                  "Planar beach: L = (depth + backshore) / slope. " +
+                                  "Beach + dune: same beach face + 4·σ extension past dune crest. " +
+                                  "Dune crest sits at z = backshore + dune height."
+                        }
+                    }
+                }
+
+                // ---------- Wave forcing (preset only) --------------------
+                GroupBox {
+                    title: "Wave forcing (used when no waves CSV)"
+                    Layout.fillWidth: true
+                    enabled: params.waves_csv.length === 0
+                    GridLayout {
+                        columns: 2
+                        anchors.fill: parent
+                        columnSpacing: 12
+
+                        Label { text: "Hrms (m)" }
+                        TextField { Layout.fillWidth: true
+                            text: fnum(params.hrms, 2)
+                            onEditingFinished: setNum("hrms", text) }
+
+                        Label { text: "Period Tp (s)" }
+                        TextField { Layout.fillWidth: true
+                            text: fnum(params.tp, 2)
+                            onEditingFinished: setNum("tp", text) }
+
+                        Label { text: "Still water level SWL (m)" }
+                        TextField { Layout.fillWidth: true
+                            text: fnum(params.swl, 2)
+                            onEditingFinished: setNum("swl", text) }
+
+                        Label { text: "Duration (hours)" }
+                        TextField { Layout.fillWidth: true
+                            text: fnum(params.duration_h, 1)
+                            onEditingFinished: setNum("duration_h", text) }
+                    }
+                }
+
+                // ---------- Timing ----------------------------------------
+                GroupBox {
+                    title: "Timing"
+                    Layout.fillWidth: true
+                    GridLayout {
+                        columns: 2
+                        anchors.fill: parent
+                        columnSpacing: 12
+
+                        Label { text: "BC time step (hours)" }
+                        TextField { Layout.fillWidth: true
+                            text: fnum(params.bc_dt_hours, 3)
+                            placeholderText: "e.g. 1.0  (form mode only)"
+                            onEditingFinished: setNum("bc_dt_hours", text) }
+
+                        Label { text: "Output interval (s, 0 = auto)" }
+                        TextField { Layout.fillWidth: true
+                            text: fnum(params.output_interval_s, 1)
+                            placeholderText: "0 = auto (≈ duration / 24)"
+                            onEditingFinished: setNum("output_interval_s", text) }
+                    }
+                }
+
+                // ---------- Sediment (multi-fraction) ---------------------
+                GroupBox {
+                    title: "Sediment composition"
+                    Layout.fillWidth: true
+                    ColumnLayout {
+                        anchors.fill: parent
+                        spacing: 4
+
+                        GridLayout {
+                            columns: 2
+                            Layout.fillWidth: true
+                            columnSpacing: 12
+
+                            Label { text: "Grain sizes (mm, comma-sep)" }
+                            TextField { Layout.fillWidth: true
+                                text: params.grain_sizes_mm
+                                placeholderText: "e.g.  0.15, 0.30, 0.60"
+                                onEditingFinished: params.grain_sizes_mm = text }
+
+                            Label { text: "Fractions (comma-sep, sum 1)" }
+                            TextField { Layout.fillWidth: true
+                                text: params.grain_fractions
+                                placeholderText: "e.g.  0.3, 0.5, 0.2"
+                                onEditingFinished: params.grain_fractions = text }
+                        }
+
+                        Label {
+                            Layout.fillWidth: true
+                            wrapMode: Text.Wrap
+                            font.pointSize: 9
+                            color: "#666"
+                            text: "Single-grain run: leave one value in each (e.g. \"0.30\" / \"1.0\"). " +
+                                  "Fractions auto-normalize if they don't quite sum to 1."
+                        }
+                    }
+                }
+
+                // ---------- Thermal / permafrost --------------------------
+                GroupBox {
+                    title: "Thermal / permafrost"
+                    Layout.fillWidth: true
+                    ColumnLayout {
+                        anchors.fill: parent
+                        spacing: 4
+
+                        CheckBox {
+                            id: thermalToggle
+                            text: "Enable thermal model (active layer + permafrost hardbottom)"
+                            checked: params.thermal_on
+                            onToggled: params.thermal_on = checked
+                        }
+
+                        GridLayout {
+                            columns: 2
+                            Layout.fillWidth: true
+                            columnSpacing: 12
+                            enabled: params.thermal_on
+
+                            Label { text: "Air temperature (°C)" }
+                            TextField { Layout.fillWidth: true
+                                text: fnum(params.T_air_const, 2)
+                                onEditingFinished: setNum("T_air_const", text) }
+
+                            Label { text: "Water temperature (°C)" }
+                            TextField { Layout.fillWidth: true
+                                text: fnum(params.T_water_const, 2)
+                                onEditingFinished: setNum("T_water_const", text) }
+                        }
+
+                        // Optional CSV — same Browse / Clear pattern as bathy/waves.
+                        RowLayout {
+                            Layout.fillWidth: true
+                            enabled: params.thermal_on
+                            Label { text: "Thermal CSV"; Layout.preferredWidth: 90 }
+                            TextField {
+                                Layout.fillWidth: true
+                                readOnly: true
+                                placeholderText: "(none — using constant T values)"
+                                text: params.thermal_csv
+                            }
+                            Button {
+                                text: "Browse…"
+                                onClicked: thermalDialog.open()
+                            }
+                            Button {
+                                text: "✕"
+                                Layout.preferredWidth: 30
+                                enabled: params.thermal_csv.length > 0
+                                onClicked: Julia.clear_csv_path("thermal_csv")
+                            }
+                        }
+
+                        Label {
+                            Layout.fillWidth: true
+                            wrapMode: Text.Wrap
+                            font.pointSize: 9
+                            color: "#666"
+                            text: "Thermal CSV columns: time (s), T_air (°C), T_water (°C). " +
+                                  "Optional: snow_depth (m). Constant values are used when no CSV is loaded."
+                        }
+                    }
+                }
+
+                // ---------- Free model parameters -------------------------
+                GroupBox {
+                    title: "Free model parameters"
+                    Layout.fillWidth: true
+                    GridLayout {
+                        columns: 2
+                        anchors.fill: parent
+                        columnSpacing: 12
+
+                        Label { text: "effb (breaking diss. eff.)" }
+                        TextField { Layout.fillWidth: true
+                            text: fnum(params.effb, 4)
+                            onEditingFinished: setNum("effb", text) }
+
+                        Label { text: "efff (friction diss. eff.)" }
+                        TextField { Layout.fillWidth: true
+                            text: fnum(params.efff, 4)
+                            onEditingFinished: setNum("efff", text) }
+
+                        Label { text: "blp (bedload param)" }
+                        TextField { Layout.fillWidth: true
+                            text: fnum(params.blp, 4)
+                            onEditingFinished: setNum("blp", text) }
+
+                        Label { text: "slp (suspended param)" }
+                        TextField { Layout.fillWidth: true
+                            text: fnum(params.slp, 3)
+                            onEditingFinished: setNum("slp", text) }
+
+                        Label { text: "tanphi (friction angle)" }
+                        TextField { Layout.fillWidth: true
+                            text: fnum(params.tanphi, 3)
+                            onEditingFinished: setNum("tanphi", text) }
+
+                        Label { text: "Transport smoothing (passes)" }
+                        TextField { Layout.fillWidth: true
+                            text: Math.round(params.n_pickup_smooth).toString()
+                            placeholderText: "0 = off; default 10; up to 30"
+                            onEditingFinished: setNum("n_pickup_smooth", text) }
+                    }
+                }
+
+                // ---------- Output dir ------------------------------------
+                GroupBox {
+                    title: "Output"
+                    Layout.fillWidth: true
+                    GridLayout {
+                        columns: 2
+                        anchors.fill: parent
+                        columnSpacing: 12
+                        Label { text: "Output directory" }
+                        TextField {
+                            Layout.fillWidth: true
+                            text: params.outdir
+                            onEditingFinished: params.outdir = text
+                        }
+                    }
+                }
+
+                // ---------- Run row ---------------------------------------
+                RowLayout {
+                    Layout.fillWidth: true
+                    spacing: 12
+
+                    Button {
+                        id: runButton
+                        text: ui.running ? "Running…" : "Run simulation"
+                        enabled: !ui.running
+                        Layout.preferredWidth: 200
+                        onClicked: {
+                            console.log("[qml] Run clicked");
+                            Julia.run_quick_sim();
+                        }
+                    }
+
+                    Button {
+                        text: "Test"
+                        Layout.preferredWidth: 70
+                        onClicked: {
+                            console.log("[qml] Test clicked");
+                            Julia.test_click();
+                        }
+                    }
+
+                    BusyIndicator {
+                        running: ui.running
+                        visible: ui.running
+                        Layout.preferredHeight: 24
+                        Layout.preferredWidth: 24
+                    }
+
+                    Item { Layout.fillWidth: true }
+                }
+
+                // Spacer so the form sits at the top of the scrollable area.
+                Item { Layout.fillHeight: true; Layout.preferredHeight: 1 }
+            }
+        }
+
+        // ===================================================================
+        // RIGHT: progress + plot + status
+        // ===================================================================
+        ColumnLayout {
+            Layout.fillWidth: true
+            Layout.fillHeight: true
+            spacing: 8
+
+            // Progress row -----------------------------------------------
+            GroupBox {
+                title: "Progress"
+                Layout.fillWidth: true
+                ColumnLayout {
+                    anchors.fill: parent
+                    spacing: 4
+
+                    ProgressBar {
+                        Layout.fillWidth: true
+                        from: 0
+                        to: 1
+                        value: ui.progress
+                    }
+                    Label {
+                        Layout.fillWidth: true
+                        text: ui.elapsed.length > 0 ? ui.elapsed
+                              : (ui.running ? "starting…" : "idle")
+                        font.family: "Menlo, Consolas, monospace"
+                        font.pointSize: 10
+                    }
+                }
+            }
+
+            // Plot panel — 4-panel figure (1200×800), taller now
+            GroupBox {
+                title: "Result plot"
+                Layout.fillWidth: true
+                Layout.preferredHeight: 540
+
+                Image {
+                    id: plotImage
+                    anchors.fill: parent
+                    anchors.margins: 4
+                    source: ui.plotPath
+                    fillMode: Image.PreserveAspectFit
+                    cache: false
+                    asynchronous: true
+                }
+            }
+
+            // Status pane ------------------------------------------------
+            GroupBox {
+                title: "Status"
+                Layout.fillWidth: true
+                Layout.fillHeight: true
+
+                ScrollView {
+                    anchors.fill: parent
+                    TextArea {
+                        text: ui.statusMsg
+                        readOnly: true
+                        wrapMode: TextArea.Wrap
+                        font.family: "Menlo, Consolas, monospace"
+                        font.pointSize: 10
+                    }
+                }
+            }
+        }
+    }
+}

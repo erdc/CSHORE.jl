@@ -137,6 +137,48 @@ _next_float(t::InfileTokens) = parse(Float64, _next_token(t))
 _next_floats(t::InfileTokens, n::Int) = [_next_float(t) for _ in 1:n]
 
 """
+Peek the next int-valued token without consuming it. Returns `nothing` if the
+stream is exhausted or the next token does not parse as an integer (allowing
+a `.0` fractional part). Used by optional fields whose presence depends on
+the file's format flavor (e.g. ISWLSL after IWTRAN=1 in older infiles).
+"""
+function _peek_int(t::InfileTokens)
+    p = t.pos
+    while p ≤ length(t.tokens) && t.tokens[p] == "\n"
+        p += 1
+    end
+    p > length(t.tokens) && return nothing
+    s = t.tokens[p]
+    val = tryparse(Int, s)
+    if val === nothing
+        f = tryparse(Float64, s)
+        f === nothing && return nothing
+        abs(f - round(f)) > 1e-9 && return nothing
+        val = Int(round(f))
+    end
+    return val
+end
+
+"""
+Count the number of numeric tokens remaining on the current line (i.e. up to
+the next `"\\n"` sentinel) without consuming any tokens. Used to detect
+variable-column rows like the bathymetry block where the first row may have
+2, 3, or more columns depending on the writer.
+"""
+function _tokens_until_newline(t::InfileTokens)
+    p = t.pos
+    while p ≤ length(t.tokens) && t.tokens[p] == "\n"
+        p += 1
+    end
+    n = 0
+    while p ≤ length(t.tokens) && t.tokens[p] != "\n"
+        n += 1
+        p += 1
+    end
+    return n
+end
+
+"""
     _next_iprofl(t) -> (iprofl::Int, ismooth::Int)
 
 Decode the ISMOOTH-in-IPROFL encoding convention. IPROFL is read as a float;
@@ -340,12 +382,20 @@ function read_infile(path::AbstractString; strict::Bool=true,
     end
 
     # -------- Landward SWL (IWTRAN==1) — consume to keep pointer aligned --------
+    # ISWLSL is required by the canonical CSHORE_USACE format but absent from
+    # some older / private infiles (e.g. the Vidal & Mansard 1995 structure
+    # test). Peek and only consume if the next token looks like a valid
+    # ISWLSL value (0, 1, or 2). Otherwise default to 0 (seaward SWL = landward
+    # SWL) and leave the token for the bathymetry section.
     if iwtran == 1
-        iswlsl = _next_int(t)
-        if iswlsl == 1
-            nslan = _next_int(t)
-            for _ in 1:(nslan + 1)
-                _next_float(t); _next_float(t)
+        iswlsl_peek = _peek_int(t)
+        if iswlsl_peek !== nothing && iswlsl_peek in (0, 1, 2)
+            iswlsl = _next_int(t)
+            if iswlsl == 1
+                nslan = _next_int(t)
+                for _ in 1:(nslan + 1)
+                    _next_float(t); _next_float(t)
+                end
             end
         end
     end
@@ -393,18 +443,22 @@ function read_infile(path::AbstractString; strict::Bool=true,
         end
 
         # Bathymetry rows.
-        # Private CSHORE_USACE format: first row has 2 cols (x, z); subsequent rows have 3 (x, z, fw).
-        # ERDC CSHORE format (`-->` annotations): ALL rows have 3 cols (x, z, fw), including the first.
+        # Column count on row 1 varies by writer:
+        #   2 cols (x, z)             — private CSHORE_USACE format and the
+        #                                Vidal & Mansard 1995 structure test
+        #   3 cols (x, z, fw)         — most ERDC writers; fw on row 1 also
+        #   ≥4 cols                   — wire-mesh / ISEDAV>1 with extra columns
+        # FORTRAN READ(11,*) is record-based and discards leftover tokens on
+        # the row, so we read x,z (and fw if present) and skip the rest.
         xbinp_cols[l] = Vector{Float64}(undef, nb)
         zbinp_cols[l] = Vector{Float64}(undef, nb)
         fbinp_cols[l] = Vector{Float64}(undef, nb)
+        ncols_row1 = _tokens_until_newline(t)
         xbinp_cols[l][1] = _next_float(t)
         zbinp_cols[l][1] = _next_float(t)
-        if t.erdc
-            fbinp_cols[l][1] = _next_float(t)   # ERDC: fw on first row too
+        if ncols_row1 ≥ 3
+            fbinp_cols[l][1] = _next_float(t)
         end
-        # FORTRAN READ(11,*) is record-based: leftover tokens on row 1 (e.g. fw
-        # in non-ERDC files that still write it) are discarded before row 2.
         _skip_rest_of_line(t)
 
         for j in 2:nb
@@ -485,21 +539,31 @@ function read_infile(path::AbstractString; strict::Bool=true,
     end
 
     # -------- Build VegetationInput (if IVEG >= 1) --------
+    # vegfb = vegcd * vegn * vegb / fb2 must be precomputed here because
+    # read_infile constructs CshoreConfig directly (bypassing build_config,
+    # which is the other place that fills vegfb). Without this, the wave
+    # solver hits a 0×0 BoundsError on the first vegetated step.
     vegetation_in = if iveg >= 1
         vegn_mat = zeros(Float64, max_nb, iline)
         vegb_mat = zeros(Float64, max_nb, iline)
         vegd_mat = zeros(Float64, max_nb, iline)
         vegh_mat = zeros(Float64, max_nb, iline)
+        vegfb_mat = zeros(Float64, max_nb, iline)
         for l in 1:iline
             nb = nbinp_vec[l]
             vegn_mat[1:nb, l] = vegn_cols[l]
             vegb_mat[1:nb, l] = vegb_cols[l]
             vegd_mat[1:nb, l] = vegd_cols[l]
             vegh_mat[1:nb, l] = vegh_cols[l]
+            for j in 1:nb
+                fb2 = max(fbinp[j, l], 1e-12)
+                vegfb_mat[j, l] = vegcd_val * vegn_mat[j, l] * vegb_mat[j, l] / fb2
+            end
         end
         VegetationInput(; vegcd=vegcd_val, vegcdm=vegcdm_val,
                           vegn=vegn_mat, vegb=vegb_mat,
-                          vegd=vegd_mat, vegh=vegh_mat)
+                          vegd=vegd_mat, vegh=vegh_mat,
+                          vegfb=vegfb_mat)
     else
         nothing
     end
@@ -638,6 +702,10 @@ function build_config(; dx::Float64, bathymetry_x::Vector{Float64},
                        aeolian::Union{Nothing,AeolianConfig}=nothing,
                        windshear::Union{Nothing,WindShearConfig}=nothing,
                        ig::Union{Nothing,IgConfig}=nothing,
+                       undertow::Union{Nothing,UndertowConfig}=nothing,
+                       asymm::Union{Nothing,AsymmetryConfig}=nothing,
+                       phase_lag::Union{Nothing,PhaseLagConfig}=nothing,
+                       bailard::Union{Nothing,BailardConfig}=nothing,
                        groundwater::Union{Nothing,GroundwaterConfig}=nothing,
                        rcrest::Float64=NaN,
                        diffusion::Union{Nothing,DiffusionConfig}=nothing,
@@ -658,6 +726,7 @@ function build_config(; dx::Float64, bathymetry_x::Vector{Float64},
                        gamma_max::Float64=0.90,
                        gamma_sr_slope::Float64=3.9,
                        max_dzb_per_step::Float64=0.1,
+                       morph_diffusion::Float64=0.0,
                        breaker_delay::Float64=0.0,
                        min_depth_wcint::Float64=0.10,
                        facSK::Float64=1.0,
@@ -826,12 +895,17 @@ function build_config(; dx::Float64, bathymetry_x::Vector{Float64},
                          aeolian=aeolian,
                          windshear=windshear,
                          ig=ig,
+                         undertow=undertow,
+                         asymm=asymm,
+                         phase_lag=phase_lag,
+                         bailard=bailard,
                          groundwater=groundwater,
                          diffusion=diffusion,
                          swash=swash_cfg,
                          thermal=thermal, thermal_bc=thermal_bc,
                          snow=snow,
                          max_dzb_per_step=max_dzb_per_step,
+                         morph_diffusion=morph_diffusion,
                          breaker_delay=breaker_delay,
                          min_depth_wcint=min_depth_wcint,
                          facSK=facSK, facAS=facAS,

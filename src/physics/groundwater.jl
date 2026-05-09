@@ -34,7 +34,10 @@ Physics layers
 
    Solved with explicit forward-Euler finite differences, sub-stepping at
    dt_gw (default 30 s) within each BC window.  CFL stability requires:
-     dt_gw ≤ nₑ dx² / (2 K (D + max|η|))
+     dt_gw ≤ nₑ dx² / (2 K (D + max(η)))
+   where max(η) is the current maximum water-table elevation in the domain.
+   The solver computes this bound each BC window and auto-corrects dt_sub
+   when gw.dt_gw would exceed it.
 
 2. Van Genuchten soil-water retention curve (unsaturated zone):
 
@@ -183,22 +186,35 @@ function step_groundwater!(state::CshoreState, config::CshoreConfig,
         end
     end
 
-    # ── Boussinesq sub-stepping ───────────────────────────────────────────────
-    # Explicit forward-Euler; sub-step at dt_gw to satisfy CFL.
-    n_sub = max(1, ceil(Int, dt_window / gw.dt_gw))
-    dt_sub = dt_window / n_sub
-
-    # CFL advisory (first call only — cheap guard on gross misconfiguration)
-    # dt_cfl = nₑ dx² / (2 K (D + max|η|));  we use D as a lower bound on
-    # transmissivity, which gives a conservative (too-tight) CFL estimate.
-    dt_cfl = gw.ne * dx^2 / (2.0 * gw.K * gw.D)
-    if dt_sub > dt_cfl * 1.1   # 10% tolerance
-        @warn "Groundwater: dt_gw=$(gw.dt_gw) s may exceed Boussinesq CFL limit " *
-              "($(round(dt_cfl, sigdigits=3)) s for K=$(gw.K), ne=$(gw.ne), " *
-              "D=$(gw.D), dx=$(dx)). Consider reducing dt_gw."
-    end
-
     eta = view(state.gw_eta, :, l)   # working alias — modified in-place
+
+    # ── Boussinesq sub-stepping ───────────────────────────────────────────────
+    # Explicit forward-Euler CFL stability:
+    #   dt ≤ nₑ dx² / (2 K (D + max(η)))
+    #
+    # IMPORTANT: the transmissivity is T = K·(D + η), NOT K·D.  When the water
+    # table is elevated (e.g. η = 2.5 m at IC) the actual CFL limit is
+    # significantly tighter than the D-only estimate.  Using the D-only bound
+    # under-counts sub-steps and produces a numerically unstable (oscillating,
+    # drifting-negative) solution.  We therefore compute the actual CFL from the
+    # current maximum WT and use that to set n_sub, overriding gw.dt_gw when
+    # needed to guarantee stability.
+    eta_max_domain = j_bc < jmax_l ?
+        maximum(view(eta, j_bc:jmax_l)) : eta[j_bc]
+    T_max    = gw.K * max(gw.D + eta_max_domain, gw.D)   # K·max(D+η)
+    dt_cfl   = gw.ne * dx^2 / (2.0 * T_max)              # actual CFL limit (s)
+    dt_safe  = min(gw.dt_gw, dt_cfl * 0.95)              # 5% safety margin
+    n_sub    = max(1, ceil(Int, dt_window / dt_safe))
+    dt_sub   = dt_window / n_sub
+
+    # Warn if user-specified dt_gw exceeded the actual CFL (once per session is
+    # sufficient; the code corrects automatically so this is advisory only).
+    if gw.dt_gw > dt_cfl * 1.05
+        @warn "Groundwater: dt_gw=$(gw.dt_gw) s exceeds actual Boussinesq CFL " *
+              "($(round(dt_cfl, sigdigits=3)) s for K=$(gw.K), ne=$(gw.ne), " *
+              "D=$(gw.D), dx=$(dx), max_eta=$(round(eta_max_domain,digits=2)) m). " *
+              "Auto-corrected to $(round(dt_sub,sigdigits=3)) s ($(n_sub) sub-steps)." maxlog=3
+    end
 
     for _ in 1:n_sub
         _boussinesq_step!(eta, state.zb, l, j_bc, jmax_l, eta_bc, gw_source, gw, dx, dt_sub)
@@ -306,10 +322,18 @@ function _boussinesq_step!(eta::AbstractVector{Float64},
         F_right_j = F_right[j]
         src_j   = j <= length(gw_source) ? gw_source[j] : 0.0
         eta[j] += dt_ne_dx * (F_right_j - F_left) + dt * src_j * ne_inv
-        # Clamp: water table cannot rise above bed surface (ponding is handled
-        # by the wetdry! / overtopping modules; here we cap at zb to avoid
-        # spurious supersaturation in the dry-backshore domain).
-        eta[j] = min(eta[j], zb[j, l])
+        # Clamp: water table cannot rise above bed surface in the dry backshore
+        # (ponding is handled by the wetdry!/overtopping modules).
+        # GUARD: only apply the cap where the bed is still elevated above the
+        # seaward BC.  If morphological erosion has lowered zb[j] below eta_bc,
+        # the node is effectively wet/submerged; forcing eta = zb would create
+        # an artificial WT sink that the diffusion cannot recover from.
+        # For those eroded nodes we let Boussinesq diffusion equilibrate the WT
+        # naturally between the seaward BC and the landward reservoir.
+        zb_j = zb[j, l]
+        if zb_j >= eta_bc
+            eta[j] = min(eta[j], zb_j)
+        end
     end
 
     # Landward boundary node (jmax_l): no-flux → F_{jmax_l+½} = F_{jmax_l-½}
@@ -320,7 +344,10 @@ function _boussinesq_step!(eta::AbstractVector{Float64},
         # No-flux: F_right[j] = 0  (closed boundary)
         src_j  = j <= length(gw_source) ? gw_source[j] : 0.0
         eta[j] += dt_ne_dx * (0.0 - F_left) + dt * src_j * ne_inv
-        eta[j] = min(eta[j], zb[j, l])
+        zb_j = zb[j, l]
+        if zb_j >= eta_bc
+            eta[j] = min(eta[j], zb_j)
+        end
     end
 
     return nothing

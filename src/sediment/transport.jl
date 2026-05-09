@@ -207,6 +207,28 @@ function sedtra!(state::CshoreState, config::CshoreConfig, l::Int;
         qraw_total[j] = qraw_acc
     end
 
+    # ─── Phase-lag relaxation on suspended sediment volume v_s ────────────────
+    # When PhaseLagConfig is supplied, replace local-equilibrium v_s,eq[j,k]
+    # with a non-equilibrium v_s,lag[j,k] obtained by an upwind 1-D march:
+    #
+    #     U(j) ∂v_s/∂x = (v_s,eq − v_s) / τ_lag
+    #
+    # Then recompute qsx[j,k] = aslope · U_bed · v_s,lag · comp_k, replacing
+    # the equilibrium qsx the kernel just wrote.  Bedload qbx is unchanged.
+    if config.phase_lag !== nothing && config.phase_lag.enabled && jr ≥ 3
+        _apply_phase_lag!(state, config, jr, nf, sporo1, qraw_total)
+    end
+
+    # ─── Bailard (1981) velocity-moment correction ────────────────────────────
+    # When BailardConfig is supplied, add (or replace) qsx with the wave-current
+    # cross term `K · u_rms³ · U` and the skewness term `K · u_rms⁴ · Sk`
+    # (and optionally asymmetry term `K · u_rms⁴ · As`).  These two terms have
+    # *opposite signs* across the breakpoint and produce the sharp ∂q/∂x that
+    # equilibrium closures lack.
+    if config.bailard !== nothing && config.bailard.enabled && jr ≥ 3
+        _apply_bailard!(state, config, jr, nf, sporo1, qraw_total)
+    end
+
     # Decay padding — flat-extend the seaward edge from jdecay to the
     # boundary so the Exner flux divergence is well-behaved at j=1.
     if jdecay ≥ 2 && jdecay ≤ jr
@@ -501,6 +523,237 @@ corrections by the outer `sedtra!` preamble.
     return config.facSK * w, config.facAS * w
 end
 
+# ---------------------------------------------------------------------------
+# Undertow vertical-structure correction (UndertowConfig)
+#
+# The depth-averaged umean[j] underestimates the near-bed return current in
+# the surf zone. _undertow_bed returns an amplified bed-velocity that drives
+# suspended-load transport magnitude/direction inside the kernels. Outside
+# this function umean is unchanged (drives momentum, IG, etc.).
+#
+#   :hrms_h        U_bed = U_mean · (1 + α · (Hrms/h)^p)         (capped)
+#   :dissipation   U_bed = U_mean - β · D_b / (g · h · c_p)       (capped)
+#                  ⤷ canonical CSHORE units: D_b carries m³/s²,
+#                    so D_b / (g · h · c_p) has units m/s already.
+#
+# Returns U_mean unchanged when undertow is disabled or the kernel is in
+# linear/dry conditions. The cap limits the amplification to prevent runaway
+# in very shallow swash water (where Hrms/h ≈ γ_b but the kernel quickly
+# blows up otherwise).
+# ---------------------------------------------------------------------------
+# ---------------------------------------------------------------------------
+# Phase-lag relaxation on suspended sediment volume (Reniers et al. 2004
+# style non-equilibrium closure).
+#
+# After the per-fraction kernels have populated state.vs[j,k] with the
+# *equilibrium* suspended volume v_s,eq, this routine applies an upwind
+# spatial relaxation:
+#
+#     U(j) ∂v_s/∂x = (v_s,eq − v_s) / τ_lag(j,k)
+#
+# in dimensionless form
+#
+#     v_s,lag[j] = v_s,lag[j_up] + α(j,k) · (v_s,eq[j] − v_s,lag[j_up])
+#     α = dx / max(|U_bed(j)|·τ_lag(j,k),  L_min)
+#
+# τ_lag is either user-fixed (cfg.tau_lag), or derived per-cell as
+# h(j) / w_s(k) when cfg.tau_lag is NaN.  α is capped at cfg.cap_alpha
+# (1.0 → no lag, 0.0 → frozen at upstream value).
+#
+# The march is run twice — once forward (handles U_bed > 0 cells) and once
+# backward (handles U_bed < 0 cells, the typical undertow regime).  Cells
+# whose local U_bed has the wrong sign for the active sweep are left at
+# their already-lagged value.  The boundary condition is v_s = v_s,eq
+# at the upwind end.
+#
+# After the relaxation, qsx[j,k] is recomputed from the lagged volume:
+#
+#     qsx[j,k] = aslope[j] · U_bed[j] · v_s,lag[j,k]
+# ---------------------------------------------------------------------------
+function _apply_phase_lag!(state::CshoreState, config::CshoreConfig,
+                           jr::Int, nf::Int, sporo1::Float64,
+                           qraw_total::Vector{Float64})
+    pl = config.phase_lag
+    dx = config.grid.dx
+    L_min = pl.L_min
+    cap_α = pl.cap_alpha
+
+    # Save equilibrium values (we'll overwrite state.vs with lagged values)
+    vs_eq = copy(view(state.vs, 1:jr, 1:nf))
+
+    # Per-cell undertow-corrected velocity
+    Ubed = Vector{Float64}(undef, jr)
+    @inbounds for j in 1:jr
+        Ubed[j] = _undertow_bed(config, state, j, state.umean[j])
+    end
+
+    # Per-cell, per-fraction relaxation coefficient α(j,k)
+    @inbounds for k in 1:nf
+        ws_k = state.ws_fractions[k]
+        # Boundary: at offshore (j=1), assume equilibrium (no upstream cloud)
+        state.vs[1, k] = vs_eq[1, k]
+
+        # ── Forward sweep (handles U_bed > 0 cells) ─────────────────────────
+        for j in 2:jr
+            U_j = Ubed[j]
+            U_j > 0 || continue   # skip when undertow / no flow this direction
+            τ = isnan(pl.tau_lag) ? max(state.h[j], 0.05) / max(ws_k, 1e-6) : pl.tau_lag
+            L_lag = max(abs(U_j) * τ, L_min)
+            α = clamp(dx / L_lag, 0.0, cap_α)
+            state.vs[j, k] = state.vs[j-1, k] + α * (vs_eq[j, k] - state.vs[j-1, k])
+        end
+
+        # ── Backward sweep (handles U_bed < 0 cells — typical undertow) ─────
+        # For these cells, the upstream value is at j+1 (sediment flowing
+        # from landward toward seaward).  Run after forward sweep so any
+        # forward-only nodes already have their relaxed values to feed in.
+        for j in (jr-1):-1:1
+            U_j = Ubed[j]
+            U_j < 0 || continue
+            τ = isnan(pl.tau_lag) ? max(state.h[j], 0.05) / max(ws_k, 1e-6) : pl.tau_lag
+            L_lag = max(abs(U_j) * τ, L_min)
+            α = clamp(dx / L_lag, 0.0, cap_α)
+            # Upstream = j+1 (further landward = where the cloud originated)
+            state.vs[j, k] = state.vs[j+1, k] + α * (vs_eq[j, k] - state.vs[j+1, k])
+        end
+    end
+
+    # ── Recompute qsx[j,k] from the lagged volume ──────────────────────────────
+    # Bedload qbx[j,k] is left untouched (no phase-lag for bedload).  The
+    # kernels store state.vs[j,k] **already weighted by comp_k**, so the
+    # recomputation does NOT multiply by comp_k a second time:
+    #
+    #     qsx[j,k] = aslope · U_bed · v_s,lag(comp-weighted)
+    #
+    # qraw_total must also be updated because the q_total smoothing pass
+    # that follows uses it.
+    @inbounds for j in 1:jr
+        U_bed_j = Ubed[j]
+        as_j    = state.aslope[j]
+        qraw_acc = 0.0
+        for k in 1:nf
+            qsx_new = as_j * U_bed_j * state.vs[j, k]
+            state.qsx[j, k] = qsx_new
+            state.q[j, k]   = (state.qbx[j, k] + qsx_new) / sporo1
+            qraw_acc += state.q[j, k]
+        end
+        qraw_total[j] = qraw_acc
+    end
+    return state
+end
+
+# ---------------------------------------------------------------------------
+# Bailard (1981) velocity-moment suspended transport correction.
+#
+# Adds (or replaces) qsx with two physically-motivated terms from the
+# decomposition of ⟨|u|³·u⟩ for u(t) = U + u_w(t):
+#
+#   q_xc(j,k) = aslope · K_s(k) · γ_xc · ustd³ · U_bed       (cross term)
+#   q_sk(j,k) = aslope · K_s(k) · γ_sk · ustd⁴ · Sk          (skewness term)
+#   q_as(j,k) = aslope · K_s(k) · γ_as · ustd⁴ · As          (asymmetry term)
+#
+# with K_s(k) = ε_s / ((s−1)·g·w_s,k)  [s³/m²].  Units check:
+#   [s³/m²] · [m³/s³] · [m/s] = m²/s  ✓   (cross term)
+#   [s³/m²] · [m⁴/s⁴] · [-]   = m²/s  ✓   (skewness/asymmetry)
+#
+# Sign convention: U_bed < 0 = undertow → q_xc < 0 = offshore;
+# Sk > 0 (crest > trough) → q_sk > 0 = onshore.  Cross + skewness terms
+# therefore sum to a profile that flips sign across the breakpoint —
+# producing the sharp ∂q/∂x required for bar formation.
+#
+# Bedload Bailard term ⟨|u|²·u⟩ is *not* added here; the existing
+# pb·gslope·ustd³ formulation is its instantaneous-equilibrium analog.
+# ---------------------------------------------------------------------------
+function _apply_bailard!(state::CshoreState, config::CshoreConfig,
+                         jr::Int, nf::Int, sporo1::Float64,
+                         qraw_total::Vector{Float64})
+    bcfg = config.bailard
+    sed  = config.sediment
+    sgm1 = sed.sg - 1.0
+
+    # Per-cell undertow-corrected velocity (consistent with phase-lag use)
+    Ubed = Vector{Float64}(undef, jr)
+    @inbounds for j in 1:jr
+        Ubed[j] = _undertow_bed(config, state, j, state.umean[j])
+    end
+
+    @inbounds for j in 1:jr
+        u_rms = state.ustd[j]
+        u_rms <= 1e-6 && continue
+        u_rms2 = u_rms * u_rms
+        u_rms3 = u_rms2 * u_rms
+        u_rms4 = u_rms2 * u_rms2
+        U      = Ubed[j]
+        Sk_j   = state.skewness[j]
+        As_j   = state.asymmetry[j]
+        aslope = state.aslope[j]
+
+        qraw_acc = 0.0
+        for k in 1:nf
+            ws_k = state.ws_fractions[k]
+            ws_k <= 1e-6 && continue
+            K_s = bcfg.eps_s / (sgm1 * GRAV * ws_k)
+
+            comp_k = state.active_frac[j, k]
+            if comp_k ≤ 0 && sum(view(state.active_frac, j, :)) ≤ 0
+                comp_k = config.multifraction.initial_fractions[k]
+            end
+
+            q_xc = bcfg.gamma_xc * u_rms3 * U
+            q_sk = bcfg.gamma_sk * u_rms4 * Sk_j
+            q_as = bcfg.gamma_as * u_rms4 * As_j
+            q_bailard = K_s * (q_xc + q_sk + q_as) * aslope * comp_k
+
+            if bcfg.additive
+                state.qsx[j, k] += q_bailard
+            else
+                state.qsx[j, k] = q_bailard
+            end
+            state.q[j, k] = (state.qbx[j, k] + state.qsx[j, k]) / sporo1
+            qraw_acc += state.q[j, k]
+        end
+        qraw_total[j] = qraw_acc
+    end
+    return state
+end
+
+@inline function _undertow_bed(config::CshoreConfig, state::CshoreState,
+                               j::Int, U_mean::Float64)
+    config.undertow === nothing && return U_mean
+    und = config.undertow
+    und.enabled || return U_mean
+    h = max(state.h[j], und.h_min)
+    h <= 0.0 && return U_mean
+
+    if und.mode == :hrms_h
+        ratio = state.hrms[j] / h
+        # Only apply where wave breaking has nontrivial Hrms/h
+        ratio <= 0.05 && return U_mean
+        amp = 1.0 + und.alpha * ratio^und.exponent
+        amp = min(amp, und.cap)
+        return U_mean * amp
+    elseif und.mode == :dissipation
+        Db = state.dbsta[j]
+        Db <= 0.0 && return U_mean
+        cp_j = state.cp[j]
+        cp_j <= 1e-3 && return U_mean
+        # ΔU = β · D_b / (g · h · c_p) — always offshore-directed
+        delta = und.alpha * Db / (GRAV * h * cp_j)
+        # Sign convention: in CSHORE +x is onshore, undertow is negative.
+        # We *strengthen* the existing return flow (sign-preserving on U_mean
+        # if it's already negative; otherwise add an offshore component).
+        U_bed = U_mean - delta
+        # Cap relative amplification to prevent unphysical near-bed velocities
+        if abs(U_mean) > 1e-6
+            amp = abs(U_bed) / abs(U_mean)
+            amp > und.cap && (U_bed = sign(U_bed) * und.cap * abs(U_mean))
+        end
+        return U_bed
+    else
+        return U_mean
+    end
+end
+
 """
     _transport_kernel(::OriginalCshoreTransport, ...)
 
@@ -582,7 +835,11 @@ surf zone this formula produces little grain-size discrimination because
         vs_k  *= brf
     end
 
-    qsx_k = state.aslope[j] * state.umean[j] * vs_k
+    # Undertow vertical-structure correction (only inside the kernel; depth-
+    # averaged umean elsewhere is unchanged). Falls back to umean when the
+    # UndertowConfig is absent or disabled.
+    U_bed = _undertow_bed(config, state, j, state.umean[j])
+    qsx_k = state.aslope[j] * U_bed * vs_k
 
     # Availability weighting — avoids nf× over-transport for the original-
     # CSHORE formula (sorting is weak anyway, so this is the right trade).
@@ -646,7 +903,7 @@ Key equations:
     # svr_wave_scale and svr_current_scale allow independent calibration of the
     # wave-orbital and mean-flow contributions to Ueff before the power law,
     # enabling separate tuning of wave-driven vs current-driven transport.
-    U_x  = state.umean[j]
+    U_x  = _undertow_bed(config, state, j, state.umean[j])
     V_y  = config.options.iv_transport == 1 ? state.vmean[j] : 0.0
     Umag = sqrt(U_x * U_x + V_y * V_y)
     # IG orbital velocity contribution (IgConfig). Add IG in quadrature to
@@ -852,7 +1109,8 @@ Oblique-incidence sediment transport kernel for IANGLE=1. Returns a 7-tuple:
         qby_k *= brf
     end
 
-    qsx_k = state.aslope[j] * state.umean[j] * vs_k
+    U_bed = _undertow_bed(config, state, j, state.umean[j])
+    qsx_k = state.aslope[j] * U_bed * vs_k
     qsy_k = state.vmean[j] * vs_k
 
     # Availability weighting

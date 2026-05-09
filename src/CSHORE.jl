@@ -86,6 +86,9 @@ include("plotting.jl")
 # Environmental data fetching (NDBC, NOAA CO-OPS)
 include("data.jl")
 
+# Command-line entry point for compiled binary (PackageCompiler create_app)
+include("cli.jl")
+
 # Public API — core types
 export CshoreConfig, CshoreState
 export OptionFlags, GridConfig, SedimentConfig, MultifractionConfig
@@ -94,6 +97,7 @@ export VegetationInput, SwashConfig, OvertoppingConfig, DiffusionConfig
 export DikeErosionInput, ClayInput, TidalInput, CurrentInput
 export AeolianConfig, AeolianVegetationModel, ContourVegetation, DensityVegetation
 export IgConfig, compute_ig_field!
+export UndertowConfig, AsymmetryConfig, PhaseLagConfig, BailardConfig
 export GroundwaterConfig, step_groundwater!
 export VegetationSpecies, MultiSpeciesVegetation
 export species_dune_grass, species_shrub, species_forb
@@ -139,5 +143,7 @@ export plot_hovmoller, plot_mass_balance, plot_swash, plot_thermal, save_figure
 # Data fetching
 export fetch_ndbc_realtime, fetch_ndbc_historical, fetch_tides
 export ndbc_to_cshore_bc, tides_to_swl
+# CLI entry point (used by PackageCompiler create_app)
+export julia_main
 
 end # module CSHORE

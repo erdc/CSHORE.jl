@@ -277,6 +277,52 @@ using CSHORE: lwave_dispersion, trapz_integrate, smooth_tridiagonal!,
         @test st.dbsta[6]  > st.dbsta[5]
     end
 
+    @testset "gamma_method = :steepness_sr" begin
+        # Verify the SR-formula breaker index option produces sensible γ at
+        # representative Hs/L and matches manual evaluation of the formula.
+        cfg_sr = build_config(
+            dx=1.0,
+            bathymetry_x=collect(0.0:1.0:50.0),
+            bathymetry_z=range(-5.0, 1.0; length=51) |> collect,
+            timebc=[0.0, 3600.0],
+            tpbc=[8.0, 8.0], hrmsbc=[1.5, 1.5], swlbc=[0.0, 0.0],
+            gamma_method=:steepness_sr, gamma_sr_slope=3.9,
+        )
+        @test cfg_sr.gamma_method === :steepness_sr
+        @test cfg_sr.gamma_sr_slope == 3.9
+
+        st_sr = initialize_state(cfg_sr)
+        apply_initial_bathymetry!(st_sr, cfg_sr)
+        compute_bed_slope!(st_sr, cfg_sr, 1)
+        st_sr.wkp = 0.4         # k ≈ 0.4 → L ≈ 15.7 m
+        st_sr.ctheta[5] = 1.0
+        wd = 5.0; whrms = 0.7   # Hs ≈ 0.99, L ≈ 15.7 → Hs/L ≈ 0.063
+        dbreak!(st_sr, cfg_sr, 5, 1, whrms, wd, 8.0)
+        # Formula: γ = clamp(3.9·√(√2·Hrms·k/(2π)), γ_min, γ_max)
+        Hs_over_L = sqrt(2.0) * whrms * st_sr.wkp / (2π)
+        γ_expected = clamp(3.9 * sqrt(Hs_over_L), cfg_sr.gamma_min, cfg_sr.gamma_max)
+        hm_expected = 0.88 / st_sr.wkp * tanh(γ_expected * st_sr.wkp * wd / 0.88)
+        # Reverse-engineer Hm from qb to confirm γ used was γ_expected
+        @test 0.0 < st_sr.qbreak[5] < 1.0
+        @test st_sr.dbsta[5] > 0.0
+        # Also check :steepness_sr matches :constant when γ_a is tuned to give 0.78
+        # (i.e., the option is wired through, not silently ignored)
+        cfg_const = build_config(
+            dx=1.0,
+            bathymetry_x=collect(0.0:1.0:50.0),
+            bathymetry_z=range(-5.0, 1.0; length=51) |> collect,
+            timebc=[0.0, 3600.0],
+            tpbc=[8.0, 8.0], hrmsbc=[1.5, 1.5], swlbc=[0.0, 0.0],
+            gamma=γ_expected, gamma_method=:constant,
+        )
+        st_c = initialize_state(cfg_const)
+        apply_initial_bathymetry!(st_c, cfg_const)
+        compute_bed_slope!(st_c, cfg_const, 1)
+        st_c.wkp = 0.4; st_c.ctheta[5] = 1.0
+        dbreak!(st_c, cfg_const, 5, 1, whrms, wd, 8.0)
+        @test isapprox(st_sr.qbreak[5], st_c.qbreak[5]; atol=1e-6)
+    end
+
     @testset "PARAM (compute_derived_constants!)" begin
         cfg = build_config(
             dx=1.0,
@@ -328,9 +374,11 @@ using CSHORE: lwave_dispersion, trapz_integrate, smooth_tridiagonal!,
         h_vals = @view st.h[1:jr]
         @test all(h -> isfinite(h) && h > 0, h_vals)
 
-        # Setup should be small at the offshore boundary and nonzero onshore
-        @test st.wsetup[1] ≈ 0.0 atol=1e-12
-        @test any(st.wsetup[2:jr] .!= 0.0)
+        # Setup at offshore boundary is now calculated from radiation stress (physics-based).
+        # It should be small (incident waves carry small setup) but may be non-zero.
+        # Onshore setup should be larger due to breaking dissipation.
+        @test st.wsetup[1] < 0.05  # offshore setup is small
+        @test any(st.wsetup[2:jr] .> st.wsetup[1])  # increases onshore
 
         # Bed slope computed (mostly positive and shoaling, with some
         # room for morphodynamic bar formation to bend the slope

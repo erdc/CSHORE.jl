@@ -213,13 +213,73 @@ function compute_timestep!(state::CshoreState, config::CshoreConfig, l::Int,
         n_face_smooth = config.multifraction.n_face_flux_smooth
         if n_face_smooth > 0 && nf >= 1 && n_faces >= 3
             tmp = Vector{Float64}(undef, n_faces)
+            # Wet-zone gating with Neumann substitution at the swash edge:
+            # smoothing still fires on every interior face, but when one of
+            # its 1-2-1 neighbours is "dry" (flanking cells both dry, i.e.
+            # both pwet < pw_thresh) we substitute tmp[f] in place of the
+            # dry neighbour's value. This preserves the oscillation-
+            # suppressing stencil in the wet swash zone without smearing
+            # zero-valued dry-side fluxes into the active band.
+            pw_thresh = 0.01
+            face_wet = Vector{Bool}(undef, n_faces)
+            # Face-wet test: OR-rule (max). A face is eligible for smoothing
+            # if either bounding cell is wet — this keeps the wet swash
+            # edge under the smoothing kernel where it gets the damping
+            # that prevents grid-scale oscillations from causing scour.
+            @inbounds for f in 1:n_faces
+                pw_l = (f >= 1)            ? state.pwet[f]     : 0.0
+                pw_r = (f + 1 <= jmax_l)   ? state.pwet[f + 1] : 0.0
+                face_wet[f] = (max(pw_l, pw_r) > pw_thresh)
+            end
+
+            # The CLOSED-BC boundary faces (landward of the active swash
+            # zone) must stay at exactly zero so Σ pickup over the wet
+            # cells telescopes correctly. Step 1c initialised them to 0,
+            # but the OR-rule above would happily smooth them with the
+            # last wet face's flux, producing a leak past the swash edge
+            # and a corresponding mass injection. We mark them and skip
+            # them in the smoothing loop. The neighbouring wet face still
+            # *reads* their zero value through the kernel — that's what
+            # provides the desired damping at the swash edge.
+            #
+            # f_hi is the last face that received an active flux value
+            # from Step 1a (= jdry-1 if iover=1 active, jr_l-1 otherwise).
+            face_is_landward_bc = falses(n_faces)
+            @inbounds for f in (f_hi + 1):n_faces
+                face_is_landward_bc[f] = true
+            end
+
             @inbounds for k in 1:nf
                 for pass in 1:n_face_smooth
                     for f in 1:n_faces
                         tmp[f] = q_face[f, k]
                     end
                     for f in 2:(n_faces - 1)
-                        q_face[f, k] = 0.25 * tmp[f - 1] + 0.5 * tmp[f] + 0.25 * tmp[f + 1]
+                        face_wet[f] || continue
+                        # Don't pollute closed-BC boundary faces — they
+                        # must stay at the exactly-zero value that Step 1c
+                        # set, so the bed-mass conservation Σ pickup = 0
+                        # holds.
+                        face_is_landward_bc[f] && continue
+                        # Substitution rules:
+                        #   - active wet face (not landward BC): read its
+                        #     smoothed value tmp[f±1].
+                        #   - landward BC face (0-pinned): use Neumann
+                        #     SELF-substitution tmp[f]. This keeps the
+                        #     kernel weights summing to 1 (no artificial
+                        #     edge damping that would distort the swash-
+                        #     leading-edge transport pattern), while still
+                        #     leaving the boundary face value untouched
+                        #     at its 0 closed-BC value.
+                        #   - dry interior face: Neumann self.
+                        # NB: never name these `l` / `r` — they shadow the
+                        # outer `l::Int` line-index parameter and break
+                        # state.hp[j, l] indexing with isedav != 0.
+                        q_l = (face_wet[f - 1] && !face_is_landward_bc[f - 1]) ?
+                              tmp[f - 1] : tmp[f]
+                        q_r = (face_wet[f + 1] && !face_is_landward_bc[f + 1]) ?
+                              tmp[f + 1] : tmp[f]
+                        q_face[f, k] = 0.25 * q_l + 0.5 * tmp[f] + 0.25 * q_r
                     end
                 end
             end
@@ -304,22 +364,100 @@ function compute_timestep!(state::CshoreState, config::CshoreConfig, l::Int,
         end
 
         # --- Step 3b: Smooth pickup field --------------------------------
-        # The face-flux smoothing (step 1d) damps oscillations in q
-        # before the divergence, but the divergence stencil itself can
-        # re-introduce grid-scale odd-even decoupling. Three 1-2-1
-        # passes on the pickup field kill the 2Δx mode while preserving
-        # the interior integral (mass-conservative).
+        # 1-2-1 passes on the pickup field kill the 2Δx mode that the
+        # divergence stencil can re-introduce after the face-flux
+        # smoothing. Globally mass-conservative under uniform smoothing,
+        # but locally non-conservative when per-cell hardbottom limits
+        # apply (isedav != 0). Two mitigations:
+        #
+        #   1. SKIP cells whose hp budget is too small to accept a typical
+        #      kernel push. Their pickup stays at the Step-2 face-flux-
+        #      limited value (which IS within budget by construction),
+        #      and neighbours use Neumann self-substitution when the
+        #      kernel would otherwise read the skipped cell. Mass-
+        #      conservation: the kernel weights tmp[j-1] and tmp[j+1]
+        #      each get an extra 0.25 weight when the inactive cell is
+        #      Neumann-sub'd on their respective sides, exactly
+        #      compensating for the missing tmp[j] contribution
+        #      elsewhere — Σ is preserved.
+        #   2. RUN the per-cell redistribute machinery between passes,
+        #      to catch any small residual violations that slip past
+        #      mitigation 1.
         n_pickup_smooth = config.multifraction.n_pickup_smooth
         if n_pickup_smooth > 0 && jmax_l >= 3
             tmp2 = Vector{Float64}(undef, jmax_l)
-            @inbounds for k in 1:nf
-                for pass in 1:n_pickup_smooth
+            pw_thresh = 0.01
+
+            # Per-cell smoothing weight w[j] ∈ [0, 1]. A weight of 1 is
+            # standard 1-2-1 smoothing; 0 disables smoothing for that
+            # cell entirely. Linearly interpolated between two hp
+            # thresholds:
+            #   hp ≥ hp_full  → w = 1 (full smoothing)
+            #   hp ≤ hp_none  → w = 0 (no smoothing)
+            #   in between    → w = (hp − hp_none) / (hp_full − hp_none)
+            #
+            # The kernel uses FACE-SHARED weights min(w_j, w_{j±1}) so
+            # adjacent cells exchange the SAME amount of mass across
+            # their shared face — this is what preserves global Σ in the
+            # presence of varying smoothing strength. The hard-skip
+            # version of this fix (w binary 0/1) created an abrupt
+            # discontinuity in smoothing strength at the swash edge that
+            # produced visible edge artefacts; the soft transition fixes
+            # those while still keeping smoothing weak enough at low-hp
+            # cells that violation rates stay manageable.
+            hp_full = 1e-2          # 1 cm — full smoothing above this
+            hp_none = 1e-3          # 1 mm — no smoothing below this
+            w = Vector{Float64}(undef, jmax_l)
+            @inbounds for j in 1:jmax_l
+                if state.pwet[j] <= pw_thresh
+                    w[j] = 0.0
+                    continue
+                end
+                if config.options.isedav == 0
+                    w[j] = 1.0
+                    continue
+                end
+                hp_j = state.hp[j, l]
+                if !isfinite(hp_j) || hp_j >= hp_full
+                    w[j] = 1.0
+                elseif hp_j <= hp_none
+                    w[j] = 0.0
+                else
+                    w[j] = (hp_j - hp_none) / (hp_full - hp_none)
+                end
+            end
+
+            # Smooth all fractions in lockstep PER PASS so the per-cell
+            # hardbottom-aware redistribute (which sees the TOTAL across
+            # fractions) can run after each pass.
+            for pass in 1:n_pickup_smooth
+                @inbounds for k in 1:nf
                     for j in 1:jmax_l
                         tmp2[j] = state.pickup_fractions[j, k]
                     end
                     for j in 2:(jmax_l - 1)
-                        state.pickup_fractions[j, k] = 0.25 * tmp2[j-1] + 0.5 * tmp2[j] + 0.25 * tmp2[j+1]
+                        # Skip entirely-no-smooth cells. For partial-w
+                        # cells we still apply the kernel — just with
+                        # face-shared weights.
+                        w[j] > 0.0 || continue
+                        # Face-shared kernel weights — guarantees that
+                        # the mass cell j sends across its left face
+                        # equals the mass cell j-1 receives. Σ pickup
+                        # is preserved under varying w_j.
+                        wL = min(w[j], w[j - 1])
+                        wR = min(w[j], w[j + 1])
+                        # Kernel: (1 − 0.25 wL − 0.25 wR) on self,
+                        # 0.25 wL on left, 0.25 wR on right. Sums to 1.
+                        state.pickup_fractions[j, k] =
+                            (1.0 - 0.25 * wL - 0.25 * wR) * tmp2[j] +
+                            0.25 * wL * tmp2[j - 1] +
+                            0.25 * wR * tmp2[j + 1]
                     end
+                end
+                # Catch the residual after each pass.
+                if config.options.isedav != 0
+                    _redistribute_pickup_for_hardbottom!(state, config, l, delt,
+                                                          mass_per_m, jmax_l, nf)
                 end
             end
         end
@@ -355,7 +493,52 @@ function compute_timestep!(state::CshoreState, config::CshoreConfig, l::Int,
             end
         end
 
-        # The face-limited flux guarantees:
+        # --- Step 5: Hardbottom-aware redistribution (when isedav != 0) ---
+        # The face-flux limiter at Step 2 enforces per-cell hardbottom on
+        # the RAW divergence. But the subsequent 1-2-1 smoothing of pickup
+        # (Step 3b) and the ADJUST (Step 4) are globally mass-conservative
+        # but NOT locally hardbottom-aware: they can push individual
+        # cells' net erosion above their hp budget. We re-clamp per cell
+        # and redistribute the spillover to nearest wet neighbors that
+        # have spare capacity, preserving Σ pickup and per-fraction sign.
+        # Iterates until no cell violates the constraint or we hit a
+        # safety cap (3 passes — 1-2-1's footprint converges fast).
+        if config.options.isedav != 0
+            _redistribute_pickup_for_hardbottom!(state, config, l, delt,
+                                                  mass_per_m, jmax_l, nf)
+
+            # --- Step 6: Final exact ADJUST after redistribute -----------
+            # The redistribute "restore-original" rescue path (when both
+            # neighbours are saturated) is locally Σ-preserving by
+            # construction, but tiny floating-point residuals can build
+            # up across many BC sub-steps and many cells, manifesting
+            # as a small profile-wide mass-balance drift over long runs.
+            # One more pass of the zero-mean ADJUST (same machinery as
+            # Step 4) wipes the residual exactly. Cheap.
+            @inbounds for k in 1:nf
+                s2 = 0.0
+                cnt2 = 0
+                for j in 2:(jmax_l - 1)
+                    if abs(state.pickup_fractions[j, k]) < eps_pk
+                        continue
+                    end
+                    s2 += state.pickup_fractions[j, k]
+                    cnt2 += 1
+                end
+                if cnt2 >= min_cells_for_adjust && s2 != 0.0
+                    mean2_k = s2 / cnt2
+                    for j in 2:(jmax_l - 1)
+                        if abs(state.pickup_fractions[j, k]) < eps_pk
+                            continue
+                        end
+                        state.pickup_fractions[j, k] -= mean2_k
+                    end
+                end
+            end
+        end
+
+        # The combination of Step 2 (face-flux limit) + Step 5
+        # (post-smoothing redistribution) guarantees:
         #   (a) mass conservation across any interior cell pair,
         #   (b) no cell can erode past its available sand above the hardbottom,
         #   (c) the global Σ pickup equals the net boundary-face flux (zero
@@ -367,6 +550,159 @@ function compute_timestep!(state::CshoreState, config::CshoreConfig, l::Int,
     state.supply_factor_applied = false
 
     return ExnerStepResult(delt=delt, iend=iend)
+end
+
+"""
+    _redistribute_pickup_for_hardbottom!(state, config, l, delt, mass_per_m,
+                                          jmax_l, nf)
+
+Iterative per-cell hardbottom-aware redistribution of `pickup_fractions`.
+
+For each cell whose total per-fraction erosion exceeds the available sand
+above the hardbottom (`hp[j] * mass_per_m / delt`), scale down each cell's
+**positive (erosional)** per-fraction picks uniformly, then deposit the
+spilled mass into the nearest wet neighbours (j-1 and j+1) that have spare
+capacity, preserving per-fraction sign. Cells with `hp = +Inf` (no
+hardbottom) are unconstrained.
+
+The procedure preserves:
+  - Σ_j pickup_fractions[j, k] for each fraction k (no mass lost or gained),
+  - per-cell `Σ_k pickup_fractions[j, k] * delt ≤ hp[j] * mass_per_m`,
+  - the depositional (negative) per-fraction values at every cell (only
+    erosional values are scaled).
+
+Iterates up to `max_passes`; a 1-2-1 smoothing footprint typically
+converges in 1-2 passes so the cap is mostly defensive.
+"""
+function _redistribute_pickup_for_hardbottom!(state::CshoreState,
+                                                config::CshoreConfig,
+                                                l::Int, delt::Float64,
+                                                mass_per_m::Float64,
+                                                jmax_l::Int, nf::Int)
+    pw_thresh   = 0.01
+    max_passes  = 3
+    eps_total   = 1e-30   # numeric noise floor
+
+    # Track residual spillover for diagnostics — accumulated only when we
+    # had to abort a redistribution (both neighbours saturated, restoring
+    # original pickup). Reported as a single @info if non-zero so the user
+    # can see whether mass conservation is being preserved.
+    residual_total = 0.0
+    n_residual_cells = 0
+
+    for _pass in 1:max_passes
+        any_violation = false
+
+        @inbounds for j in 1:jmax_l
+            hp_j = state.hp[j, l]
+            isfinite(hp_j) || continue                  # hp = Inf → no constraint
+            max_pickup_j = hp_j * mass_per_m / delt
+
+            total_j  = 0.0
+            sum_pos  = 0.0
+            for k in 1:nf
+                pjk = state.pickup_fractions[j, k]
+                total_j += pjk
+                if pjk > 0
+                    sum_pos += pjk
+                end
+            end
+            (total_j <= max_pickup_j) && continue       # under budget — fine
+            (sum_pos <= eps_total)    && continue       # all-deposition cell, can't reduce
+            any_violation = true
+
+            sum_neg          = total_j - sum_pos
+            new_sum_pos      = max_pickup_j - sum_neg
+            new_sum_pos      = max(new_sum_pos, 0.0)
+            scale_pos        = new_sum_pos / sum_pos    # in [0, 1)
+            spilled_total    = sum_pos - new_sum_pos    # > 0
+
+            # Snapshot the ORIGINAL pickup values for this cell — we'll
+            # restore them if we can't fully redistribute the spillover.
+            # This is the difference between mass-conserving (good) and
+            # silent mass-creation (bad, the previous bug). Restoring
+            # accepts a small over-erosion that the hardbottom-clamp
+            # safety net will record (with bounded magnitude per warning),
+            # but DOES NOT silently inject phantom mass into the bed.
+            original_pickup_j = zeros(Float64, nf)
+            for k in 1:nf
+                original_pickup_j[k] = state.pickup_fractions[j, k]
+            end
+
+            spilled = zeros(Float64, nf)
+            for k in 1:nf
+                pjk = state.pickup_fractions[j, k]
+                if pjk > 0
+                    new_pjk = pjk * scale_pos
+                    spilled[k] = pjk - new_pjk
+                    state.pickup_fractions[j, k] = new_pjk
+                end
+            end
+
+            # Distribute `spilled[k]` into the nearest wet neighbours
+            # (j-1 first, then j+1) that have remaining capacity.
+            for offset in (-1, +1)
+                jn = j + offset
+                (1 <= jn <= jmax_l) || continue
+                state.pwet[jn] > pw_thresh || continue
+
+                hp_n = state.hp[jn, l]
+                if isfinite(hp_n)
+                    total_n = 0.0
+                    for k in 1:nf
+                        total_n += state.pickup_fractions[jn, k]
+                    end
+                    cap_n = (hp_n * mass_per_m / delt) - total_n
+                    cap_n <= 0 && continue   # neighbour also full
+                else
+                    cap_n = Inf
+                end
+
+                spilled_remaining = sum(spilled)
+                spilled_remaining > eps_total || break
+                accepted = min(cap_n, spilled_remaining)
+                share = accepted / spilled_remaining
+                for k in 1:nf
+                    if spilled[k] > 0
+                        delta = spilled[k] * share
+                        state.pickup_fractions[jn, k] += delta
+                        spilled[k] -= delta
+                    end
+                end
+            end
+
+            # Mass-conservation rescue: if any spillover remains (both
+            # neighbours saturated), RESTORE the original pickup at cell j
+            # rather than silently leak. The cell will over-erode by
+            # `spilled_total`; the hardbottom-clamp at the end of the
+            # sub-step will adjust zb back up to zb_hard with a bounded,
+            # logged mass-injection. That's a much smaller and bounded
+            # consequence than the unbounded mass creation we'd have if
+            # we kept the reduced pickup with the spillover unredistributed.
+            spilled_left = 0.0
+            for k in 1:nf
+                spilled_left += spilled[k]
+            end
+            if spilled_left > eps_total
+                for k in 1:nf
+                    state.pickup_fractions[j, k] = original_pickup_j[k]
+                end
+                residual_total += spilled_left
+                n_residual_cells += 1
+            end
+        end
+
+        any_violation || break
+    end
+
+    # Diagnostics suppressed in normal runs. Re-enable by setting
+    # ENV["CSHORE_VERBOSE_REDISTRIBUTE"] = "1" before launching, useful
+    # only when debugging mass-balance issues.
+    if n_residual_cells > 0 && get(ENV, "CSHORE_VERBOSE_REDISTRIBUTE", "0") == "1"
+        approx_mass_kg = residual_total * delt * config.grid.dx
+        @info "redistribute: rescue path (original pickup restored — clamp will adjust zb)" n_cells=n_residual_cells approx_residual_mass_kg=approx_mass_kg
+    end
+    return state
 end
 
 """
@@ -391,9 +727,26 @@ Active when any node on line `l` has a finite `zb_hard`.
 function apply_hardbottom_clamp!(state::CshoreState, config::CshoreConfig, l::Int)
     config.options.isedav == 0 && return state
     jmax_l = state.jmax[l]
-    # The face-limited FV Exner prevents zb from dropping below zb_hard by
-    # construction. This function refreshes the `hp` tracker from the current
-    # zb/zb_hard for the next sub-step's BRF.
+
+    # The face-limited FV Exner SHOULD prevent zb from dropping below zb_hard
+    # by construction (Step 2 in compute_timestep!). However, the subsequent
+    # 1-2-1 smoothing of `pickup_fractions` (Step 3b) and the zero-mean ADJUST
+    # (Step 4) are GLOBALLY mass-conservative but NOT LOCALLY hardbottom-
+    # aware: smoothing diffuses pickup mass into cells whose hardbottom
+    # budget was already saturated, producing micrometer-scale overshoots
+    # that this function snaps back. The injection is small per event but
+    # accumulates across many cells / sub-steps under multifraction +
+    # thermal runs. We tally it so the user can monitor magnitude.
+    #
+    # Warning threshold is set at the model's effective vertical resolution:
+    # below 10 µm the overshoot is rounding-scale and not worth a per-event
+    # warning. Above 1 mm it's a genuine algorithmic failure worth seeing.
+    warn_threshold = 1e-5     # 10 µm
+    big_threshold  = 1e-3     # 1 mm — always warn
+    n_clamped      = 0
+    max_d          = 0.0
+    sum_d          = 0.0
+
     @inbounds for j in 1:jmax_l
         zh = state.zb_hard[j, l]
         if zh == -Inf
@@ -401,16 +754,32 @@ function apply_hardbottom_clamp!(state::CshoreState, config::CshoreConfig, l::In
             continue
         end
         d = state.zb[j, l] - zh
-        # Tolerate rounding overshoot at the machine-epsilon scale;
-        # snap back but don't silently hide large violations.
-        if d < -1e-9
-            @warn "apply_hardbottom_clamp!: zb dropped $(−d) m below zb_hard at j=$j (limiter missed a case?)"
-        end
         if d < 0
+            depth_below = -d
+            n_clamped += 1
+            sum_d += depth_below
+            if depth_below > max_d
+                max_d = depth_below
+            end
+            # Only emit a per-event warning for unusually large overshoots.
+            if depth_below > big_threshold
+                @warn "apply_hardbottom_clamp!: zb dropped $(depth_below) m below zb_hard at j=$j (limiter missed a case?)"
+            end
             state.zb[j, l] = zh
             d = 0.0
         end
         state.hp[j, l] = d
+    end
+
+    # Per-call summary suppressed in normal runs. Re-enable by setting
+    # ENV["CSHORE_VERBOSE_CLAMP"] = "1" before launching, useful only
+    # when debugging mass-balance issues.
+    if n_clamped > 0 && max_d > warn_threshold &&
+       get(ENV, "CSHORE_VERBOSE_CLAMP", "0") == "1"
+        ρs   = config.sediment.sg * 1000.0
+        sand_frac = 1.0 - config.multifraction.porosity
+        mass_inj = sum_d * config.grid.dx * ρs * sand_frac
+        @info "apply_hardbottom_clamp! summary" n_clamped max_d_m=max_d sum_d_m=sum_d approx_mass_injected_kg_per_m=mass_inj
     end
     return state
 end

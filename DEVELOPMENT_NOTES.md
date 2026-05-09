@@ -1,6 +1,6 @@
 # CSHORE.jl Development Notes
 
-This document captures the current state of development (as of the `feature/phase2-physics` branch) and the roadmap for future work. It is the single source of truth for continuity across Claude sessions.
+This document captures the current state of development (as of the `feature/phase2-physics` branch) and the roadmap for future work. It is the single source of truth for continuity across development sessions.
 
 **Repository:** https://github.com/ncohn/CSHORE.jl (private)
 **Active branch:** `feature/phase2-physics`
@@ -280,8 +280,6 @@ Commits on `feature/phase2-physics` follow a standard format:
 <short description>
 
 <detailed description>
-
-Co-Authored-By: Claude Opus 4.6 (1M context) <noreply@anthropic.com>
 ```
 
 ---

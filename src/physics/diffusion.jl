@@ -25,6 +25,24 @@ f_c = critical factor. Clamped to [0, max_diffusivity].
 end
 
 """
+    compute_diffusivity_local(slope, D_base, crit_slope, slope_exp, crit_factor, max_diff)
+
+Inlined per-cell variant for use when wet/dry zones use distinct critical
+slopes / D_base / max_diffusivity. Returns the same expression as
+`compute_diffusivity` but with the parameters passed explicitly.
+"""
+@inline function compute_diffusivity_local(slope::Float64, D_base::Float64,
+                                            crit_slope::Float64,
+                                            slope_exp::Float64,
+                                            crit_factor::Float64,
+                                            max_diff::Float64)
+    S = atan(abs(slope))
+    tan_ratio = tan(S) / tan(crit_slope)
+    D = D_base * (1.0 + tan_ratio^slope_exp * crit_factor)
+    return clamp(D, 0.0, max_diff)
+end
+
+"""
     apply_hillslope_diffusion!(state, config, l, dt_seconds)
 
 Apply hillslope diffusion to the bed profile on line `l` over `dt_seconds`.
@@ -56,10 +74,42 @@ function apply_hillslope_diffusion!(state::CshoreState, config::CshoreConfig,
     dt_days = dt_seconds / 86400.0
     dt_days ≤ 0.0 && return nothing
 
-    # ── 1. Compute per-node slope and diffusivity ──────────────────────────
+    # ── 1. Identify swash zone (partially wet, pwet ∈ (min, max)) ──
+    # Fully-submerged cells (pwet ≥ swash_pwet_max) are excluded — they're
+    # handled by the underwater sediment-transport solver, not hillslope
+    # diffusion. Buffer cells landward of the most-landward swash cell are
+    # included to capture wave-loaded soil just above the swash band.
+    has_wet_config = isfinite(dcfg.wet_critical_slope)
+    wet_d_base   = isfinite(dcfg.wet_d_base)          ? dcfg.wet_d_base          : dcfg.D_base
+    wet_crit     = isfinite(dcfg.wet_critical_slope)  ? dcfg.wet_critical_slope  : dcfg.critical_slope
+    wet_max_diff = isfinite(dcfg.wet_max_diffusivity) ? dcfg.wet_max_diffusivity : dcfg.max_diffusivity
+
+    is_wet_zone     = falses(jmax)   # swash + buffer cells get wet diffusion
+    is_full_submerged = falses(jmax) # fully submerged: zero diffusion
+    if has_wet_config
+        @inbounds for j in 1:jmax
+            pw = state.pwet[j]
+            if pw > dcfg.swash_pwet_max
+                is_full_submerged[j] = true
+            elseif pw > dcfg.swash_pwet_min
+                is_wet_zone[j] = true
+            end
+        end
+        # Add `swash_buffer_cells` landward of the most-landward swash cell.
+        if dcfg.swash_buffer_cells > 0
+            last_wet = findlast(is_wet_zone)
+            if last_wet !== nothing
+                last_buf = min(jmax, last_wet + dcfg.swash_buffer_cells)
+                @inbounds for j in (last_wet+1):last_buf
+                    is_wet_zone[j] = true
+                end
+            end
+        end
+    end
+
+    # ── 2. Compute per-node slope and per-zone diffusivity ─────────────────
     D = Vector{Float64}(undef, jmax)
     @inbounds for j in 1:jmax
-        # Central-difference slope (one-sided at boundaries)
         if j == 1
             slope = (state.zb[2, l] - state.zb[1, l]) / dx
         elseif j == jmax
@@ -67,34 +117,41 @@ function apply_hillslope_diffusion!(state::CshoreState, config::CshoreConfig,
         else
             slope = (state.zb[j+1, l] - state.zb[j-1, l]) / (2.0 * dx)
         end
-        D[j] = compute_diffusivity(slope, dcfg)
+        if is_wet_zone[j]
+            D[j] = compute_diffusivity_local(slope, wet_d_base, wet_crit,
+                                              dcfg.slope_exponent,
+                                              dcfg.critical_factor, wet_max_diff)
+        else
+            D[j] = compute_diffusivity(slope, dcfg)
+        end
     end
 
-    # ── 2. Block diffusion in submerged cells + frozen zones ─────────────
-    # Hillslope diffusion is a subaerial process — it should not operate
-    # on cells that are underwater. Also blocked where ground is frozen.
+    # ── 3. Block fully submerged + frozen + hardbottom ──────
+    # In wet-config mode, fully submerged cells (pwet ≥ swash_pwet_max) are
+    # blocked because underwater sediment transport handles them. In legacy
+    # mode (no wet config), block ANY submerged cell (swldep > 0).
     has_thermal = state.thermal !== nothing
     @inbounds for j in 1:jmax
         blocked = false
 
-        # Submerged check: if still-water depth > 0, cell is underwater
-        if state.swldep[j, l] > 0.0
+        if has_wet_config
+            if is_full_submerged[j]
+                blocked = true
+            end
+        elseif state.swldep[j, l] > 0.0
             blocked = true
         end
 
-        # Thermal/hardbottom control (only when thermal_control enabled)
+        # Thermal/hardbottom control (always, when thermal_control enabled)
         if dcfg.thermal_control && !blocked
-            # Check thermal ALT if available
             if has_thermal
                 alt_j = state.thermal.ALT[j]
                 if alt_j < dcfg.thaw_threshold
                     blocked = true
                 end
             end
-
-            # Check hardbottom: if bedrock exposed (hp ≤ 0), no sediment to move
             zh = state.zb_hard[j, l]
-            if zh > -1e20  # has hardbottom constraint
+            if zh > -1e20
                 hp_j = state.zb[j, l] - zh
                 if hp_j ≤ 0.0
                     blocked = true
@@ -170,7 +227,8 @@ function apply_hillslope_diffusion!(state::CshoreState, config::CshoreConfig,
             end
         end
 
-        # Recompute D each sub-step (slope changes as profile evolves)
+        # Recompute D each sub-step (slope changes as profile evolves);
+        # honour wet/dry zone assignment from step 1.
         @inbounds for j in 1:jmax
             if D[j] > 0  # only for active (non-blocked) cells
                 if j == 1
@@ -180,7 +238,13 @@ function apply_hillslope_diffusion!(state::CshoreState, config::CshoreConfig,
                 else
                     slope = (zb_work[j+1] - zb_work[j-1]) / (2.0 * dx)
                 end
-                D[j] = compute_diffusivity(slope, dcfg)
+                if is_wet_zone[j]
+                    D[j] = compute_diffusivity_local(slope, wet_d_base, wet_crit,
+                                                      dcfg.slope_exponent,
+                                                      dcfg.critical_factor, wet_max_diff)
+                else
+                    D[j] = compute_diffusivity(slope, dcfg)
+                end
             end
         end
     end

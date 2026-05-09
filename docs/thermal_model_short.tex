@@ -1,0 +1,127 @@
+% =============================================================================
+% thermal_model_short.tex --- Condensed methods writeup, ~2 paragraphs +
+% equations. Drop-in: no preamble, expects amsmath. Replace \texttt{cite-...}
+% placeholders with your bib keys.
+% =============================================================================
+
+\subsection*{Thermal / permafrost submodel}
+
+\code{CSHORE.jl} couples wave-driven sediment transport to a one-dimensional
+ground-thermal column at every cross-shore node, so that the wave solver's
+non-erodible floor $z_{b,\text{hard}}$ tracks the seasonal thaw front. Each
+column solves the Fourier heat equation,
+\begin{equation}
+  C\!\left(T,\theta_{\text{ice}}\right)\frac{\partial T}{\partial t}
+  \;=\; -\,\frac{\partial q}{\partial z},
+  \qquad
+  q \;=\; -\,k\!\left(T,\theta_{\text{ice}}\right)\frac{\partial T}{\partial z},
+  \label{eq:fourier}
+\end{equation}
+where $q$ is the vertical heat flux (W\,m$^{-2}$, positive downward) and
+$C$ and $k$ take piecewise-constant frozen vs.\ thawed values depending
+on the cell's phase. Writing $Q \equiv -\partial q/\partial z$ for the
+local rate of energy input per unit volume (W\,m$^{-3}$), Eq.~\eqref{eq:fourier}
+states that in a fully-frozen or fully-thawed cell, $Q$ drives a temperature
+change at rate $Q/C$. In a cell that crosses the freezing point, $T$ is
+pinned at $0\,^\circ$C and the same $Q$ drives the volumetric ice
+fraction $\theta_{\text{ice}}\in[0,1]$ instead, following a Stefan-type
+apparent-heat-capacity formulation,
+\begin{equation}
+  C\!\left(T,\theta_{\text{ice}}\right)\frac{\partial T}{\partial t}
+   \;=\; Q
+  \quad\Longleftrightarrow\quad
+  L_{\text{eff}}\,\frac{\partial\theta_{\text{ice}}}{\partial t}
+   \;=\; -\,Q
+   \;\;\text{(while $0<\theta_{\text{ice}}<1$, $T=0$)},
+  \qquad
+  L_{\text{eff}} \;=\; L\,\theta_{\text{moisture}},
+  \label{eq:stefan}
+\end{equation}
+with $L = 3.34\!\times\!10^{8}\,\mathrm{J\,m^{-3}}$ the volumetric latent
+heat of fusion of water and $\theta_{\text{moisture}}$ the volumetric soil
+moisture content; once $\theta_{\text{ice}}$ saturates at $0$ or $1$ the
+cell resumes the single-phase response. $L_{\text{eff}}$ therefore acts as
+a latent-heat ``capacitor'' that intercepts $Q$ during phase change and
+delays the propagation of the thaw or freeze front through the column.
+At the top of the column, the surface heat flux into the ground is set
+by the difference between a near-surface ground temperature and the
+prescribed surface temperature $T_{\text{surface}}$, divided by an
+effective series resistance combining near-surface conduction with any
+insulating surface layers,
+\begin{equation}
+  q_{\text{top}} \;=\; -\,\frac{T_{\text{near-surface}} - T_{\text{surface}}}
+       {\,R_{\text{cond}} + R_{\text{insul}}\,},
+  \qquad
+  R_{\text{insul}} \;=\; R_{\text{sod}} + R_{\text{snow}},
+  \qquad
+  R_{\text{snow}} \;=\; d_{\text{snow}}/k_{\text{snow}},
+  \label{eq:qtop}
+\end{equation}
+where $R_{\text{cond}}$ is the near-surface conductive resistance,
+$R_{\text{sod}}$ a permanent sod or moss contribution, and
+$R_{\text{snow}}$ a time-varying snow contribution. $q_{\text{top}}$ is
+the upper boundary value of the same flux $q$ that appears in
+Eq.~\eqref{eq:fourier}, so increasing $R_{\text{insul}}$ reduces both
+$|q_{\text{top}}|$ and the local $Q$ near the surface, slowing the
+seasonal swing of the active layer --- the mechanism by which a snowpack
+suppresses winter cooling and (more weakly) summer warming. The surface
+temperature itself is blended through the swash zone using the wave
+model's wetting probability,
+$T_{\text{surface}}=p_{\text{wet}}T_{\text{water}}+(1-p_{\text{wet}})T_{\text{air}}$,
+and the base of each column is held at a fixed deep-permafrost Dirichlet
+temperature $T_{\text{lower}}$.
+
+The thermal step runs once per boundary-condition window inside
+\code{step\_bc\_window!}. Between calls, columns are shifted upward by
+$n_{\text{shift}}=\lfloor\Delta z_{\text{eroded}}/\Delta z\rfloor$ cells to
+account for wave-driven erosion of the surface, after which the active-layer
+thickness is read off as the depth to the shallowest cell with
+$\theta_{\text{ice}}\ge 0.5$ and the hardbottom is updated as
+\begin{equation}
+  z_{b,\text{hard}}(j) \;=\; \max\!\left(\,z_{b}(j) - \mathrm{ALT}(j),\;
+                              z_{b,\text{hard}}^{\text{init}}(j)\,\right),
+\end{equation}
+with the $\max(\cdot,\cdot)$ clamp preserving any as-built structural floor
+(revetment, breakwater, cobble armor).
+Here $T$ is temperature ($^\circ$C), $t$ time (s), $z$ depth below the
+local surface (m), $q$ the vertical heat flux (W\,m$^{-2}$, positive
+downward), and $Q\equiv -\partial q/\partial z$ the local rate of energy
+input per unit volume (W\,m$^{-3}$). $C(T,\theta_{\text{ice}})$ and
+$k(T,\theta_{\text{ice}})$ are the volumetric heat capacity
+(J\,m$^{-3}$\,K$^{-1}$) and thermal conductivity (W\,m$^{-1}$\,K$^{-1}$),
+each taking frozen or thawed values depending on the cell's phase.
+$\theta_{\text{ice}}\in[0,1]$ is the volumetric ice
+fraction (1 = fully frozen, 0 = fully thawed),
+$\theta_{\text{moisture}}$ is the volumetric soil moisture content
+(default $0.35$), and $L$ is the volumetric latent heat of fusion of
+water. $p_{\text{wet}}\in[0,1]$ is the wave-solver wetting probability
+at a given node, $T_{\text{air}}$ and $T_{\text{water}}$ are the
+prescribed air and water surface temperatures ($^\circ$C), and
+$T_{\text{lower}}$ is the deep-permafrost Dirichlet temperature
+($^\circ$C). $R_{\text{insul}}$, $R_{\text{sod}}$, and $R_{\text{snow}}$
+are the total, sod / moss, and snow components of the surface thermal
+resistance (m$^{2}$\,K\,W$^{-1}$), with snow depth $d_{\text{snow}}$ (m)
+and thermal conductivity $k_{\text{snow}}$
+(W\,m$^{-1}$\,K$^{-1}$). $j$ is the cross-shore node index, $z_b(j)$ the
+bed elevation (m), $\mathrm{ALT}(j)$ the active-layer thickness (m),
+$z_{b,\text{hard}}^{\text{init}}(j)$ the initial structural hardbottom
+elevation (m), $\Delta z_{\text{eroded}}$ the bed-elevation drop since
+the previous thermal call (m), and $n_{\text{shift}}$ the corresponding
+integer column shift. The implementation ports the thermal
+coupling from the \texttt{cshore-permafrost} model and adopts the
+ice-fraction phase-change handling used in
+AeoLiS~\citep{cite-aeolis}; the Stefan-problem treatment on a fixed
+Eulerian grid follows the apparent-heat-capacity / enthalpy formulation that
+is standard in cold-regions ground-thermal modelling
+\citep{cite-lunardini,cite-voller}, and the conceptual framework that
+permafrost thaw rate (rather than wave forcing) limits Arctic-coastal bluff
+retreat is established in the Drew~Point literature
+\citep{cite-hoquepollard,cite-ravens,cite-barnhart,cite-frederick}.
+The same physics class --- a 1D vertical heat-conduction column with a
+latent-heat phase change driving an active-layer thickness --- underlies
+the SpongeBOB-derived permafrost component of \citet{cite-archer2015},
+which differs from the present implementation primarily in using an
+implicit equilibrium-thermodynamics solver and a geothermal Neumann base
+condition rather than the explicit ice-fraction state machine and
+Dirichlet base condition used here, and in not being coupled to a
+wave-driven sediment-transport solver.

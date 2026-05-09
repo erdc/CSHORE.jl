@@ -1,0 +1,77 @@
+% =============================================================================
+% multifraction_short.tex --- Condensed methods writeup, 3 paragraphs +
+% equations, on the multifraction sediment capabilities of CSHORE.jl.
+% Drop-in: no preamble, expects amsmath. Replace \texttt{cite-...}
+% placeholders with your bib keys (entries provided in multifraction.bib).
+% =============================================================================
+
+\subsection*{Multi-fraction bed and transport}
+
+\code{CSHORE.jl} represents the bed as a mass-conservative
+\emph{active-layer / substrate stack}, generalizing the single-grain
+formulation of the original \code{CSHORE\_USACE} solver \citep{cite-cshore-usace}
+to an arbitrary number of grain-size fractions. The state variable is
+$m_{j,\ell,k}\,[\mathrm{kg\,m^{-2}}]$, the per-fraction mass at cross-shore
+node $j$, vertical bed layer $\ell$, and grain-size class $k\in\{1,\dots,N_f\}$,
+with $N_f=1$ recovering the single-grain case as a degenerate slice. All
+$N_\ell$ bed layers carry the same fixed target mass
+$m_{\text{target}} = \rho_s(1-n)\,h_\ell$, where $\rho_s$ is the sediment
+density, $n$ the bed porosity, and $h_\ell$ the layer thickness; this fixed-mass
+convention is the bed-bookkeeping scheme of AeoLiS \citep{cite-aeolis} and
+permits the layer-shuffling update used here. The surface (active-layer)
+fraction $f_{j,k} = m_{j,1,k}/\sum_{k'} m_{j,1,k'}$ is the composition that
+the transport solver actually sees, and the local mean grain size
+$d_{50}^{\text{surf}}(j) = \sum_k f_{j,k}\,d_k$ is exposed for diagnostics
+and hiding--exposure corrections.
+
+Transport is computed independently for each fraction. A per-fraction
+critical Shields parameter follows the \citet{cite-soulsby1997} fit,
+\begin{equation}
+  \theta_{cr,k} \;=\; \frac{0.30}{1 + 1.2\,d_{*,k}}
+                      + 0.055\!\left[1 - \exp\!\left(-0.020\,d_{*,k}\right)\right],
+  \qquad
+  d_{*,k} = d_k\!\left[\frac{(s-1)g}{\nu^{2}}\right]^{1/3},
+  \label{eq:shields}
+\end{equation}
+optionally multiplied by an Egiazaroff-Hirano-style hiding/exposure factor
+$\xi_k(d_k/d_{50}^{\text{surf}})$ when fractions span a wide size range
+\citep{cite-egiazaroff,cite-hirano,cite-ashidamichiue}. Settling is given by
+the \citet{cite-soulsby1997} fall-velocity formula across Stokes,
+transitional and turbulent regimes, and the suspended-load adaptation
+timescale is grain-size-dependent,
+\begin{equation}
+  T_{\text{adapt},k} \;=\; \mathrm{clip}\!\left[\,\frac{h}{w_{s,k}},\;5\,\mathrm{s},\;500\,\mathrm{s}\right],
+\end{equation}
+so coarse grains relax to local equilibrium concentration faster than fines.
+The user selects from three transport closures: (i) the original
+\code{CSHORE\_USACE} probabilistic erfc-based formula (FORTRAN parity); (ii)
+\citet{cite-soulsbyvanrijn} combined bedload-plus-suspended for sand-to-gravel
+sizes; or (iii) a size-adaptive option that uses the original CSHORE formula
+for sand fractions and \citet{cite-mpm} bedload for gravel
+($d_k \ge 2\,\mathrm{mm}$).
+
+Per-fraction transport rates $q_k(j)$ are converted to a signed pickup field
+$\Pi_{j,k}\,[\mathrm{kg\,m^{-2}}]$ (positive for erosion) and integrated by an
+Aeolis-style update of $m_{j,\ell,k}$. The total per-node mass change is
+\begin{equation}
+  \Delta m_j \;=\; -\sum_{k} \Pi_{j,k},
+  \qquad
+  \Delta z_b(j) \;=\; \frac{\Delta m_j}{\rho_s(1-n)},
+  \label{eq:exner}
+\end{equation}
+which is the multi-fraction Exner equation in mass form. Pathological cases
+(net deposition with one or more eroding fractions; deposition exceeding a
+single layer's capacity) are pre-conditioned by a \texttt{prevent\_negative\_mass}
+swap before any inter-layer flow, after which an \texttt{arrange\_layers}
+walk moves $\Delta m \cdot f_{\text{source}}$ across each layer interface to
+keep every layer's total mass pinned at $m_{\text{target}}$. The deepest layer
+is fed from an infinite reservoir with the prescribed initial composition
+when the bed is net-eroding, preventing long-term substrate underflow.
+Optionally, the top layers are vertically remixed to a wave-induced depth of
+disturbance $h_{\text{DOD}} = f_{\text{DOD}}\,H_{\text{rms}}$
+(default $f_{\text{DOD}}=0.2$, after \citealp{cite-vanrijn2007}), which
+homogenizes the stratigraphic record over the active swash. The combination
+of fixed-mass layers, per-fraction transport, hiding/exposure, and
+substrate feed produces the surface armouring and grain sorting reported
+for analogous mixed-grain morphodynamic codes
+\citep{cite-hirano,cite-deal2023}.

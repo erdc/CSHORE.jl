@@ -1,0 +1,52 @@
+% =============================================================================
+% multifraction_simple.tex --- Plain-language version of the multifraction
+% sediment-transport section. Two short paragraphs, one equation. Drop-in:
+% no preamble, expects amsmath. Replace \texttt{cite-...} placeholders with
+% your bib keys (entries provided in multifraction.bib).
+% =============================================================================
+
+\subsection*{Multi-fraction sediment transport}
+
+Real beach and bluff sediments are mixtures of many grain sizes, and the
+finer grains generally move more readily than coarser ones, leaving
+coarse-grained ``lags'' or ``armours'' behind. To capture this,
+\code{CSHORE.jl} divides the sediment into $N_f$ grain-size classes
+indexed by $k$ and tracks the mass of each class at every cross-shore
+node $j$ and bed layer $\ell$ as
+$m_{j,\ell,k}\,[\mathrm{kg\,m^{-2}}]$, generalizing the single-grain
+formulation of the original FORTRAN \code{CSHORE\_USACE} solver
+\citep{cite-cshore-usace}. The top layer is the active layer (what the
+waves and currents actually see); the layers beneath it act as a
+stratigraphic substrate that is exposed only when the bed erodes. The
+relative composition of the active layer,
+$f_{j,k} = m_{j,1,k}\,/\!\sum_{k'} m_{j,1,k'}$, controls the local
+mean grain size $d_{50}^{\text{surf}}(j) = \sum_k f_{j,k}\,d_k$ that the
+transport routine sees. Setting $N_f = 1$ recovers the single-grain
+case as a degenerate slice, so multi-fraction and single-grain runs use
+the same machinery. The bookkeeping --- fixed equal-mass layers and the
+shuffle of mass between them as the bed erodes or deposits --- follows
+the active-layer / substrate scheme of AeoLiS \citep{cite-aeolis}.
+
+The transport solver computes a sediment flux $q_k(j)$ separately for
+each grain-size class, using its own grain diameter $d_k$, fall velocity
+$w_{s,k}$, and critical motion threshold (the Soulsby 1997 fit gives a
+size-dependent critical Shields number; \citealp{cite-soulsby1997}). The
+user picks one of three transport closures: (i)~the original
+\code{CSHORE\_USACE} probabilistic formula \citep{cite-kobayashi2009},
+(ii)~the Soulsby--Van Rijn combined bedload-plus-suspended formula valid
+across sand-to-gravel sizes, or (iii)~a size-adaptive option that uses
+the original formula for sand and Meyer-Peter--M\"uller bedload
+\citep{cite-mpm} for gravel. The bed elevation then follows the
+multi-fraction Exner equation in mass form,
+\begin{equation}
+  \rho_{s}(1-n)\,\frac{\partial z_{b}}{\partial t}
+  \;=\; -\,\sum_{k=1}^{N_{f}}\frac{\partial q_{k}}{\partial x},
+\end{equation}
+where $\rho_{s}$ is the sediment density and $n$ the bed porosity:
+the bed rises where total sediment converges and falls where it
+diverges. Because each fraction has a different $d_k$ and $w_{s,k}$,
+the fractions evolve at different rates --- the fines erode and the
+coarse stay --- and the active-layer composition $f_{j,k}$ shifts in
+response, producing the cross-shore grain-size sorting and surface
+armouring observed on mixed-grain beaches without any extra ``armour''
+parameterization.

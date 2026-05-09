@@ -648,6 +648,212 @@ Base.@kwdef struct IgConfig
     ustd_ig_in_transport::Bool = true   # couple ustd_ig into sedtra!
 end
 
+#=============================================================================
+UndertowConfig — vertical-structure correction for the cross-shore mean
+                 (return) current used in sediment transport.
+
+Background
+──────────
+state.umean[j] is the depth-averaged cross-shore mean current obtained from
+the radiation-stress balance (and the roller mass-flux multiplier). In the
+surf zone, however, the offshore return flow is concentrated near the bed —
+the depth-averaged value typically underestimates the *near-bed* undertow
+that actually drives suspended-load transport at the bar crest.
+
+References: Reniers et al. (2004 JGR-Oceans 109 C01030),
+            Hoefel & Elgar (2003 Science 299:1885),
+            Garcez Faria et al. (2000 JGR-Oceans 105 C7).
+
+Two amplification modes
+───────────────────────
+:hrms_h        U_bed = U_mean · (1 + α · (Hrms/h)^p)
+               • α  = `alpha`     (typical 0.4 – 1.0)
+               • p  = `exponent`  (typical 2 – 4)
+               • Hrms/h grows from ≈ 0.1 offshore to ≈ γ_b at break point,
+                 so amplification grows naturally with breaking strength.
+
+:dissipation   U_bed = U_mean - β · D_b / (ρ · g · h · c_p)
+               • β  = `alpha`   (typical 1.0 – 2.0)
+               • D_b is the breaker-dissipation (state.dbsta in m³/s²)
+               • c_p is local phase celerity
+               • Density ρ is implicit (canonical CSHORE units already
+                 normalize by ρg; see _undertow_bed in transport.jl).
+
+The bed velocity is used **only** inside sedtra! for the suspended-load
+direction/magnitude — the depth-averaged umean is unchanged everywhere
+else (longshore momentum, IG forcing, runup, etc.).
+=============================================================================#
+Base.@kwdef struct UndertowConfig
+    enabled::Bool       = false
+    mode::Symbol        = :hrms_h     # :hrms_h | :dissipation
+    alpha::Float64      = 0.7         # amplification coefficient (or β for :dissipation)
+    exponent::Float64   = 3.0         # power on Hrms/h  (only :hrms_h)
+    h_min::Float64      = 0.05        # lower clamp on h to avoid singularity
+    cap::Float64        = 3.0         # max amplification factor (1 + α·… ≤ cap)
+end
+
+#=============================================================================
+AsymmetryConfig — explicit physically-grounded wave-shape closure that
+                  replaces the empirical Ruessink Ur→As mapping near
+                  the breakpoint.
+
+Background
+──────────
+Ruessink et al. (2012) ties Sk and As to the Ursell number alone — works
+well in shoaling but produces non-zero As far offshore of breaking and
+misses the sharp acceleration-skewness signature at the breakpoint.
+
+The Doering & Bowen (1995) / Reniers et al. (2004) closure derives the
+asymmetry from the *gradient of breaker dissipation*:
+
+    As(j) ≈ -K_as · (Db[j+1] - Db[j-1]) / (2·dx)
+                       · h[j] / (ρ·g·max(Hrms²,ε)·ω)
+
+The dissipation gradient naturally:
+    • vanishes outside the surf zone        → As ≈ 0
+    • is negative just inside breaking      → As < 0  (front-leaning)
+    • can flip positive across the bar crest → As > 0  (back-leaning)
+
+`K_as` is dimensionless, with literature values 0.2 – 0.6 (Walstra+ 2012).
+Sk is left to the chosen Sk method (Stokes2 or Ruessink).
+
+Field selection (`method`):
+    :ruessink         — current default (Ur → Sk & As, Ruessink 2012)
+    :stokes2          — Stokes 2nd-order Sk; As = 0
+    :boussinesq_diss  — Sk from Stokes2; As from breaker-dissipation gradient
+
+The legacy `OptionFlags.iasym` integer is retained for backwards
+compatibility; when an `AsymmetryConfig` is supplied it takes precedence.
+=============================================================================#
+Base.@kwdef struct AsymmetryConfig
+    method::Symbol           = :ruessink     # :ruessink | :stokes2 | :boussinesq_diss
+    K_as::Float64            = 0.4           # gradient coefficient (only :boussinesq_diss)
+    smooth_diss_window::Int  = 3             # boxcar window over Db before differencing
+    diss_grad_cap::Float64   = 0.8           # |As| cap from this term alone
+end
+
+#=============================================================================
+PhaseLagConfig — non-equilibrium suspended sediment with cross-shore lag.
+
+Background
+──────────
+The default CSHORE transport closure assumes *local equilibrium*: the
+suspended sediment volume v_s at node j is determined entirely by the
+local stirring rate (ε_b·D_b + ε_f·D_f) divided by w_s.  In reality,
+sediment stirred at the break point requires time τ ≈ h/w_s (~10–60 s
+in the surf zone) to settle — and during that time it is advected by
+the mean cross-shore current (undertow), forming a "suspended cloud"
+that deposits some distance offshore of where it was picked up.
+
+This lag is the primary mechanism by which subtidal bars form and
+migrate (Reniers et al. 2004 JGR-Oceans 109:C01030; Houwman & Ruessink
+1996; Camenen & Larson 2007/2008).  Equilibrium closures cannot
+reproduce this cloud advection — they predict deposition wherever
+stirring is reduced — and therefore tend to flatten bar–trough
+morphology.
+
+Implementation
+──────────────
+After each kernel populates state.vs[j,k] = v_s,eq(j,k) (local-
+equilibrium suspended volume), apply a 1-D upwind relaxation along the
+profile:
+
+    U(j)·∂v_s/∂x = (v_s,eq − v_s) / τ_lag
+
+with τ_lag the user-supplied settling timescale.  In practice we treat
+this as `α(j) = dx / max(|U|·τ_lag, L_min)` and march upwind so that
+the lagged volume on each cell relaxes toward the local equilibrium
+value over an effective length scale L = |U|·τ_lag (typically 2–20 m
+in the surf zone for fine-medium sand).
+
+Once v_s,lag is populated, qsx = aslope · U_bed · v_s,lag · comp_k
+replaces the equilibrium qsx everywhere the relaxation is active.
+
+Parameters
+──────────
+  enabled : master toggle
+  tau_lag : Eulerian settling timescale (s).  Set explicitly if you
+            want a constant lag, or leave NaN to derive per-cell from
+            h(j)/w_s,k(k) automatically.
+  L_min   : floor on |U|·τ_lag to avoid α > 1 when undertow is weak (m).
+            With L_min ≤ dx, α saturates at 1 → recovers equilibrium.
+  cap_alpha : max relaxation per cell (≤ 1; 1.0 = full equilibrium).
+
+Notes
+─────
+  • A single backward sweep handles the undertow-dominated surf-zone
+    case (U_mean < 0 throughout the breaking region).  A second forward
+    sweep handles any U_mean > 0 cells (onshore-flowing currents,
+    swash uprush) so the routine is sign-aware.
+  • Bedload is unchanged — bedload responds in fractions of a wave
+    period and is well-described by a local equilibrium.
+=============================================================================#
+Base.@kwdef struct PhaseLagConfig
+    enabled::Bool       = false
+    tau_lag::Float64    = NaN     # settling time [s]; NaN → derive h/w_s per cell
+    L_min::Float64      = 0.5     # min lag length [m] — floors α below 1
+    cap_alpha::Float64  = 1.0     # max relaxation per cell (1.0 = equilibrium)
+end
+
+#=============================================================================
+BailardConfig — Bailard (1981) velocity-moment transport correction.
+
+Background
+──────────
+The default CSHORE suspended-load closure approximates the time-averaged
+moment ⟨|u|³·u⟩ as `aslope · U · v_s`, where v_s is a stirring-rate proxy.
+This collapses two distinct physical mechanisms into a single term:
+
+  ⟨|u|³·u⟩  ≈  K_xc · u_rms³ · U      (wave-current cross term)
+              + K_sk · u_rms⁴ · Sk    (skewness term)
+              + K_as · u_rms⁴ · As    (asymmetry term)
+              + |U|³·U                (current-only — small in surf zone)
+
+The cross term `u_rms³·U` and the skewness term `u_rms⁴·Sk` have *opposite
+signs* across the breakpoint:
+
+  • Shoaling (U ≈ 0, Sk > 0)  → onshore transport (q > 0)
+  • Surf zone (U < 0, Sk ≈ 0.4) → offshore transport (q < 0)
+  • Crossover at the breakpoint → sharp ∂q/∂x
+
+This is the spatial gradient signature absent from the equilibrium kernel
+and identified as missing in the Tier-1 / Tier-2 residual analysis. Adding
+these terms additively over the existing qsx tests whether the missing
+physics is the velocity-moment representation or something else.
+
+References: Bailard (1981) JGR-Oceans 86 C11; Stive (1986); Roelvink & Stive
+(1989); Hoefel & Elgar (2003).
+
+Parameters
+──────────
+  enabled  : master toggle
+  eps_s    : suspended-load Bailard efficiency (0.01 – 0.04 typical)
+  gamma_xc : multiplier on the wave-current cross term `u_rms³ · U`
+  gamma_sk : multiplier on the skewness term       `u_rms⁴ · Sk`
+  gamma_as : multiplier on the asymmetry term      `u_rms⁴ · As`
+  additive : true → add to existing qsx (perturbation test)
+             false → REPLACE qsx (full Bailard formulation; needs re-cal)
+
+The sign convention follows CSHORE: +x = onshore, U_bed < 0 = undertow,
+Sk > 0 = onshore-biased (crest > trough), As < 0 = front-leaning.
+
+Notes
+─────
+  • Per-fraction: q_bailard ÷ ((s−1)·g·w_s,k) gives proper m²/s units.
+  • Bedload Bailard term ⟨|u|²·u⟩ is *not* added here — bedload responds
+    in fractions of a wave period and is well-captured by the existing
+    pb·gslope·ustd³ formulation. Only the suspended-load cross + skewness
+    terms are added.
+=============================================================================#
+Base.@kwdef struct BailardConfig
+    enabled::Bool      = false
+    eps_s::Float64     = 0.025    # Bailard suspended-load efficiency
+    gamma_xc::Float64  = 1.0      # wave-current cross term weight
+    gamma_sk::Float64  = 1.0      # skewness term weight
+    gamma_as::Float64  = 0.0      # asymmetry term weight (default off)
+    additive::Bool     = true     # add to existing qsx (true) or replace (false)
+end
+
 """
     ThermalConfig
 
@@ -715,6 +921,23 @@ Base.@kwdef struct DiffusionConfig
     max_diffusivity::Float64 = 1000.0   # ceiling on D (m²/day) for CFL stability
     thermal_control::Bool    = true     # block diffusion where frozen
     thaw_threshold::Float64  = 0.01     # minimum ALT (m) to allow diffusion
+    # ── Optional swash-zone enhancement ──
+    # When `wet_critical_slope` is finite, cells where the wave-induced wet
+    # probability `pwet` is between `swash_pwet_min` and `swash_pwet_max`
+    # (i.e. the swash band — alternately wet & dry under wave action), plus
+    # `swash_buffer_cells` landward, use the wet_* params instead of the dry
+    # defaults — typically a much shallower critical slope so wave-loaded
+    # sediment slumps while the dry bluff above keeps its steep-scarp
+    # behaviour. Fully submerged cells (pwet > swash_pwet_max) are handled
+    # by the underwater sediment-transport solver and are NOT diffused
+    # here. Thermal control still applies (frozen → blocked).
+    # Defaults = NaN preserve the legacy "block submerged cells" behaviour.
+    wet_critical_slope::Float64  = NaN
+    wet_d_base::Float64          = NaN
+    wet_max_diffusivity::Float64 = NaN
+    swash_buffer_cells::Int      = 0
+    swash_pwet_min::Float64      = 0.01    # below this → "dry" cell
+    swash_pwet_max::Float64      = 0.99    # above this → fully submerged
 end
 
 """
@@ -1244,6 +1467,10 @@ Base.@kwdef struct CshoreConfig
     aeolian::Union{Nothing, AeolianConfig} = nothing
     windshear::Union{Nothing, WindShearConfig} = nothing
     ig::Union{Nothing, IgConfig} = nothing    # infragravity wave energy (Layer 1/2/3)
+    undertow::Union{Nothing, UndertowConfig}  = nothing  # near-bed return-flow amplification
+    asymm::Union{Nothing, AsymmetryConfig}    = nothing  # explicit Sk/As closure (overrides iasym integer)
+    phase_lag::Union{Nothing, PhaseLagConfig} = nothing  # non-equilibrium suspended sediment
+    bailard::Union{Nothing, BailardConfig}    = nothing  # velocity-moment cross/skewness transport
     groundwater::Union{Nothing, GroundwaterConfig} = nothing  # beach aquifer + surface moisture
     swash::SwashConfig = SwashConfig()
     thermal::Union{Nothing, ThermalConfig} = nothing
@@ -1382,6 +1609,34 @@ function validate(c::CshoreConfig)
         "iwind must be 0 or 1 (got $(c.options.iwind))"))
     c.options.iasym in (0, 1, 2) || throw(ArgumentError(
         "iasym must be 0, 1 (Ruessink 2012), or 2 (Stokes 2nd-order); got $(c.options.iasym)"))
+    if c.asymm !== nothing
+        c.asymm.method in (:ruessink, :stokes2, :boussinesq_diss) || throw(ArgumentError(
+            "asymm.method must be :ruessink, :stokes2, or :boussinesq_diss; got $(c.asymm.method)"))
+        c.asymm.K_as >= 0.0 || throw(ArgumentError("asymm.K_as must be ≥ 0"))
+        c.asymm.smooth_diss_window >= 0 || throw(ArgumentError("asymm.smooth_diss_window must be ≥ 0"))
+        c.asymm.diss_grad_cap > 0.0 || throw(ArgumentError("asymm.diss_grad_cap must be > 0"))
+    end
+    if c.undertow !== nothing
+        c.undertow.mode in (:hrms_h, :dissipation) || throw(ArgumentError(
+            "undertow.mode must be :hrms_h or :dissipation; got $(c.undertow.mode)"))
+        c.undertow.alpha >= 0.0 || throw(ArgumentError("undertow.alpha must be ≥ 0"))
+        c.undertow.exponent >= 0.0 || throw(ArgumentError("undertow.exponent must be ≥ 0"))
+        c.undertow.h_min > 0.0 || throw(ArgumentError("undertow.h_min must be > 0"))
+        c.undertow.cap >= 1.0 || throw(ArgumentError("undertow.cap must be ≥ 1"))
+    end
+    if c.phase_lag !== nothing
+        pl = c.phase_lag
+        (isnan(pl.tau_lag) || pl.tau_lag > 0.0) ||
+            throw(ArgumentError("phase_lag.tau_lag must be > 0 or NaN; got $(pl.tau_lag)"))
+        pl.L_min > 0.0 || throw(ArgumentError("phase_lag.L_min must be > 0"))
+        0.0 < pl.cap_alpha <= 1.0 || throw(ArgumentError(
+            "phase_lag.cap_alpha must be in (0, 1]"))
+    end
+    if c.bailard !== nothing
+        b = c.bailard
+        b.eps_s >= 0.0 || throw(ArgumentError("bailard.eps_s must be ≥ 0"))
+        # gamma_xc, gamma_sk, gamma_as can be any sign (allow negative for tests)
+    end
     c.options.inl_dispersion in (0, 1) || throw(ArgumentError(
         "inl_dispersion must be 0 (linear) or 1 (Kirby-Dalrymple nonlinear); got $(c.options.inl_dispersion)"))
     c.alpha_sk >= 0.0 || throw(ArgumentError(

@@ -1,0 +1,383 @@
+% =============================================================================
+% thermal_model.tex --- Methods writeup for the CSHORE.jl thermal / permafrost
+% submodel. Self-contained, so it compiles on its own with pdflatex; if you
+% drop it into a larger document, strip the preamble and \begin{document}.
+% =============================================================================
+\documentclass[11pt]{article}
+
+\usepackage[utf8]{inputenc}
+\usepackage[T1]{fontenc}
+\usepackage{amsmath,amssymb}
+\usepackage{microtype}
+\usepackage{geometry}
+\geometry{margin=1in}
+\usepackage{hyperref}
+\hypersetup{colorlinks=true, linkcolor=black, citecolor=black, urlcolor=blue}
+\usepackage{listings}
+\usepackage{xcolor}
+\lstset{
+  basicstyle=\ttfamily\small,
+  breaklines=true,
+  columns=fullflexible,
+  keepspaces=true,
+}
+\newcommand{\code}[1]{\texttt{#1}}
+
+\title{The \texttt{CSHORE.jl} Thermal / Permafrost Submodel}
+\author{}
+\date{}
+
+\begin{document}
+\maketitle
+
+\section{Purpose}
+
+The thermal submodel exists to drive a time-varying hardbottom elevation
+$z_{b,\text{hard}}(x,t)$ from the seasonal thaw cycle. The wave--sediment
+solver in \code{CSHORE.jl} already supports a non-erodible floor (the
+\code{ISEDAV=$\pm 1$} ``hardbottom'' infrastructure inherited from
+\code{CSHORE\_USACE}); the thermal model treats the \emph{base of the active
+layer} --- the deepest fully-thawed cell in each cross-shore column --- as
+that floor. Waves can erode anything above the thaw front; the frozen ground
+below acts as a rigid lower boundary that updates each boundary-condition
+window.
+
+This is the mechanism that lets \code{CSHORE.jl} simulate Arctic-coastal
+bluff erosion, where the rate-limiting process is not wave forcing but the
+rate at which permafrost thaws and turns frozen sediment into erodible
+material.
+
+\section{Notation}
+\label{sec:notation}
+
+\noindent\begin{tabular}{@{}l l l@{}}
+\hline
+Symbol & Meaning & Units \\
+\hline
+$T$            & Cell temperature & $^\circ$C \\
+$t$            & Time             & s \\
+$z$            & Depth below the local surface (positive downward) & m \\
+$j$            & Cross-shore grid node index & --- \\
+$l$            & Cross-shore line index & --- \\
+$\theta_{\text{ice}}$       & Volumetric ice fraction (1 = fully frozen, 0 = fully thawed) & --- \\
+$\theta_{\text{moisture}}$  & Volumetric soil moisture content (default 0.35) & --- \\
+$\theta_{\text{moisture,eff}}$ & Swash-blended effective moisture used in $L_{\text{eff}}$ & --- \\
+$k(T,\theta_{\text{ice}})$ & Cell thermal conductivity (frozen or thawed) & W\,m$^{-1}$\,K$^{-1}$ \\
+$C(T,\theta_{\text{ice}})$ & Cell volumetric heat capacity & J\,m$^{-3}$\,K$^{-1}$ \\
+$k_f,\,k_t$    & Frozen / thawed thermal conductivity (defaults 1.5, 0.8) & W\,m$^{-1}$\,K$^{-1}$ \\
+$C_f,\,C_t$    & Frozen / thawed volumetric heat capacity (defaults $1.8\!\times\!10^6$, $3.0\!\times\!10^6$) & J\,m$^{-3}$\,K$^{-1}$ \\
+$L$            & Volumetric latent heat of fusion of water ($3.34\!\times\!10^8$) & J\,m$^{-3}$ \\
+$L_{\text{eff}}$ & Effective latent-heat reservoir ($L\,\theta_{\text{moisture,eff}}$) & J\,m$^{-3}$ \\
+$\alpha_{\max}$ & Maximum diffusivity over phases ($\max(k_f/C_f,\,k_t/C_t)$) & m$^{2}$\,s$^{-1}$ \\
+$\Delta z$     & Vertical cell thickness (default 0.1) & m \\
+$\Delta t_{\text{sub}}$ & Internal solver sub-step & s \\
+$\sigma$       & CFL safety factor (default 0.4) & --- \\
+$n_z$          & Number of vertical cells in a column (or per-node $n_z(j)$) & --- \\
+$z_{\text{bottom}}$ & Optional absolute base elevation of every column & m \\
+$T_{\text{init}}$   & Uniform initial column temperature & $^\circ$C \\
+$T_{\text{lower}}$  & Deep-permafrost Dirichlet base BC & $^\circ$C \\
+$T_{\text{air}}$    & Prescribed air-surface temperature & $^\circ$C \\
+$T_{\text{water}}$  & Prescribed water-surface temperature & $^\circ$C \\
+$T_{\text{surface}}$ & Top-face surface BC actually applied (possibly $p_{\text{wet}}$-blended) & $^\circ$C \\
+$p_{\text{wet}}(j)$ & Wave-solver wetting probability at node $j$ & --- \\
+$j_{\text{wd}},\,j_{\text{dry}}$ & Seaward / landward bounds of the swash zone & --- \\
+$q_{i\pm 1/2}$ & Heat flux at the upper / lower face of cell $i$ & W\,m$^{-2}$ \\
+$q_{\text{top}}$    & Top-face heat flux (insulation-modulated) & W\,m$^{-2}$ \\
+$R_{\text{insul}}$  & Total surface thermal resistance & m$^{2}$\,K\,W$^{-1}$ \\
+$d_{\text{snow}}$   & Snow depth & m \\
+$k_{\text{snow}}$   & Snow thermal conductivity (default 0.15) & W\,m$^{-1}$\,K$^{-1}$ \\
+$Q_{\text{thermo}}$ & Thermosyphon heat-extraction rate (winter only) & W\,m$^{-2}$ \\
+$\Delta Q$          & Net energy added to a cell over one sub-step & J\,m$^{-3}$ \\
+$z_b(j,l)$          & Bed-surface elevation at node $j$, line $l$ & m \\
+$z_{b,\text{hard}}(j,l)$ & Hardbottom elevation written to the wave solver & m \\
+$z_{b,\text{hard}}^{\text{init}}(j)$ & Initial structural hardbottom (preserved as floor) & m \\
+$\mathrm{SWL}$      & Still-water level from the boundary forcing & m \\
+$\mathrm{ALT}(j)$   & Active-layer thickness (depth to first cell with $\theta_{\text{ice}}\!\ge\!0.5$) & m \\
+$\Delta z_{\text{eroded}}$ & Bed-elevation drop since the previous thermal call & m \\
+$n_{\text{shift}}$  & Integer cell-shift count applied for erosion bookkeeping & --- \\
+\hline
+\end{tabular}
+
+\bigskip
+
+\section{Governing equations}
+
+A one-dimensional vertical thermal column at every cross-shore node solves
+the Fourier heat equation with phase change:
+\begin{equation}
+  C\!\left(T,\theta_{\text{ice}}\right)\,
+  \frac{\partial T}{\partial t}
+  \;=\;
+  \frac{\partial}{\partial z}\!\left(
+    k\!\left(T,\theta_{\text{ice}}\right)\,
+    \frac{\partial T}{\partial z}
+  \right),
+  \label{eq:heat}
+\end{equation}
+with piecewise-constant frozen and thawed properties
+$(k_{f},C_{f})$ vs.\ $(k_{t},C_{t})$. Default values approximate a
+high-latitude, organic-rich silt at $\theta_{\text{moisture}} \approx 0.35$:
+$k_{f}=1.5\,\mathrm{W\,m^{-1}\,K^{-1}}$,
+$k_{t}=0.8\,\mathrm{W\,m^{-1}\,K^{-1}}$,
+$C_{f}=1.8\!\times\!10^{6}\,\mathrm{J\,m^{-3}\,K^{-1}}$,
+$C_{t}=3.0\!\times\!10^{6}\,\mathrm{J\,m^{-3}\,K^{-1}}$.
+
+\paragraph{Phase change.} Latent heat is handled by the
+\emph{ice-fraction} (or frozen-fraction) method. Each cell carries a state
+variable $\theta_{\text{ice}}\in[0,1]$ in addition to its temperature. While
+phase change is in progress, the cell sits pinned at $T=0\,^\circ\mathrm{C}$
+and incoming heat goes to changing $\theta_{\text{ice}}$ rather than $T$;
+once $\theta_{\text{ice}}$ saturates at $0$ or $1$, the residual energy is
+applied as single-phase warming or cooling in the new phase. The latent heat
+reservoir is
+\begin{equation}
+  L_{\text{eff}} \;=\; L \cdot \theta_{\text{moisture,eff}},
+  \qquad
+  L = 3.34\!\times\!10^{8}\,\mathrm{J\,m^{-3}},
+\end{equation}
+with $\theta_{\text{moisture,eff}}$ blended through the swash zone (see
+\S\ref{sec:bcs}). This is the standard Stefan-problem treatment used in
+cold-regions ground-thermal codes; on a fixed Eulerian grid it is sometimes
+called the apparent-heat-capacity or enthalpy formulation.
+
+\paragraph{Numerics.} Equation \eqref{eq:heat} is discretized with explicit
+forward-time / central-space (FTCS) finite differences. The solver
+sub-steps internally each call so the explicit-diffusion stability
+constraint is respected:
+\begin{equation}
+  \Delta t_{\text{sub}} \;\le\; \sigma\,\frac{\Delta z^{2}}{\alpha_{\max}},
+  \qquad
+  \alpha_{\max} = \max\!\left(\frac{k_{f}}{C_{f}},\frac{k_{t}}{C_{t}}\right),
+\end{equation}
+with $\sigma = 0.4$ by default (\code{cfl\_safety}). Face fluxes use a
+half-cell harmonic-style approximation
+$q_{i+1/2} = -\,\overline{k}_{i+1/2}\,(T_{i+1}-T_{i})/\Delta z$
+with $\overline{k} = (k_{i}+k_{i+1})/2$. Cell-centred updates apply
+$\Delta Q = (q_{i-1/2}-q_{i+1/2})\,\Delta t_{\text{sub}}/\Delta z$ to a
+state machine that handles the four single-phase / mid-phase regimes
+described in \S\ref{sec:phase-machine}.
+
+\section{Boundary conditions}
+\label{sec:bcs}
+
+\paragraph{Surface (top face).}
+The surface temperature for column $j$ is selected from the wave-side
+state:
+\begin{equation}
+  T_{\text{surface}}(j) =
+  \begin{cases}
+    T_{\text{water}}, & z_{b}(j) < \mathrm{SWL}\ \text{(submerged)},\\
+    T_{\text{air}},   & z_{b}(j) \ge \mathrm{SWL}\ \text{(exposed)},\\
+    p_{\text{wet}}(j)\,T_{\text{water}} + (1-p_{\text{wet}}(j))\,T_{\text{air}},
+                      & j \in [j_{\text{wd}},\,j_{\text{dry}}]\ \text{(swash)}.
+  \end{cases}
+\end{equation}
+The wetting probability $p_{\text{wet}}$ is computed by the existing
+swash-zone model (\code{wetdry!}) during the previous BC window; reusing it
+here replaces a sharp waterline discontinuity with a physically smooth
+transition through the swash band. The same $p_{\text{wet}}$ is used to
+blend the effective volumetric moisture
+$\theta_{\text{moisture,eff}}=p_{\text{wet}}\!\cdot\!1 + (1-p_{\text{wet}})\,
+\theta_{\text{moisture}}$ so the latent-heat reservoir scales physically
+between saturated submerged sediment and partially-saturated subaerial
+sediment.
+
+The top-face flux can be modulated by an optional series surface resistance
+$R_{\text{insul}}\,[\mathrm{m^{2}\,K\,W^{-1}}]$:
+\begin{equation}
+  q_{\text{top}} \;=\;
+  -\,\frac{T_{1} - T_{\text{surface}}}
+  {\,\dfrac{\Delta z/2}{k_{1}} + R_{\text{insul}}\,},
+\end{equation}
+which reduces to the standard half-cell formula when $R_{\text{insul}}=0$.
+Snow depth and sod / moss insulation enter through this term
+(\S\ref{sec:options}).
+
+\paragraph{Base.} A Dirichlet condition $T = T_{\text{lower}}$ is applied
+at the bottom of each column. Two depth-of-column modes are supported:
+either a fixed $n_{z}\!\cdot\!\Delta z$ below the local surface (legacy)
+or, when \code{z\_bottom} is finite, a common absolute reference elevation
+so $n_{z}(j)$ varies node-by-node. The latter keeps the deep-temperature BC
+at a physically meaningful elevation when the bluff is tall and the
+offshore is deep.
+
+\section{Coupling to the wave / sediment solver}
+
+The thermal step runs once per BC window (typically 1 hour to 1 day) inside
+\code{step\_bc\_window!}. Wave-driven erosion happens between thermal calls,
+so before each heat advance the column is shifted upward by
+\begin{equation}
+  n_{\text{shift}}(j) \;=\; \left\lfloor\,
+    \frac{z_{b}^{\text{prev}}(j) - z_{b}^{\text{now}}(j)}{\Delta z}
+  \,\right\rfloor
+\end{equation}
+cells. The shift is the physically correct response: the cells that used to
+be near the surface have been removed by waves, and what was previously
+$n_{\text{shift}}\Delta z$ below the surface is now AT the surface. Sub-grid
+remainders accumulate so mm-per-hour erosion eventually triggers an integer
+shift. Net deposition between calls is treated as a no-op on the thermal
+column (new sand inherits the surface cell's temperature); this is
+acceptable because accretion rarely outpaces heat diffusion on the seasonal
+timescales the submodel targets.
+
+After the heat advance, the active-layer thickness for column $j$ is
+\begin{equation}
+  \mathrm{ALT}(j) = \max\!\left\{\,i\,\Delta z\;:\;
+                     \theta_{\text{ice}}(i,j) < 0.5\,\right\},
+\end{equation}
+clamped to \code{[alt\_min, alt\_max]} for numerical safety. The hardbottom
+elevation is then written:
+\begin{equation}
+  z_{b,\text{hard}}(j,l) \;=\;
+  \max\!\left(\,z_{b}(j,l) - \mathrm{ALT}(j),\;
+              z_{b,\text{hard}}^{\text{init}}(j)\,\right).
+  \label{eq:zhard}
+\end{equation}
+The $\max(\cdot,\cdot)$ clamp preserves any as-built structural floor
+(revetment, breakwater, cobble armor) so thermal updates can never erase
+engineering.
+
+\section{Phase-change state machine}
+\label{sec:phase-machine}
+
+For each cell, before applying $\Delta Q$, the solver classifies the cell
+into one of three regimes based on $(\theta_{\text{ice}}, T)$:
+\begin{itemize}
+  \item \textbf{Mid-phase} ($0 < \theta_{\text{ice}} < 1$, or
+        $T = 0,\,\theta_{\text{ice}} = 1,\,\Delta Q > 0$, or
+        $T = 0,\,\theta_{\text{ice}} = 0,\,\Delta Q < 0$):
+        $T$ is pinned at $0\,^\circ\mathrm{C}$ and
+        $\Delta\theta_{\text{ice}} = -\Delta Q/L_{\text{eff}}$. If
+        $\theta_{\text{ice}}$ overshoots $0$ or $1$, the residual energy is
+        re-applied as single-phase heating / cooling in the new phase.
+  \item \textbf{Frozen} ($\theta_{\text{ice}}=1,\,T\le 0$): single-phase
+        update $\Delta T = \Delta Q / C_{f}$. If $\Delta Q > 0$ would push
+        $T$ above $0$, $T$ is pinned at $0$ and the leftover energy
+        initiates melting.
+  \item \textbf{Thawed} ($\theta_{\text{ice}}=0,\,T\ge 0$): single-phase
+        update $\Delta T = \Delta Q / C_{t}$. If $\Delta Q < 0$ would push
+        $T$ below $0$, $T$ is pinned at $0$ and the leftover energy
+        initiates freezing.
+\end{itemize}
+This state machine ensures energy conservation across the phase boundary
+without requiring an iterative non-linear solve at every cell.
+
+\section{Optional features}
+\label{sec:options}
+
+\paragraph{Snow cover.}
+A degree-day model accumulates / melts snow when $T_{\text{air}} < 0$ /
+$> 0\,^\circ\mathrm{C}$ (or accepts a prescribed time series), capped at
+\code{max\_depth}. Wave action in the swash zone strips snow proportionally
+to $p_{\text{wet}}$. Snow depth is converted to thermal resistance
+$R_{\text{snow}} = d_{\text{snow}}/k_{\text{snow}}$ and added on top of any
+permanent (sod / moss) base resistance.
+
+\paragraph{Sod / moss insulation.}
+A passive surface resistance applied via the \code{nbs\_sod\_insulation}
+preset.
+
+\paragraph{Thermosyphons.}
+Passive one-way winter heat extraction. When $T_{\text{surface}} < T_{1}$
+(air colder than ground), a heat flux $Q_{\text{thermo}}$
+$[\mathrm{W\,m^{-2}}]$ is added to the upward face flux (capped so it
+cannot drive $T_{1}$ below $T_{\text{surface}}$ in a single sub-step).
+Discrete pipe locations are Gaussian-blended along the cross-shore axis by
+the \code{nbs\_thermosyphon} preset.
+
+\paragraph{Variable column depth (\code{z\_bottom}).}
+When set, every node's column extends to a common absolute elevation
+rather than a fixed depth below the local surface. Per-node
+$n_{z}(j) = \lceil (z_{b}(j) - z_{\text{bottom}})/\Delta z\rceil$ is
+computed at initialization.
+
+\paragraph{Depth-dependent initial profile.}
+\code{T\_init\_profile} accepts a vector of $(\text{depth}, T)$ tuples
+ordered by increasing depth; each exposed column is initialized by
+linearly interpolating this profile onto its cell centres. Submerged
+columns are initialized uniformly at \code{T\_init} (cold ocean floor).
+
+\section{Implementation notes}
+
+\begin{itemize}
+  \item Single-line operation ($\code{l}=1$); multi-line would loop
+        trivially.
+  \item Stored arrays are sized to $n_{z,\max}=\max_{j} n_{z}(j)$ with a
+        per-node valid length $n_{z}(j)$ recorded in \code{nz\_node}.
+  \item Erosion-shift sub-grid remainders are tracked in
+        \code{z\_top\_last(j)} and not zeroed between calls, so slow
+        erosion accumulates and eventually triggers an integer shift.
+  \item Time stepping is explicit Euler with internal CFL sub-stepping;
+        the explicit choice keeps the implementation small and avoids
+        a tridiagonal solve, which is appropriate given that the thermal
+        step runs once per BC window rather than once per wave sub-step.
+\end{itemize}
+
+\section{Lineage and sources}
+
+The header docstring of \code{src/thermal/thermal.jl} attributes the
+implementation to two sources:
+\begin{enumerate}
+  \item \textbf{cshore-permafrost} --- the model is described as porting
+        ``the minimal-viable subset of the thermal coupling in
+        cshore-permafrost (\code{src/julia/SpatialPermafrostModel.jl})''.
+        That repository is the immediate ancestor of the present module.
+  \item \textbf{AeoLiS} --- the docstring credits ``Aeolis /
+        cshore-permafrost's phase-change handling'' for the ice-fraction
+        state machine. AeoLiS is the open-source aeolian-sediment-transport
+        model originally developed at TU Delft / Deltares, which has been
+        extended in cold-regions applications to couple coastal aeolian
+        and thermal processes.
+\end{enumerate}
+
+The numerical methods themselves are textbook techniques rather than
+novel contributions of this code:
+\begin{itemize}
+  \item The \emph{apparent-heat-capacity / ice-fraction} approach to the
+        Stefan problem on a fixed Eulerian grid is the canonical phase-
+        change treatment in cold-regions ground-thermal modelling
+        (e.g.\ Lunardini, \emph{Heat Transfer in Cold Climates}, 1981; the
+        enthalpy-method literature originating with Voller and Cross in
+        the 1980s).
+  \item Explicit FTCS time-stepping with CFL sub-stepping is standard
+        finite-difference practice for parabolic PDEs (Patankar 1980;
+        Crank, \emph{The Mathematics of Diffusion}, 1975).
+  \item The conceptual model that thaw-rate (rather than wave forcing)
+        limits Arctic-coastal bluff retreat in ice-rich permafrost is the
+        framework developed in the Drew Point / Beaufort-coast literature
+        (Hoque \& Pollard 2009; Ravens et al.\ 2012; Barnhart et al.\
+        2014; Frederick et al.\ 2016, among others).
+\end{itemize}
+For a publication-grade methods section, the recommended path is to (a)
+trace the citations forward from \code{cshore-permafrost} for the specific
+parameter choices and (b) cite the relevant AeoLiS papers (Hoonhout \& de
+Vries 2016 and the cold-regions follow-on work) for the phase-change
+machinery. The references listed above are standard works in the field
+that match the methods used here, but they are \emph{not} cited in the
+source code itself, so each should be verified before being added to a
+manuscript.
+
+\paragraph{Relation to other 1D permafrost models.}
+A widely-used reference implementation in the same physics class is the
+permafrost component extracted from the SpongeBOB carbon / methane /
+hydrology model of \citet{cite-archer2015}, available as an interactive
+web tool \citep{cite-archer-permafrost-web}. Both that model and the
+present submodel solve the 1D Fourier heat equation in a vertical soil
+column with a latent-heat phase change and report an active-layer
+thickness, but the implementations differ in three substantive ways:
+(1) \citet{cite-archer2015} uses a time-implicit Newton + tridiagonal
+solver with an equilibrium-thermodynamics partitioning step (which can
+include freezing-point depression), whereas the present submodel uses
+explicit FTCS time-stepping with an apparent-heat-capacity / ice-fraction
+state machine pinned at $0\,^\circ$C; (2) \citet{cite-archer2015} applies
+a geothermal heat-flux (Neumann) condition at the base, whereas this
+submodel uses a Dirichlet $T_{\text{lower}}$; and (3) the SpongeBOB
+permafrost component is a standalone soil-column model, whereas this
+submodel is wired to the wave / sediment solver and exists primarily to
+produce a thaw-front-following $z_{b,\text{hard}}$ field for the
+morphodynamic loop. The two models are therefore independent
+implementations of the same underlying physics, suited to different
+applications --- multi-millennial carbon-cycle simulations on the one
+hand, and seasonal-to-interannual coastal morphodynamics on the other.
+
+\end{document}

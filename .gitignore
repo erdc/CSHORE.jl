@@ -1,24 +1,74 @@
-# IDE
+# =============================================================================
+# .gitignore for CSHORE.jl
+#
+# Strategy: track only source code, tests, fixtures small enough for VCS,
+# and a handful of representative example PNGs. Everything else (run
+# outputs, downloaded benchmark data, built binaries) is local-only.
+# =============================================================================
+
+# IDE / editor
 .idea/
 .vscode/
 
 # OS
 .DS_Store
+Thumbs.db
 
 # Julia
 Manifest.toml
+.CondaPkg/
 
-# Claude
+# Local agent / tool caches
 .claude/
 
-# Large outputs
+# ---------------------------------------------------------------------------
+# Run outputs (regenerated locally; never committed)
+# ---------------------------------------------------------------------------
+runs/
 examples/movie_output/
 examples/phase3_output/
 examples/phase4_output/
 examples/phase5_output/
+examples/q2d_hindcast_output/
+examples/current_transport_sweep/
 examples/benchmarks/output/
 
-# FRF Duck multidecadal hindcast cache (raw NetCDFs + digested forcing pulled
-# from chldata.erdc.dren.mil; ~1–5 GB depending on window). Re-fetched lazily
-# by examples/benchmarks/field/frf_duck_hindcast.jl on first run.
-examples/benchmarks/field/data/frf_duck/
+# Per-case NetCDFs that the QML / Pluto / headless GUIs drop in arbitrary
+# subdirs (each is named after the case + timestamp). Keep them out of git.
+quickrun_*/
+*_quickrun_*/
+
+# Stray test NetCDFs / images that land in the repo root or bin/
+/*.nc
+bin/*.nc
+bin/*.png
+
+# ---------------------------------------------------------------------------
+# Benchmark data (downloaded lazily; can be many GB)
+#
+# FRF Duck multidecadal hindcast cache + raw lidar / wave / met data:
+# pulled from chldata.erdc.dren.mil on first run. Currently ~9 GB if a
+# full window is fetched. The download script (frf_duck_hindcast.jl)
+# re-creates these as needed.
+# ---------------------------------------------------------------------------
+examples/benchmarks/cache/
+examples/benchmarks/field/data/
+
+# ---------------------------------------------------------------------------
+# Symbolic-regression hall-of-fame outputs (left in repo root by SR runs)
+# ---------------------------------------------------------------------------
+hall_of_fame_*.csv
+hall_of_fame_*.csv.bkup
+
+# ---------------------------------------------------------------------------
+# PackageCompiler outputs — multi-GB bundles that should never be tracked.
+# Build them locally, ship them as zips out-of-band.
+# ---------------------------------------------------------------------------
+compile/build/
+
+# ---------------------------------------------------------------------------
+# Local-only Julia preferences (FFTW backend pin, etc.). The build script
+# regenerates LocalPreferences.toml on first run; if a developer prefers
+# different local settings, their copy stays out of git.
+# ---------------------------------------------------------------------------
+LocalPreferences.toml

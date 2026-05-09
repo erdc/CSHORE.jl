@@ -436,6 +436,33 @@ function update_bed_composition!(state::CshoreState, config::CshoreConfig,
         state.zb[j, l] += dz
     end
 
+    # -------- 9b. Morphological diffusion (∂²z/∂x²) --------
+    # Optional explicit linear diffusion of the bed elevation with coefficient
+    # `config.morph_diffusion` (m²/s). Represents bedform-driven smoothing
+    # (avalanching, wave-orbital agitation).  Mass-conservative on closed
+    # domain (telescoping second difference).  Boundary nodes left untouched.
+    #
+    # Explicit-scheme CFL: D·dt/dx² < 0.5.  We cap the per-step coefficient
+    # at 0.45 so even very large `morph_diffusion` settings stay stable —
+    # at the cap, this applies the strongest stable explicit diffusion in
+    # one step (a single 1-2-1 with weight 0.45 on neighbours).
+    if config.morph_diffusion > 0.0 && jmax_l >= 3
+        dx_sq = config.grid.dx * config.grid.dx
+        coef  = config.morph_diffusion * dt / dx_sq
+        coef  = min(coef, 0.45)
+        # Pre-compute increments using *current* zb (one explicit pass)
+        delz_diff = Vector{Float64}(undef, jmax_l)
+        delz_diff[1]      = 0.0
+        delz_diff[jmax_l] = 0.0
+        @inbounds for j in 2:(jmax_l - 1)
+            delz_diff[j] = coef * (state.zb[j-1, l] - 2.0*state.zb[j, l] + state.zb[j+1, l])
+        end
+        @inbounds for j in 2:(jmax_l - 1)
+            state.zb[j, l]    += delz_diff[j]
+            state.delzb[j, l] += delz_diff[j]
+        end
+    end
+
     # -------- 10. Accumulate per-line transport volumes --------
     @inbounds for j in 1:jmax_l
         state.vbx[j, l] += dt * state.qbx[j, 1]

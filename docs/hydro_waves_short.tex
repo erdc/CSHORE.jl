@@ -1,0 +1,76 @@
+% =============================================================================
+% hydro_waves_short.tex --- Condensed methods writeup, ~2 paragraphs +
+% equations, on the wave and hydrodynamic solvers in CSHORE.jl. Drop-in:
+% no preamble, expects amsmath. Replace \texttt{cite-...} placeholders
+% with your bib keys (entries provided in hydro_waves.bib).
+% =============================================================================
+
+\subsection*{Wave and hydrodynamic solvers}
+
+The wave model in \code{CSHORE.jl} retains the time-averaged,
+phase-resolving-statistics framework of the original \code{CSHORE\_USACE}
+solver \citep{cite-kobayashi2009,cite-kobayashi2001}: at every cross-shore
+node $j$ the linear dispersion relation $\omega^{2} = g\,k\,\tanh(k h)$ is
+solved for the local wavenumber $k(j)$ by Newton iteration, refraction is
+imposed through Snell's invariant
+$k\sin\theta = \mathrm{const}$, and the local wave variance
+$\sigma^{2} = H_{\text{rms}}^{2}/8$ is marched landward via a wave-action /
+energy-flux balance,
+\begin{equation}
+  \frac{\partial}{\partial x}\!\left(E\,c_{g}\cos\theta\right)
+   \;=\; -\,(D_{b} + D_{f} + D_{v}),
+   \qquad E = \tfrac{1}{8}\rho g H_{\text{rms}}^{2},
+   \label{eq:eflux}
+\end{equation}
+where $D_{f}$ is the wave-orbital bottom-friction dissipation
+$D_{f} = (\rho f_{w}/2\sqrt{\pi})\,U_{\text{rms}}^{3}$ in the
+Gaussian-wave-velocity sense, $D_{b}$ is the breaking dissipation, and
+$D_{v}$ is the optional vegetation drag dissipation
+\citep{cite-mendezlosada}. Breaking is treated with a probability-of-breaking
+formulation following \citet{cite-bj1978}: the fraction of broken waves
+$Q_{b}$ satisfies the implicit relation
+\begin{equation}
+  \frac{1 - Q_{b}}{\ln Q_{b}} = -\!\left(\frac{H_{\text{rms}}}{H_{m}}\right)^{2},
+  \qquad
+  H_{m} = \frac{0.88}{k}\tanh\!\left(\frac{\gamma\,k h}{0.88}\right),
+\end{equation}
+solved by Newton iteration, with $D_{b} = \alpha\,Q_{b}\,\rho g f H_{m}^{2}/4$.
+The breaker index $\gamma$ may be held constant (FORTRAN parity), set as a
+function of $k h$ following \citet{cite-ruessink2003}, or evaluated from a
+symbolic-regression fit on local wave steepness trained against FRF Duck
+observations; an optional crest-height correction reduces $H_{m}$ in
+proportion to the local skewness $S_{k}$ \citep{cite-ruessink2012} so that
+strongly skewed waves break earlier. Mean-flow / wave-current Doppler
+shifts (IWCINT), surface-roller dynamics following
+\citet{cite-svendsen1984,cite-stive1992}, and infragravity-band variance
+\citep{cite-vanthielderuiter} can be enabled additively as needed.
+
+The mean-flow solution is co-marched with the wave step. Cross-shore wave
+setup $\bar{\eta}(x)$ is obtained from the depth-integrated horizontal
+momentum balance,
+\begin{equation}
+  \rho g h\,\frac{d\bar\eta}{dx}
+  \;=\; -\,\frac{dS_{xx}}{dx}\;-\;\tau_{wx}\;+\;\tau_{ax},
+  \qquad S_{xx} = \!\left(\!2 c_{g}/c - 1/2\right)E,
+  \label{eq:momx}
+\end{equation}
+with the radiation-stress closure of
+\citet{cite-longuetstewart1964} and an optional surface-roller contribution
+to $S_{xx}$, optional bed shear $\tau_{wx}$ and wind stress $\tau_{ax}$. When
+incident waves are oblique (IANGLE=1), the longshore-momentum balance is
+solved jointly for the depth-averaged longshore current $V(x)$ using the
+wave-driven shear and a Gaussian-wave bottom friction. Cross-shore
+volume continuity converts the depth-integrated wave-induced mass flux into a
+return undertow $U(x) = -\sigma^{2} c_{p} k\cos\theta /(\rho g h^{2})$ that
+drives suspended-sediment advection. The swash zone uses the BDJ
+wet-dry parameterization of \citet{cite-kobayashi2008,cite-kobayashi2001}:
+the still-water shoreline elevation is treated as a Gaussian random variable
+whose probability of exceedance at each node defines the wetting probability
+$p_{\text{wet}}(j)$, the swash depth $h_{\text{wd}}$, and the swash velocity
+$u_{\text{swd}}$, which then feed both the morphodynamic loop and the swash-zone
+sediment-mobility probability used in the runup, overtopping
+($Q_{O}$ on emerged crests when IOVER=1, after \citet{cite-kobayashi2010}),
+and infiltration submodels. Setup, current, undertow, and swash variables
+are converged within each landward march by a predictor--corrector
+iteration; the converged fields are then handed to the sediment-transport
+and Exner steps described elsewhere.

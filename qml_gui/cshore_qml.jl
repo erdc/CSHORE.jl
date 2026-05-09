@@ -1,0 +1,792 @@
+#!/usr/bin/env julia
+# =============================================================================
+# cshore_qml.jl — QML.jl GUI for CSHORE.jl quick-runs.
+#
+# Loads cshore_main.qml, exposes:
+#
+#   - PARAMS:  JuliaPropertyMap of editable model + I/O parameters
+#   - UI:      JuliaPropertyMap of live UI state (status, progress, plot path)
+#   - run_quick_sim, test_click, browse_file: Julia functions callable from QML
+#
+# The simulation runs on a background thread (Threads.@spawn) so the Qt
+# event loop stays responsive — the form, status pane, progress bar, and
+# plot panel all update live as the run progresses.
+#
+# Run with:  julia --threads=auto --project=qml_gui qml_gui/cshore_qml.jl
+# Or via the run_qml.{bat, command, sh} launchers (they pass --threads=auto).
+# =============================================================================
+
+using Pkg
+
+const SCRIPT_DIR = @__DIR__
+const REPO_DIR   = dirname(SCRIPT_DIR)
+
+Pkg.activate(SCRIPT_DIR)
+
+# Always ensure CSHORE is registered as a dev path-package; idempotent.
+@info "qml_gui: ensuring CSHORE is dev-installed from $REPO_DIR"
+try
+    Pkg.develop(path=REPO_DIR)
+catch e
+    @warn "qml_gui: Pkg.develop raised — continuing" exception=e
+end
+
+# Resolve+instantiate; recover from a stale Manifest by re-resolving.
+try
+    Pkg.instantiate()
+catch e
+    @warn "qml_gui: Pkg.instantiate() failed; running Pkg.resolve() and retrying" exception=e
+    Pkg.resolve()
+    Pkg.instantiate()
+end
+
+using QML
+using Observables
+using Dates
+using CSV
+using DataFrames
+using CSHORE
+using CairoMakie    # triggers the CSHOREMakieExt extension
+using NCDatasets
+
+# ---------------------------------------------------------------------------
+# Live UI state — bundled into a JuliaPropertyMap below so QML reactivity
+# works (bare Observables passed as context properties don't auto-update).
+# ---------------------------------------------------------------------------
+const STATUS      = Observable("Ready. Edit parameters and click Run.")
+const RUNNING     = Observable(false)
+const PROGRESS    = Observable(0.0)             # 0–1 fraction complete
+const ELAPSED     = Observable("")              # "elapsed Xs · ETA Ys"
+const RESULT_PATH = Observable("")              # NetCDF path
+const PLOT_PATH   = Observable("")              # file:// URL of result PNG
+
+function _set_status(msg::AbstractString)
+    println("[qml_gui] ", msg)
+    flush(stdout)
+    STATUS[] = msg
+end
+
+# ---------------------------------------------------------------------------
+# Diagnostic: tiny test function the QML "Test" button calls.
+# ---------------------------------------------------------------------------
+function test_click()
+    _set_status("TEST clicked at " * Dates.format(Dates.now(), "HH:MM:SS.sss"))
+    return nothing
+end
+@qmlfunction test_click
+
+# ---------------------------------------------------------------------------
+# CSV loaders for the optional external time series.
+# ---------------------------------------------------------------------------
+"Parse a comma-separated list of Float64s; throws on bad input."
+function _parse_csv_floats(s::AbstractString)
+    isempty(strip(s)) && return Float64[]
+    out = Float64[]
+    for tok in split(s, ',')
+        st = strip(tok)
+        isempty(st) && continue
+        v = tryparse(Float64, st)
+        v === nothing && error("Could not parse '$st' as a number in: $s")
+        push!(out, v)
+    end
+    return out
+end
+
+"Read a 2-column (x, z) bathymetry CSV. Returns (x_vec, z_vec) of Float64."
+function _load_bathy_csv(path::AbstractString)
+    df = CSV.read(path, DataFrame)
+    cols = lowercase.(string.(propertynames(df)))
+    xcol = findfirst(c -> c in ("x", "x_m", "distance"), cols)
+    zcol = findfirst(c -> c in ("z", "z_m", "elevation", "depth"), cols)
+    xcol === nothing && error("Bathymetry CSV missing 'x' column. Got: $cols")
+    zcol === nothing && error("Bathymetry CSV missing 'z' column. Got: $cols")
+    return Float64.(df[!, xcol]), Float64.(df[!, zcol])
+end
+
+"""
+Read a thermal time-series CSV. Required columns: time, T_air, T_water.
+Optional: snow_depth. Returns a NamedTuple of Vector{Float64}.
+"""
+function _load_thermal_csv(path::AbstractString)
+    df = CSV.read(path, DataFrame)
+    cols = lowercase.(string.(propertynames(df)))
+    must = ["time", "t_air", "t_water"]
+    for k in must
+        k in cols || error("Thermal CSV missing '$k' column. Got: $cols")
+    end
+    idx(name) = findfirst(==(name), cols)
+    n = nrow(df)
+    time    = Float64.(df[!, idx("time")])
+    T_air   = Float64.(df[!, idx("t_air")])
+    T_water = Float64.(df[!, idx("t_water")])
+    snow_col = idx("snow_depth")
+    snow_depth = snow_col === nothing ? Float64[] : Float64.(df[!, snow_col])
+    return (; time, T_air, T_water, snow_depth)
+end
+
+"""
+Read a wave time-series CSV. Required columns: time, hrms, tp, swl.
+Optional: wangle. Returns a NamedTuple matching the constant_waves layout.
+"""
+function _load_waves_csv(path::AbstractString)
+    df = CSV.read(path, DataFrame)
+    cols = lowercase.(string.(propertynames(df)))
+    must = ["time", "hrms", "tp", "swl"]
+    for k in must
+        k in cols || error("Waves CSV missing '$k' column. Got: $cols")
+    end
+    idx(name) = findfirst(==(name), cols)
+    n = nrow(df)
+    timebc = Float64.(df[!, idx("time")])
+    hrmsbc = Float64.(df[!, idx("hrms")])
+    tpbc   = Float64.(df[!, idx("tp")])
+    swlbc  = Float64.(df[!, idx("swl")])
+    wcol   = idx("wangle")
+    wangbc = wcol === nothing ? fill(0.0, n) : Float64.(df[!, wcol])
+    wsetbc = fill(0.0, n)
+    return (; timebc, hrmsbc, tpbc, swlbc, wangbc, wsetbc)
+end
+
+# ---------------------------------------------------------------------------
+# Bathymetry preset helpers — used when no external CSV is supplied.
+#
+# Both generators are geometry-driven: the profile length is COMPUTED from
+# the offshore depth, beach slope, and target landward elevation so the
+# profile always spans exactly the requested elevation range. No length
+# input, no possibility of "profile ran out before reaching the backshore".
+# ---------------------------------------------------------------------------
+
+"""
+Planar beach: linear slope from z = -depth at the offshore boundary to
+z = backshore_elev at the landward boundary. Length L is determined by
+geometry: L = (depth + backshore_elev) / slope.
+"""
+function _planar_beach(depth, slope, backshore_elev, dx)
+    slope_eff = max(slope, 1e-6)
+    L = (depth + backshore_elev) / slope_eff
+    n = max(2, ceil(Int, L / dx) + 1)
+    xs = [(i - 1) * dx for i in 1:n]
+    zs = [-depth + slope_eff * x for x in xs]
+    # Pin the very last cell to backshore_elev so floating-point round-off
+    # in the cell-count math doesn't leave a small gap at the landward end.
+    zs[end] = backshore_elev
+    return xs, zs
+end
+
+"""
+Beach + dune profile:
+  1. Beach face rising at `slope` from z = -depth at x=0
+     up to z = backshore_elev at x = x_dune_toe.
+  2. Beyond x_dune_toe, the bed is the constant backshore at
+     z = backshore_elev, with a Gaussian dune of height `dune_height`
+     superimposed on top — so the dune crest sits at
+     z = backshore_elev + dune_height.
+  3. Profile extends past the dune crest by 4·sigma so the back-of-dune
+     and a stretch of backshore are captured.
+"""
+function _beach_dune(depth, slope, backshore_elev, dune_height, dx)
+    slope_eff = max(slope, 1e-6)
+    sigma  = 15.0       # Gaussian dune half-width (m)
+    x_toe  = (depth + backshore_elev) / slope_eff           # where beach meets backshore
+    x_crest = x_toe + 1.5 * sigma                            # dune crest position
+    L      = x_toe + 4.0 * sigma                             # extend past dune
+    n = max(2, ceil(Int, L / dx) + 1)
+    xs = [(i - 1) * dx for i in 1:n]
+    zs = Vector{Float64}(undef, n)
+    @inbounds for (i, x) in enumerate(xs)
+        # Trend: rising beach → flat backshore.
+        z_trend = x <= x_toe ? -depth + slope_eff * x : backshore_elev
+        # Gaussian dune bump on top of the trend.
+        z_bump  = dune_height * exp(-((x - x_crest)^2) / (2 * sigma^2))
+        zs[i]   = z_trend + z_bump
+    end
+    return xs, zs
+end
+
+# ---------------------------------------------------------------------------
+# Result plotting — saves a PNG and returns a cache-busting file:// URL.
+# ---------------------------------------------------------------------------
+function _make_plot(nc_path::AbstractString, png_path::AbstractString)
+    NCDataset(nc_path, "r") do ds
+        # ---- Read core variables (NetCDF dim order: (x, time)) -----------
+        x  = Array(ds["x"])                         # (nx,)
+        zb = Array(ds["zb"])                        # (nx, nt)
+        nx, nt = size(zb)
+        hrms_var   = haskey(ds, "hrms")    ? Array(ds["hrms"])    : nothing
+        wsetup_var = haskey(ds, "wsetup")  ? Array(ds["wsetup"])  : nothing
+        bm_var     = haskey(ds, "bed_mass") ? Array(ds["bed_mass"]) : nothing
+        # `fraction` is the per-class grain-size vector (m) when present
+        gsizes_m = haskey(ds, "fraction") ? Array(ds["fraction"]) : Float64[]
+        nf = isempty(gsizes_m) ? 0 : length(gsizes_m)
+        # Thermal: ALT (active layer thickness, m) is written when the
+        # thermal submodel is enabled. We add a 5th panel below if so.
+        alt_var    = haskey(ds, "ALT") ? Array(ds["ALT"]) : nothing
+        has_thermal = alt_var !== nothing
+
+        # ---- Time axis: convert NetCDF "time" var to physical units. -----
+        # Rule: if the run is ≥ 1 day, label & display in days. Otherwise
+        # report in hours. Used in panel titles, axis labels, and the
+        # bed-evolution legend.
+        time_disp, time_unit_long, time_unit_short = let
+            time_raw = haskey(ds, "time") ? Array(ds["time"]) : Float64[0.0]
+            time_s = if eltype(time_raw) <: Dates.AbstractDateTime
+                t0 = time_raw[1]
+                Float64[Dates.value(t - t0) / 1000.0 for t in time_raw]
+            else
+                Float64.(time_raw)
+            end
+            total_s = length(time_s) >= 2 ? (time_s[end] - time_s[1]) : 0.0
+            if total_s >= 86400.0
+                (time_s ./ 86400.0, "Time (days)", "d")
+            else
+                (time_s ./ 3600.0, "Time (hours)", "h")
+            end
+        end
+        # Helper: format a single time value for the legend.
+        _fmt_t = (ti) -> begin
+            v = time_disp[ti]
+            digits = time_unit_short == "d" ? 2 : 1
+            "t = $(round(v; digits=digits)) $(time_unit_short)"
+        end
+
+        # Figure size grows when thermal adds a 3rd row. Slightly bigger
+        # so the larger axis fonts are legible from a distance.
+        fig = has_thermal ?
+              Figure(size=(1280, 1180), fontsize=15) :
+              Figure(size=(1280,  860), fontsize=15)
+
+        # ===== (1,1) bed evolution snapshots ============================
+        ax1 = Axis(fig[1, 1];
+            xlabel="Cross-shore distance (m)",
+            ylabel="Elevation (m)",
+            title="Bed evolution")
+        idxs = nt == 1 ? [1] : unique(round.(Int, range(1, nt; length=min(6, nt))))
+        cmap = cgrad(:viridis, length(idxs); categorical=true)
+        for (ci, ti) in enumerate(idxs)
+            label = if ti == 1
+                "initial"
+            elseif ti == nt
+                "final ($(_fmt_t(ti)))"
+            else
+                _fmt_t(ti)
+            end
+            lines!(ax1, x, view(zb, :, ti);
+                color=cmap[ci], linewidth=1.5, label=label)
+        end
+        axislegend(ax1; position=:lt, framevisible=false, labelsize=12)
+
+        # ===== (1,2) final wave field (Hrms + setup + bed) ==============
+        ax2 = Axis(fig[1, 2];
+            xlabel="Cross-shore distance (m)",
+            ylabel="m",
+            title="Final wave field")
+        if hrms_var !== nothing
+            lines!(ax2, x, view(hrms_var, :, nt);
+                color=:teal, linewidth=1.6, label="Hrms (m)")
+        end
+        if wsetup_var !== nothing
+            lines!(ax2, x, view(wsetup_var, :, nt);
+                color=:coral, linewidth=1.4, label="η setup (m)")
+        end
+        # Bed (final) for spatial context
+        lines!(ax2, x, view(zb, :, nt);
+            color=(:black, 0.6), linewidth=1.2, linestyle=:dash, label="bed (final, m)")
+        axislegend(ax2; position=:rb, framevisible=false, labelsize=12)
+
+        # ===== (2,1) surface composition ================================
+        # nf > 1 → stacked area of per-fraction mass at the surface layer.
+        # nf ≤ 1 → fall back to a single solid band so the layout is uniform.
+        ax3 = Axis(fig[2, 1];
+            xlabel="Cross-shore distance (m)",
+            ylabel="Surface mass fraction",
+            title=nf > 1 ?
+                "Surface grain composition (final, $(nf) fractions)" :
+                "Surface composition (single grain)")
+        if bm_var !== nothing && nf > 0
+            # bm_var: (nx, nlayers, nf, nt). Take final time, surface layer.
+            bm_end = bm_var[:, 1, :, nt]                     # (nx, nf)
+            tot    = sum(bm_end; dims=2)
+            tot[tot .<= 0] .= 1.0                            # avoid /0
+            comp   = bm_end ./ tot                           # (nx, nf), rows sum to 1
+            cum    = cumsum(comp; dims=2)                    # cumulative for stacking
+
+            class_cmap = cgrad(:plasma, max(nf, 2); categorical=true)
+            below = zeros(nx)
+            for k in 1:nf
+                above = view(cum, :, k)
+                d_mm  = round(gsizes_m[k] * 1e3; digits=3)
+                band!(ax3, x, below, above;
+                    color=class_cmap[k], label="$(d_mm) mm")
+                below = collect(above)
+            end
+            ylims!(ax3, 0.0, 1.0)
+            axislegend(ax3; position=:rt, framevisible=false, labelsize=12)
+        else
+            text!(ax3, 0.5, 0.5; text="(no bed_mass in NetCDF)",
+                  align=(:center, :center), space=:relative)
+        end
+
+        # ===== (2,2) bed-change Hovmöller ================================
+        ax4 = Axis(fig[2, 2];
+            xlabel="Cross-shore distance (m)",
+            ylabel=time_unit_long,
+            title="Δzb = zb − zb_initial (m)")
+        if nt > 1
+            dz = zb .- view(zb, :, 1)                        # (nx, nt)
+            # symmetric color limits
+            zlim = max(maximum(abs, dz), 1e-6)
+            hm = heatmap!(ax4, x, time_disp, dz;
+                colormap=:balance, colorrange=(-zlim, zlim))
+            Colorbar(fig[2, 3], hm; label="Δzb (m)", width=14)
+        else
+            text!(ax4, 0.5, 0.5; text="(only one time step)",
+                  align=(:center, :center), space=:relative)
+        end
+
+        # ===== (3,1)+(3,2) ALT panels (thermal only) =====================
+        if has_thermal
+            # alt_var dims (x, time) like zb. ALT(x, t) is the depth from
+            # the bed surface to the shallowest 0 °C isotherm — i.e., the
+            # thickness of the seasonally-thawed "active layer" of soil.
+            alt = alt_var
+
+            # (3,1): time series of ALT at three representative nodes.
+            ax5 = Axis(fig[3, 1];
+                xlabel=time_unit_long,
+                ylabel="ALT (m)",
+                title="Active-layer thickness vs. time (3 stations)")
+            if nt > 1
+                # Sample three nodes: seaward / mid / landward
+                idxs_x = unique(round.(Int, range(1, nx; length=3)))
+                colors_st = [:steelblue, :orange, :firebrick]
+                for (ci, jx) in enumerate(idxs_x)
+                    lines!(ax5, time_disp, view(alt, jx, :);
+                        color=colors_st[mod1(ci, length(colors_st))],
+                        linewidth=1.5,
+                        label="x = $(round(x[jx]; digits=1)) m")
+                end
+                axislegend(ax5; position=:rt, framevisible=false, labelsize=12)
+            end
+
+            # (3,2): ALT field — full (x, t) extent
+            ax6 = Axis(fig[3, 2];
+                xlabel="Cross-shore distance (m)",
+                ylabel=time_unit_long,
+                title="ALT (m)")
+            if nt > 1
+                amax = max(maximum(alt), 1e-6)
+                hm6 = heatmap!(ax6, x, time_disp, alt;
+                    colormap=:YlOrRd, colorrange=(0, amax))
+                Colorbar(fig[3, 3], hm6; label="ALT (m)", width=14)
+            else
+                text!(ax6, 0.5, 0.5; text="(only one time step)",
+                      align=(:center, :center), space=:relative)
+            end
+        end
+
+        save(png_path, fig)
+    end
+    return "file://" * png_path * "?t=" * string(round(Int, time() * 1000))
+end
+
+# ---------------------------------------------------------------------------
+# Main run handler — called from QML. Spawns the simulation on a worker
+# thread so the Qt event loop keeps the UI alive.
+# ---------------------------------------------------------------------------
+function run_quick_sim()
+    # Big visible banner — hard to miss in the launcher terminal.
+    println("\n========== run_quick_sim CALLED ==========")
+    flush(stdout)
+    try
+        if RUNNING[]
+            _set_status("Already running. Wait for the current run to finish.")
+            return nothing
+        end
+        RUNNING[] = true
+        PROGRESS[] = 0.0
+
+        nthr = Threads.nthreads()
+        println("[qml_gui] run_quick_sim entered; Threads.nthreads()=", nthr)
+        flush(stdout)
+        _set_status("run_quick_sim entered; nthreads=$nthr")
+
+        # ---- Read all PARAMS on the MAIN thread before spawning ----------
+        # Accessing JuliaPropertyMap from a worker thread blocks on Qt's
+        # property-map mutex while the main thread is in exec(); the worker
+        # silently hangs. Reading everything here, on the main thread, and
+        # packing into a plain NamedTuple gives the worker self-contained
+        # data it can use without any QML/Qt interaction.
+        println("[qml_gui] reading PARAMS on main thread…")
+        flush(stdout)
+        p = _snapshot_params()
+        println("[qml_gui] PARAMS snapshot OK: case=$(p.case_name), " *
+                "profile=$(p.profile), nf=$(length(p.gs_mm)), " *
+                "duration_h=$(p.duration_h)")
+        flush(stdout)
+
+        # NOTE on threading:
+        # Threads.@spawn from inside a QML.jl callback queues a task that
+        # never executes — Julia's scheduler doesn't pump tasks while Qt's
+        # exec() holds the main thread, even with nthreads > 1. Tested
+        # against Julia 1.10 + QML.jl 0.10.x on macOS. Until QML.jl exposes
+        # a Qt-aware scheduler hook, the simulation is run synchronously
+        # on the main thread. The UI freezes briefly during the run, but
+        # status, progress, and the result plot all flush correctly when
+        # control returns to Qt's event loop.
+        _set_status("Running synchronously (UI will be unresponsive during the run).")
+        _do_run(p)
+    catch e
+        msg = sprint(showerror, e, catch_backtrace())
+        println("[qml_gui] DISPATCHER ERROR: ", first(msg, 800))
+        flush(stdout)
+        _set_status("DISPATCHER ERROR: " * first(msg, 800))
+        RUNNING[] = false
+    end
+    return nothing
+end
+
+# ---------------------------------------------------------------------------
+# Read every PARAMS entry on the main thread and pack into a plain NamedTuple.
+# This is the ONLY place the QML-bridged JuliaPropertyMap is touched per run.
+# Step-by-step prints so we can pinpoint a hang on a specific key if it ever
+# comes back.
+# ---------------------------------------------------------------------------
+function _snapshot_params()
+    @inline function _read(key::String)
+        # Verbose by design — comment out the println once stable.
+        v = PARAMS[key]
+        # println("[qml_gui]   PARAMS[$key] = $(repr(v))")
+        return v
+    end
+
+    case_name        = string(_read("case_name"))
+    profile          = String(_read("profile"))
+    slope_rr         = Float64(_read("slope_rr"))
+    depth_m          = Float64(_read("depth_m"))
+    backshore_elev_m = Float64(_read("backshore_elev_m"))
+    dune_m           = Float64(_read("dune_m"))
+    dx_m             = Float64(_read("dx_m"))
+    hrms        = Float64(_read("hrms"))
+    tp          = Float64(_read("tp"))
+    swl         = Float64(_read("swl"))
+    duration_h  = Float64(_read("duration_h"))
+    bc_dt_hours       = Float64(_read("bc_dt_hours"))
+    output_interval_s = Float64(_read("output_interval_s"))
+    effb        = Float64(_read("effb"))
+    efff        = Float64(_read("efff"))
+    blp         = Float64(_read("blp"))
+    slp         = Float64(_read("slp"))
+    tanphi      = Float64(_read("tanphi"))
+    # Bound to a sensible range — fractional values are nonsense, very
+    # large values waste compute. 0 disables; 30 is plenty for any case.
+    n_pickup_smooth = clamp(round(Int, Float64(_read("n_pickup_smooth"))), 0, 30)
+    bathy_csv   = string(_read("bathy_csv"))
+    waves_csv   = string(_read("waves_csv"))
+    thermal_csv = string(_read("thermal_csv"))
+    thermal_on  = Bool(_read("thermal_on"))
+    T_air_const   = Float64(_read("T_air_const"))
+    T_water_const = Float64(_read("T_water_const"))
+    outdir      = string(_read("outdir"))
+    gs_mm_str   = string(_read("grain_sizes_mm"))
+    gf_str      = string(_read("grain_fractions"))
+
+    # Parse + validate the grain-size lists here too so any error shows up
+    # on the main thread (where the user-facing dispatcher catch can see it).
+    gs_mm = _parse_csv_floats(gs_mm_str)
+    gf    = _parse_csv_floats(gf_str)
+    isempty(gs_mm) && error("grain_sizes_mm has no values")
+    isempty(gf)    && error("grain_fractions has no values")
+    length(gs_mm) == length(gf) ||
+        error("grain_sizes_mm ($(length(gs_mm)) values) and " *
+              "grain_fractions ($(length(gf)) values) must match in length")
+    if !isapprox(sum(gf), 1.0; atol=1e-3)
+        gf = gf ./ sum(gf)
+    end
+
+    return (; case_name, profile, slope_rr, depth_m, backshore_elev_m, dune_m, dx_m,
+              hrms, tp, swl, duration_h,
+              bc_dt_hours, output_interval_s,
+              effb, efff, blp, slp, tanphi,
+              n_pickup_smooth,
+              bathy_csv, waves_csv, thermal_csv,
+              thermal_on, T_air_const, T_water_const,
+              outdir,
+              gs_mm, gf)
+end
+
+# The simulation body, factored out so it can run either inline or on a
+# Threads.@spawn worker depending on thread availability above. Receives
+# a plain NamedTuple `p` produced by `_snapshot_params()` on the main
+# thread — this function never touches the QML-bridged PARAMS, only Julia
+# Observables (which are safe across threads).
+function _do_run(p::NamedTuple)
+    println("[qml_gui] _do_run starting on thread ", Threads.threadid())
+    flush(stdout)
+    try
+        case             = p.case_name
+        profile          = p.profile
+        slope            = p.slope_rr
+        depth            = p.depth_m
+        backshore_elev   = p.backshore_elev_m
+        dune             = p.dune_m
+        dx               = p.dx_m
+        hrms        = p.hrms
+        tp          = p.tp
+        swl         = p.swl
+        duration_h  = p.duration_h
+        effb        = p.effb
+        efff        = p.efff
+        blp         = p.blp
+        slp         = p.slp
+        tanphi      = p.tanphi
+        bathy_csv   = p.bathy_csv
+        waves_csv   = p.waves_csv
+        outdir_root = p.outdir
+        gs_mm       = p.gs_mm
+        gf          = p.gf
+
+        d50_m  = sum(gs_mm .* gf) * 1e-3
+        d50_mm = d50_m * 1e3
+
+        _set_status("Run started: $case  ($(profile))")
+
+        stamp = Dates.format(Dates.now(), "yyyymmdd_HHMMSS")
+        workdir = joinpath(outdir_root, "$(case)_$(stamp)")
+        mkpath(workdir)
+        _set_status("Work directory: $workdir")
+
+        # ---- Bathymetry: external CSV or preset --------------------------
+        x, z = if !isempty(bathy_csv)
+            _set_status("Loading bathymetry from $bathy_csv")
+            _load_bathy_csv(bathy_csv)
+        elseif profile == "planar_beach"
+            _planar_beach(depth, slope, backshore_elev, dx)
+        else
+            _beach_dune(depth, slope, backshore_elev, dune, dx)
+        end
+        _set_status("Profile: $(length(x)) nodes, " *
+                    "x ∈ [$(round(x[1]; digits=1)), $(round(x[end]; digits=1))] m")
+
+        # ---- Waves: external CSV or constant from form -------------------
+        wf = if !isempty(waves_csv)
+            _set_status("Loading wave forcing from $waves_csv")
+            _load_waves_csv(waves_csv)
+        else
+            # bc_dt_hours controls how finely the constant time series is
+            # sampled; smaller dt = more BC windows = finer model timestep
+            # at the cost of more compute.
+            constant_waves(; duration_days=duration_h / 24,
+                             hrms=hrms, tp=tp, swl=swl,
+                             dt_hours=p.bc_dt_hours)
+        end
+
+        # ---- Sediment + multifraction ------------------------------------
+        sed = make_sediment(; d50=d50_m,
+                              effb=effb, efff=efff,
+                              blp=blp, slp=slp, tanphi=tanphi)
+        # Build MultifractionConfig directly so we can override
+        # n_pickup_smooth (sediment_custom doesn't expose it).
+        mf  = MultifractionConfig(grain_sizes=gs_mm .* 1e-3,
+                                   initial_fractions=gf,
+                                   n_pickup_smooth=p.n_pickup_smooth)
+
+        nf = length(gs_mm)
+        if nf > 1
+            _set_status("Multifraction: $(nf) grains [$(join(gs_mm, ", ")) mm], " *
+                        "fractions [$(join(round.(gf; digits=3), ", "))], " *
+                        "weighted d50=$(round(d50_mm; digits=3)) mm")
+        end
+
+        # ---- Thermal / permafrost (optional) -----------------------------
+        # When enabled, build a ThermalConfig + (T_air, T_water) time series
+        # AND set OptionFlags(isedav=1) so the wave/sediment solver actually
+        # reads the thermal-computed `zb_hard` floor. Without isedav=1 the
+        # hardbottom-clamp pass is a no-op, ALT evolves but never cuts off
+        # erosion — which is what the user observed.
+        thermal_kwargs = NamedTuple()
+        opts_kwargs    = NamedTuple()
+        if p.thermal_on
+            tcfg = ThermalConfig()
+            # isedav=1 enables the hardbottom enforcement that consumes
+            # the thermal floor. iperm=0, all other flags at OptionFlags
+            # defaults.
+            opts_kwargs = (; options=OptionFlags(isedav=1))
+
+            if !isempty(p.thermal_csv)
+                _set_status("Loading thermal forcing from $(p.thermal_csv)")
+                tdata = _load_thermal_csv(p.thermal_csv)
+                thermal_kwargs = (; thermal=tcfg,
+                                    thermal_time=tdata.time,
+                                    T_air=tdata.T_air,
+                                    T_water=tdata.T_water)
+                if !isempty(tdata.snow_depth)
+                    thermal_kwargs = merge(thermal_kwargs,
+                                            (; snow_depth=tdata.snow_depth))
+                end
+                _set_status("Thermal: $(length(tdata.time)) samples; " *
+                            "T_air ∈ [$(round(minimum(tdata.T_air); digits=1)), " *
+                            "$(round(maximum(tdata.T_air); digits=1))] °C")
+            else
+                # Constant values broadcast across all BC times.
+                ntimes = length(wf.timebc)
+                thermal_kwargs = (; thermal=tcfg,
+                                    T_air=fill(p.T_air_const, ntimes),
+                                    T_water=fill(p.T_water_const, ntimes))
+                _set_status("Thermal: constant T_air=$(p.T_air_const) °C, " *
+                            "T_water=$(p.T_water_const) °C")
+            end
+            _set_status("Thermal: isedav=1 (hardbottom enforcement enabled)")
+        end
+
+        cfg = build_config(; bathymetry_x=x, bathymetry_z=z,
+                             multifraction=mf, sediment=sed,
+                             dx=dx, wf...,
+                             opts_kwargs..., thermal_kwargs...)
+
+        ncname = "$(case).nc"
+        ncpath = joinpath(workdir, ncname)
+
+        # Output interval: explicit user value if > 0, otherwise auto
+        # (~24 frames over the run, floored at 60 s).
+        total_s = wf.timebc[end] - wf.timebc[1]
+        interval = p.output_interval_s > 0 ?
+                   p.output_interval_s :
+                   max(60.0, total_s / 24)
+
+        _set_status("Running simulation… $(length(wf.timebc) - 1) BC window(s)")
+        t0 = time()
+
+        # ---- Progress callback updates the UI Observables every BC window
+        function _on_step(itime, n_steps, _state)
+            frac = itime / n_steps
+            elapsed = time() - t0
+            eta = itime > 0 ? elapsed * (n_steps - itime) / itime : 0.0
+            PROGRESS[] = frac
+            ELAPSED[] = "step $itime / $n_steps · " *
+                        "elapsed $(round(elapsed; digits=1))s · " *
+                        "ETA $(round(eta; digits=1))s"
+            return nothing
+        end
+
+        run_simulation!(cfg; outdir=workdir, outfile=ncname,
+                        output_interval_s=interval,
+                        progress_callback=_on_step)
+
+        dt = round(time() - t0; digits=1)
+        RESULT_PATH[] = ncpath
+        PROGRESS[] = 1.0
+        _set_status("Simulation OK in $(dt)s. Generating plot…")
+
+        png_path = joinpath(workdir, "result.png")
+        url = _make_plot(ncpath, png_path)
+        PLOT_PATH[] = url
+        _set_status("Done. NetCDF: $ncpath\nPlot: $png_path")
+
+    catch e
+        # Print the FULL stack trace to the terminal (untruncated) — the
+        # GUI status pane gets a truncated copy but the launcher terminal
+        # has the canonical record we need to debug.
+        msg = sprint(showerror, e, catch_backtrace())
+        println("\n========== _do_run ERROR ==========")
+        println(msg)
+        println("===================================\n")
+        flush(stdout)
+        _set_status("ERROR: " * first(msg, 1200))
+    finally
+        RUNNING[] = false
+    end
+    return nothing
+end
+@qmlfunction run_quick_sim
+
+# ---------------------------------------------------------------------------
+# Helper for the QML FileDialog wiring — QML calls this with the dialog's
+# selected URL ("file:///...") and a target PARAMS key. We strip the
+# scheme and write the path into PARAMS so the next run picks it up.
+# ---------------------------------------------------------------------------
+function set_csv_path(key::AbstractString, url::AbstractString)
+    p = url
+    p = startswith(p, "file://") ? p[8:end] : p
+    p = replace(p, r"%20" => " ")
+    PARAMS[String(key)] = p
+    _set_status("$key → $(isempty(p) ? "(cleared)" : p)")
+    return nothing
+end
+@qmlfunction set_csv_path
+
+function clear_csv_path(key::AbstractString)
+    PARAMS[String(key)] = ""
+    _set_status("$key cleared (will use form values)")
+    return nothing
+end
+@qmlfunction clear_csv_path
+
+# ---------------------------------------------------------------------------
+# Default parameter values + UI state, both as JuliaPropertyMaps.
+# ---------------------------------------------------------------------------
+const PARAMS = JuliaPropertyMap(
+    # Case + bathymetry — profile length is COMPUTED from depth, slope,
+    # and backshore elevation; the user controls geometry, not extent.
+    "case_name"        => "quickrun",
+    "profile"          => "beach_dune",
+    "slope_rr"         => 0.05,
+    "depth_m"          => 8.0,    # offshore depth below SWL (positive)
+    "backshore_elev_m" => 2.0,    # landward elevation above SWL (positive)
+    "dune_m"           => 4.0,    # dune height ABOVE backshore (beach+dune)
+    "dx_m"             => 1.0,
+    # Waves
+    "hrms"       => 1.0,
+    "tp"         => 8.0,
+    "swl"        => 0.5,
+    "duration_h" => 12.0,
+    # Timing
+    "bc_dt_hours"      => 1.0,    # constant_waves time-step (form mode only)
+    "output_interval_s"=> 0.0,    # 0 = auto = max(60, total/24)
+    # Sediment — comma-separated lists for multi-fraction runs.
+    # For a single-grain run leave it as "0.30" / "1.0".
+    "grain_sizes_mm"  => "0.30",
+    "grain_fractions" => "1.0",
+    # Free model parameters (defaults match SedimentConfig)
+    "effb"       => 0.005,
+    "efff"       => 0.005,
+    "blp"        => 0.002,
+    "slp"        => 0.2,
+    "tanphi"     => 0.63,
+    # Transport smoothing — passes of the 1-2-1 kernel applied to the
+    # per-cell pickup field after the divergence step. More passes =
+    # smoother bed evolution but more computational cost. Map to
+    # MultifractionConfig.n_pickup_smooth. Default 10 matches the
+    # built-in CSHORE.jl default.
+    "n_pickup_smooth" => 10,
+    # External CSVs (empty = use form)
+    "bathy_csv"      => "",
+    "waves_csv"      => "",
+    "thermal_csv"    => "",
+    # Thermal / permafrost (defaults to off)
+    "thermal_on"     => false,
+    "T_air_const"    => -5.0,    # °C — winter Arctic baseline
+    "T_water_const"  =>  0.0,    # °C — submerged ground at freezing
+    # I/O
+    "outdir"     => joinpath(REPO_DIR, "runs"),
+)
+
+const UI = JuliaPropertyMap(
+    "statusMsg"  => STATUS,
+    "running"    => RUNNING,
+    "progress"   => PROGRESS,
+    "elapsed"    => ELAPSED,
+    "resultPath" => RESULT_PATH,
+    "plotPath"   => PLOT_PATH,
+)
+
+# ---------------------------------------------------------------------------
+# Load QML and start the Qt event loop.
+# ---------------------------------------------------------------------------
+const QML_FILE = joinpath(SCRIPT_DIR, "cshore_main.qml")
+isfile(QML_FILE) || error("missing $QML_FILE")
+
+println("[qml_gui] threads available: $(Threads.nthreads())")
+println("[qml_gui] starting GUI; output dir default: $(PARAMS["outdir"])")
+loadqml(QML_FILE; params=PARAMS, ui=UI)
+
+exec()
