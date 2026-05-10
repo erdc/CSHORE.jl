@@ -219,24 +219,58 @@ benchmark regressions.
 ## Repository layout
 
 ```
-src/                    # simulation core
-├── CSHORE.jl           # top-level module
-├── cli.jl              # julia_main entry point for the compiled binary
-├── config.jl           # CshoreConfig + nested input structs
-├── state.jl            # mutable runtime state
-├── driver.jl           # run_simulation!, step_bc_window!
-├── bmi.jl              # BMI v2.0 wrapper
-├── physics/            # waves, hydro, wet/dry, vegetation, overtopping, ...
-├── sediment/           # transport, Exner, multifraction composition
-├── thermal/            # 1D permafrost / active-layer
-├── q2d/                # quasi-2D transect-grid framework
-└── io/                 # .infile / .cshore / NetCDF / XBeach readers + writer
+src/                            # simulation core
+├── CSHORE.jl                   # top-level module — exports + include order
+├── cli.jl                      # julia_main entry point for compiled binary
+├── config.jl                   # CshoreConfig + nested input structs
+├── state.jl                    # mutable runtime state arrays
+├── driver.jl                   # run_simulation!, step_bc_window!
+├── bmi.jl                      # BMI v2.0 wrapper for coupling frameworks
+├── presets.jl                  # convenience constructors for common cases
+├── provenance.jl               # per-step provenance tracker (audit trail)
+├── data.jl                     # NDBC / NOAA fetcher stubs (impl in ext/)
+├── plotting.jl                 # plot helper stubs (impl in ext/)
+│
+├── physics/
+│   ├── waves.jl                # wave transformation (energy, action balance)
+│   ├── hydro.jl                # hydrodynamic helpers (continuity, momentum)
+│   ├── wetdry.jl               # PWET, swash-zone depth, runup statistics
+│   ├── infragravity.jl         # infragravity wave (25–300 s) reconstruction
+│   ├── overtopping.jl          # crest overtopping + landward transmission
+│   ├── erosion.jl              # cliff / bluff erosion modes
+│   ├── porous.jl               # porous-flow discharge velocities + flux
+│   ├── groundwater.jl          # Psamathe-port unconfined aquifer + tidal lag
+│   ├── vegetation.jl           # vegetation drag (IVEG = 1,2,3 modes)
+│   ├── aeolian.jl              # Kawamura wind transport + fetch limitation
+│   ├── wind_shear.jl           # spatially-varying friction velocity over bedforms
+│   ├── diffusion.jl            # slope-dependent, thermally-gated hillslope diffusion
+│   └── utilities.jl            # pure utility routines ported from CSHORE_USACE
+│
+├── sediment/
+│   ├── transport.jl            # CSHORE / MPM / SvR / Bailard transport kernels
+│   ├── exner.jl                # bed-elevation update + ADJUST volume corrections
+│   ├── composition.jl          # Aeolis-style rolling-stack multifraction bookkeeping
+│   └── fractions.jl            # per-fraction Shields, settling, threshold parameters
+│
+├── thermal/
+│   └── thermal.jl              # 1D permafrost / active-layer Fourier heat eqn,
+│                               #   freeze-thaw latent-heat pulse, thaw-erosion coupling
+│
+├── q2d/
+│   └── transect_grid.jl        # couples N CSHORE transects via longshore exchange
+│
+└── io/
+    ├── input.jl                # FORTRAN .infile parser (legacy USACE format)
+    ├── cshorejl.jl             # .cshore TOML reader (native Julia format)
+    ├── xbeach.jl               # XBeach params.txt + grid + bc reader
+    ├── netcdf.jl               # CF-1.10 NetCDF writer (open / write_step! / close)
+    └── output.jl               # ASCII / FORTRAN-compatible legacy writers
 
 ext/
-├── CSHOREMakieExt.jl   # CairoMakie plotting (optional)
-└── CSHOREDataExt.jl    # NDBC / NOAA fetching (optional)
+├── CSHOREMakieExt.jl           # CairoMakie plotting (optional)
+└── CSHOREDataExt.jl            # NDBC / NOAA fetching (optional)
 
-qml_gui/                # QML.jl desktop GUI
-examples/               # demo + benchmark scripts
-test/                   # test suite + fixtures
+qml_gui/                        # QML.jl desktop GUI
+examples/                       # demo + benchmark scripts
+test/                           # test suite + fixtures
 ```
