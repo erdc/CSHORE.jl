@@ -90,6 +90,11 @@ mutable struct ThermalState
     # the config so that thermal zb_hard updates never erase structural
     # floors (breakwaters, revetments, cobble armor, etc.).
     zb_hard_init::Vector{Float64}
+    # Absolute scour floor per node: initial bed elevation minus 2×alt_max.
+    # Prevents the thermal hardbottom from following a scoured bed indefinitely
+    # downward (runaway artifact at cliff-base nodes that become subaqueous and
+    # receive warm ocean T_water BC). zb_hard is always ≥ this floor.
+    zb_hard_scour_floor::Vector{Float64}
 end
 
 """
@@ -183,8 +188,16 @@ function initialize_thermal_state(thconfig::ThermalConfig, state::CshoreState)
     # never erase non-erodible structures (breakwaters, revetments).
     zb_hard_init = copy(state.zb_hard[:, 1])
 
+    # Absolute scour floor: initial bed minus 2×alt_max.
+    # Prevents the runaway where the thermal hardbottom follows an eroding
+    # cliff-base node all the way down (a 1D artifact of subaqueous nodes
+    # receiving warm ocean T_water BC → perpetual thaw → perpetual scour).
+    # Using 2×alt_max gives one full summer's thaw below the initial
+    # permafrost face as working room before the floor engages.
+    zb_hard_scour_floor = state.zb[:, 1] .- (2.0 * thconfig.alt_max)
+
     return ThermalState(T, ice_frac, ALT, nz_node, z_top_last, R_insulation, Q_thermosyphon,
-                        snow_depth, R_sod_base, zb_hard_init)
+                        snow_depth, R_sod_base, zb_hard_init, zb_hard_scour_floor)
 end
 
 """
@@ -576,7 +589,10 @@ function update_thermal!(state::CshoreState, config::CshoreConfig,
         # stored in zb_hard_init (set once at initialization).
         thermal_hard = zb_now - alt_j
         structural_hard = thstate.zb_hard_init[j]
-        state.zb_hard[j, l] = max(thermal_hard, structural_hard)
+        # Absolute scour floor anchored to initial bed: prevents the cliff-base
+        # runaway where the hardbottom follows a scoured node indefinitely down.
+        scour_floor = thstate.zb_hard_scour_floor[j]
+        state.zb_hard[j, l] = max(thermal_hard, structural_hard, scour_floor)
     end
     return nothing
 end
