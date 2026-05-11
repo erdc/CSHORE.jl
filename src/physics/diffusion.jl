@@ -261,7 +261,7 @@ function apply_hillslope_diffusion!(state::CshoreState, config::CshoreConfig,
                     D_raw = compute_diffusivity_local(slope, wet_d_base, wet_crit,
                                                       dcfg.slope_exponent,
                                                       dcfg.critical_factor, wet_max_diff)
-                    pw_scale = clamp(state.pwet[j], 0.02, 1.0)
+                    pw_scale = clamp(state.pwet[j], 0.3, 1.0)
                     D[j] = D_raw * pw_scale
                 else
                     D[j] = compute_diffusivity(slope, dcfg)
