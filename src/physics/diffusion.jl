@@ -131,7 +131,14 @@ function apply_hillslope_diffusion!(state::CshoreState, config::CshoreConfig,
             # divergence ∂(D·∂z/∂x)/∂x even on a straight slope, driving
             # continuous erosion throughout the wet zone rather than only at
             # the wet/dry boundaries.
-            pw_scale = clamp(state.pwet[j], 0.02, 1.0)
+            # Floor raised from 0.02 → 0.3: keeps the gradient-driven flux
+            # divergence that gives continuous swash-face erosion, while
+            # leaving enough diffusivity at the upper-swash edge (where
+            # pwet → 0) to feed sediment off the bluff face into the swash
+            # zone. The 0.02 floor effectively switched off diffusive
+            # transport in the upper third of the wet band, starving the
+            # bluff-erosion pathway.
+            pw_scale = clamp(state.pwet[j], 0.3, 1.0)
             D[j] = D_raw * pw_scale
         else
             D[j] = compute_diffusivity(slope, dcfg)
