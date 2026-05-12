@@ -202,7 +202,22 @@ function apply_hillslope_diffusion!(state::CshoreState, config::CshoreConfig,
         # (the higher one) cannot export more sediment than it has above
         # the hardbottom. This prevents creating mass from nothing.
         @inbounds for f in 1:(jmax - 1)
-            D_face = min(D[f], D[f + 1])
+            # Face diffusivity: standard min() prevents mass leaks into
+            # disabled neighbours (e.g. fully-submerged cells). BUT at the
+            # wet/dry interface, this creates a one-way valve: when a
+            # submerged cell is scoured deep by waves, the adjacent dry
+            # bluff face cannot slump into it (D_face = min(D_dry, 0) = 0).
+            # That's exactly the runaway-scour-with-stagnant-bluff failure
+            # mode. Allow material to flow FROM the dry source cell INTO
+            # the submerged sink (source-only diffusion across the
+            # interface) by using max() when one side is disabled — the
+            # source-limit clamp below still bounds total flux to what the
+            # source cell physically has.
+            if D[f] > 0.0 && D[f + 1] > 0.0
+                D_face = min(D[f], D[f + 1])     # both active — standard
+            else
+                D_face = max(D[f], D[f + 1])     # one disabled — slump in
+            end
             dz = zb_work[f + 1] - zb_work[f]
             flux[f] = -D_face * dz / dx
 
