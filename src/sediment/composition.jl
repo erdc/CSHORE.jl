@@ -561,8 +561,13 @@ function update_bed_composition!(state::CshoreState, config::CshoreConfig,
                     # negative (erosion); adding `deficit` makes it less
                     # negative → smaller zb drop → physically consistent
                     # with "the bookkeeping had no more sediment to give".
+                    # Disable via ENV["CSHORE_DISABLE_CLAMP_PASS3"] = "1"
+                    # for A/B testing. When off, an unrecovered deficit
+                    # is mass-created (the pre-f09251c behavior).
                     if deficit > 0.0
-                        dm[j] += deficit
+                        if get(ENV, "CSHORE_DISABLE_CLAMP_PASS3", "0") != "1"
+                            dm[j] += deficit
+                        end
                         if MASS_DEBUG_ON[]
                             MASS_DEBUG_COUNTERS.m_clamp_unrecovered += deficit
                         end
@@ -577,8 +582,29 @@ function update_bed_composition!(state::CshoreState, config::CshoreConfig,
     ρs = config.sediment.sg * 1000.0
     one_minus_n = 1.0 - config.multifraction.porosity
     mass_per_m = ρs * one_minus_n
+    # Hard per-step dzb limiter — bounds the runaway-scour numerical
+    # instability that develops at the wet/dry interface (where
+    # ∂q/∂x is unbounded as the active boundary advances cell-by-cell).
+    # Without this clamp, a single cell can scour 10s–100s of meters
+    # in one BC window, eating all the erosion budget that should be
+    # spreading via diffusion. Set `max_dzb_per_step = Inf` in the
+    # config to disable.
+    max_dz = config.max_dzb_per_step
     @inbounds for j in 1:jmax_l
         dz = dm[j] / mass_per_m
+        if isfinite(max_dz) && max_dz > 0.0 && abs(dz) > max_dz
+            # Clamp dz to ±max_dz and back-propagate the clamp into dm[j]
+            # so the bed_mass bookkeeping stays consistent with zb.
+            dz_clamped = sign(dz) * max_dz
+            dm_adjust = (dz - dz_clamped) * mass_per_m
+            # Push the unrealizable mass back into the deepest layer
+            # uniformly across fractions (keeps total node mass invariant).
+            nf_total = size(state.bed_mass, 3)
+            for k in 1:nf_total
+                state.bed_mass[j, nlayers, k] += dm_adjust * init_frac[k]
+            end
+            dz = dz_clamped
+        end
         state.delzb[j, l] = dz
         state.zb[j, l] += dz
     end
