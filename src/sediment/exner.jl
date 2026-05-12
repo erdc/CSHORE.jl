@@ -157,12 +157,17 @@ function compute_timestep!(state::CshoreState, config::CshoreConfig, l::Int,
         jr_l = state.jr
 
         # Step 1a: Compute face fluxes from the wave-active zone through the
-        # swash zone. When IOVER=1 and swash transport is active, extend the
-        # face-flux domain to jdry so the Exner equation sees the swash
-        # transport divergence.
+        # swash zone. Whenever an active swash zone exists (state.jdry > jr,
+        # state.jwd > 0), extend the face-flux domain to jdry so the Exner
+        # equation sees the swash transport divergence — sedtra! + tranwd!
+        # have already populated the swash bedload / suspended flux fields
+        # regardless of iover (commit 2cec344 decoupled the two). Previously
+        # this gate was `iover == 1`, which silently discarded swash
+        # transport divergence on the default iover=0 path, freezing the
+        # upper-swash bed.
         f_lo = jdecay
         f_hi_base = jr_l - 1
-        if config.options.iover == 1 && state.jdry > jr_l && state.jwd > 0
+        if state.jdry > jr_l && state.jwd > 0
             f_hi_base = state.jdry - 1
         end
         f_hi = min(n_faces, f_hi_base)
