@@ -463,7 +463,8 @@ function compute_timestep!(state::CshoreState, config::CshoreConfig, l::Int,
                     end
                 end
                 # Catch the residual after each pass.
-                if config.options.isedav != 0
+                if config.options.isedav != 0 &&
+                   get(ENV, "CSHORE_DISABLE_HARDBOTTOM_REDISTRIBUTE", "0") != "1"
                     _redistribute_pickup_for_hardbottom!(state, config, l, delt,
                                                           mass_per_m, jmax_l, nf)
                 end
@@ -511,7 +512,8 @@ function compute_timestep!(state::CshoreState, config::CshoreConfig, l::Int,
         # have spare capacity, preserving Σ pickup and per-fraction sign.
         # Iterates until no cell violates the constraint or we hit a
         # safety cap (3 passes — 1-2-1's footprint converges fast).
-        if config.options.isedav != 0
+        if config.options.isedav != 0 &&
+           get(ENV, "CSHORE_DISABLE_HARDBOTTOM_REDISTRIBUTE", "0") != "1"
             _redistribute_pickup_for_hardbottom!(state, config, l, delt,
                                                   mass_per_m, jmax_l, nf)
 

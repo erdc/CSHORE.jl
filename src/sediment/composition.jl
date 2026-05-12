@@ -397,9 +397,12 @@ function update_bed_composition!(state::CshoreState, config::CshoreConfig,
     # the rolling-stack machinery never sees an over-erosion request, and
     # propagate the supply limit into dm[j] so the zb update reflects it.
     # No-op for nodes without hardbottom (zb_hard ≤ -1e29 → cover = +Inf).
+    # Disable via ENV["CSHORE_DISABLE_GEOMETRIC_GUARD"] = "1" for A/B testing.
     m_arr = state.bed_mass    # full (nn, nlayers, nf)
     layer_h = config.multifraction.layer_thickness
+    geom_guard_on = get(ENV, "CSHORE_DISABLE_GEOMETRIC_GUARD", "0") != "1"
     @inbounds for j in 1:jmax_l
+        geom_guard_on || break
         zh = state.zb_hard[j]
         if zh > -1e29 && (state.zb[j, l] - zh) < layer_h
             for k in 1:nf
