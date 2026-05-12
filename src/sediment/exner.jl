@@ -218,8 +218,13 @@ function compute_timestep!(state::CshoreState, config::CshoreConfig, l::Int,
         # multifraction simulation. Three passes is still O(dx²)
         # accurate and mass-conservative, just with a stronger
         # high-frequency kill.
+        # Optional disable for f06999d face-flux smoother (and its wet-zone /
+        # closed-BC gating). Set ENV["CSHORE_DISABLE_FACE_SMOOTHER"] = "1"
+        # to skip this pass entirely. Useful for bisecting regressions
+        # that look like upper-swash transport suppression.
+        face_smoother_on = get(ENV, "CSHORE_DISABLE_FACE_SMOOTHER", "0") != "1"
         n_face_smooth = config.multifraction.n_face_flux_smooth
-        if n_face_smooth > 0 && nf >= 1 && n_faces >= 3
+        if face_smoother_on && n_face_smooth > 0 && nf >= 1 && n_faces >= 3
             tmp = Vector{Float64}(undef, n_faces)
             # Wet-zone gating with Neumann substitution at the swash edge:
             # smoothing still fires on every interior face, but when one of
@@ -391,8 +396,14 @@ function compute_timestep!(state::CshoreState, config::CshoreConfig, l::Int,
         #   2. RUN the per-cell redistribute machinery between passes,
         #      to catch any small residual violations that slip past
         #      mitigation 1.
+        # Optional disable for f06999d pickup smoother. Set
+        # ENV["CSHORE_DISABLE_PICKUP_SMOOTHER"] = "1" to skip Step 3b
+        # entirely (the per-fraction 1-2-1 pickup smoothing with hp-aware
+        # kernel weights). Useful for diagnosing whether smoothing is
+        # over-spreading concentrated pickup at the swash edge / bluff toe.
+        pickup_smoother_on = get(ENV, "CSHORE_DISABLE_PICKUP_SMOOTHER", "0") != "1"
         n_pickup_smooth = config.multifraction.n_pickup_smooth
-        if n_pickup_smooth > 0 && jmax_l >= 3
+        if pickup_smoother_on && n_pickup_smooth > 0 && jmax_l >= 3
             tmp2 = Vector{Float64}(undef, jmax_l)
             pw_thresh = 0.01
 
