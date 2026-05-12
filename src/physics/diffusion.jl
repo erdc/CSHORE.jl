@@ -121,25 +121,17 @@ function apply_hillslope_diffusion!(state::CshoreState, config::CshoreConfig,
             slope = (state.zb[j+1, l] - state.zb[j-1, l]) / (2.0 * dx)
         end
         if is_wet_zone[j]
-            D_raw = compute_diffusivity_local(slope, wet_d_base, wet_crit,
+            # NOTE: previously this multiplied D by pwet to produce a
+            # gradient-driven flux divergence on straight slopes (commit
+            # 441175f). The unintended side effect was suppressing the
+            # upper-swash diffusivity that feeds sediment off the bluff
+            # face — bluffs stopped eroding in regression tests across
+            # both thermal and non-thermal cases. Reverting to uniform
+            # wet-zone D until a less invasive mechanism is designed
+            # for the swash-face flux-divergence problem.
+            D[j] = compute_diffusivity_local(slope, wet_d_base, wet_crit,
                                               dcfg.slope_exponent,
                                               dcfg.critical_factor, wet_max_diff)
-            # Scale by local wetting probability (pwet ∈ [0,1]).
-            # pwet decreases naturally from ~1 near the waterline to ~0 at
-            # the upper swash limit, so D(x) follows the same gradient along
-            # the swash face.  The non-uniform D produces a non-zero flux
-            # divergence ∂(D·∂z/∂x)/∂x even on a straight slope, driving
-            # continuous erosion throughout the wet zone rather than only at
-            # the wet/dry boundaries.
-            # Floor raised from 0.02 → 0.3: keeps the gradient-driven flux
-            # divergence that gives continuous swash-face erosion, while
-            # leaving enough diffusivity at the upper-swash edge (where
-            # pwet → 0) to feed sediment off the bluff face into the swash
-            # zone. The 0.02 floor effectively switched off diffusive
-            # transport in the upper third of the wet band, starving the
-            # bluff-erosion pathway.
-            pw_scale = clamp(state.pwet[j], 0.3, 1.0)
-            D[j] = D_raw * pw_scale
         else
             D[j] = compute_diffusivity(slope, dcfg)
         end
@@ -258,11 +250,10 @@ function apply_hillslope_diffusion!(state::CshoreState, config::CshoreConfig,
                     slope = (zb_work[j+1] - zb_work[j-1]) / (2.0 * dx)
                 end
                 if is_wet_zone[j]
-                    D_raw = compute_diffusivity_local(slope, wet_d_base, wet_crit,
-                                                      dcfg.slope_exponent,
-                                                      dcfg.critical_factor, wet_max_diff)
-                    pw_scale = clamp(state.pwet[j], 0.3, 1.0)
-                    D[j] = D_raw * pw_scale
+                    # No pwet scaling — see note on the matching block above.
+                    D[j] = compute_diffusivity_local(slope, wet_d_base, wet_crit,
+                                                     dcfg.slope_exponent,
+                                                     dcfg.critical_factor, wet_max_diff)
                 else
                     D[j] = compute_diffusivity(slope, dcfg)
                 end
