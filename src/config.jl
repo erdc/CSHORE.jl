@@ -941,6 +941,18 @@ Base.@kwdef struct DiffusionConfig
     swash_buffer_cells::Int      = 0
     swash_pwet_min::Float64      = 0.01    # below this → "dry" cell
     swash_pwet_max::Float64      = 0.99    # above this → fully submerged
+    # ── Optional pwet scaling on the wet-zone diffusivity ──
+    # When `true`, multiply the wet-zone D by `clamp(pwet, pwet_scale_floor, 1.0)`
+    # before use. Creates a gradient-driven flux divergence on a straight
+    # slope, enabling continuous swash-face erosion. Originally added in
+    # commit 441175f for the Tuk hindcast; calibrations such as
+    # `wet_max_diffusivity=50` paired with `pwet=0.3 → D≈15` expect this.
+    # Default `false` preserves the safer uniform-D behavior; set to `true`
+    # to recover the Tuk-style continuous swash-face erosion. Floor
+    # default 0.05 keeps the upper-swash edge at 5% D rather than 2% so
+    # bluff-feed transport doesn't collapse entirely.
+    wet_pwet_scaling::Bool         = false
+    wet_pwet_scale_floor::Float64  = 0.05
 end
 
 """

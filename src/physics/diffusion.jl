@@ -121,17 +121,19 @@ function apply_hillslope_diffusion!(state::CshoreState, config::CshoreConfig,
             slope = (state.zb[j+1, l] - state.zb[j-1, l]) / (2.0 * dx)
         end
         if is_wet_zone[j]
-            # NOTE: previously this multiplied D by pwet to produce a
-            # gradient-driven flux divergence on straight slopes (commit
-            # 441175f). The unintended side effect was suppressing the
-            # upper-swash diffusivity that feeds sediment off the bluff
-            # face — bluffs stopped eroding in regression tests across
-            # both thermal and non-thermal cases. Reverting to uniform
-            # wet-zone D until a less invasive mechanism is designed
-            # for the swash-face flux-divergence problem.
-            D[j] = compute_diffusivity_local(slope, wet_d_base, wet_crit,
+            D_raw = compute_diffusivity_local(slope, wet_d_base, wet_crit,
                                               dcfg.slope_exponent,
                                               dcfg.critical_factor, wet_max_diff)
+            # Optional pwet scaling (opt-in via DiffusionConfig.wet_pwet_scaling).
+            # Produces a gradient-driven flux divergence on a straight swash
+            # face; required for calibrations that tune wet_max_diffusivity
+            # against the effective `D × pwet` (e.g. the Tuk hindcast).
+            if dcfg.wet_pwet_scaling
+                pw_scale = clamp(state.pwet[j], dcfg.wet_pwet_scale_floor, 1.0)
+                D[j] = D_raw * pw_scale
+            else
+                D[j] = D_raw
+            end
         else
             D[j] = compute_diffusivity(slope, dcfg)
         end
@@ -251,9 +253,15 @@ function apply_hillslope_diffusion!(state::CshoreState, config::CshoreConfig,
                 end
                 if is_wet_zone[j]
                     # No pwet scaling — see note on the matching block above.
-                    D[j] = compute_diffusivity_local(slope, wet_d_base, wet_crit,
-                                                     dcfg.slope_exponent,
-                                                     dcfg.critical_factor, wet_max_diff)
+                    D_raw = compute_diffusivity_local(slope, wet_d_base, wet_crit,
+                                                      dcfg.slope_exponent,
+                                                      dcfg.critical_factor, wet_max_diff)
+                    if dcfg.wet_pwet_scaling
+                        pw_scale = clamp(state.pwet[j], dcfg.wet_pwet_scale_floor, 1.0)
+                        D[j] = D_raw * pw_scale
+                    else
+                        D[j] = D_raw
+                    end
                 else
                     D[j] = compute_diffusivity(slope, dcfg)
                 end
