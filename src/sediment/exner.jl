@@ -226,24 +226,73 @@ function compute_timestep!(state::CshoreState, config::CshoreConfig, l::Int,
         n_face_smooth = config.multifraction.n_face_flux_smooth
         if face_smoother_on && n_face_smooth > 0 && nf >= 1 && n_faces >= 3
             tmp = Vector{Float64}(undef, n_faces)
-            # Unconditional 1-2-1 smoothing on EVERY interior face, matching
-            # the OLD reference implementation. The previous wet-zone gating
-            # + Neumann substitution scheme left dry-side face fluxes
-            # unsmoothed while the pickup smoother (which we made
-            # unconditional in commit b230d82) spread pickup into those same
-            # dry cells. The mismatch produced grid-scale ±0.3 m
-            # oscillations on the eroded bluff plateau that OLD doesn't
-            # have. Reverting to unconditional smoothing — boundary faces
-            # j=1 and j=jmax_l-1 are intentionally left at their initial
-            # values (zero or extrapolated) by skipping the loop bounds
-            # below.
+            # Wet-zone gating with Neumann substitution at the swash edge:
+            # smoothing still fires on every interior face, but when one of
+            # its 1-2-1 neighbours is "dry" (flanking cells both dry, i.e.
+            # both pwet < pw_thresh) we substitute tmp[f] in place of the
+            # dry neighbour's value. This preserves the oscillation-
+            # suppressing stencil in the wet swash zone without smearing
+            # zero-valued dry-side fluxes into the active band.
+            pw_thresh = 0.01
+            face_wet = Vector{Bool}(undef, n_faces)
+            # Face-wet test: OR-rule (max). A face is eligible for smoothing
+            # if either bounding cell is wet — this keeps the wet swash
+            # edge under the smoothing kernel where it gets the damping
+            # that prevents grid-scale oscillations from causing scour.
+            @inbounds for f in 1:n_faces
+                pw_l = (f >= 1)            ? state.pwet[f]     : 0.0
+                pw_r = (f + 1 <= jmax_l)   ? state.pwet[f + 1] : 0.0
+                face_wet[f] = (max(pw_l, pw_r) > pw_thresh)
+            end
+
+            # The CLOSED-BC boundary faces (landward of the active swash
+            # zone) must stay at exactly zero so Σ pickup over the wet
+            # cells telescopes correctly. Step 1c initialised them to 0,
+            # but the OR-rule above would happily smooth them with the
+            # last wet face's flux, producing a leak past the swash edge
+            # and a corresponding mass injection. We mark them and skip
+            # them in the smoothing loop. The neighbouring wet face still
+            # *reads* their zero value through the kernel — that's what
+            # provides the desired damping at the swash edge.
+            #
+            # f_hi is the last face that received an active flux value
+            # from Step 1a (= jdry-1 if iover=1 active, jr_l-1 otherwise).
+            face_is_landward_bc = falses(n_faces)
+            @inbounds for f in (f_hi + 1):n_faces
+                face_is_landward_bc[f] = true
+            end
+
             @inbounds for k in 1:nf
                 for pass in 1:n_face_smooth
                     for f in 1:n_faces
                         tmp[f] = q_face[f, k]
                     end
                     for f in 2:(n_faces - 1)
-                        q_face[f, k] = 0.25 * tmp[f - 1] + 0.5 * tmp[f] + 0.25 * tmp[f + 1]
+                        face_wet[f] || continue
+                        # Don't pollute closed-BC boundary faces — they
+                        # must stay at the exactly-zero value that Step 1c
+                        # set, so the bed-mass conservation Σ pickup = 0
+                        # holds.
+                        face_is_landward_bc[f] && continue
+                        # Substitution rules:
+                        #   - active wet face (not landward BC): read its
+                        #     smoothed value tmp[f±1].
+                        #   - landward BC face (0-pinned): use Neumann
+                        #     SELF-substitution tmp[f]. This keeps the
+                        #     kernel weights summing to 1 (no artificial
+                        #     edge damping that would distort the swash-
+                        #     leading-edge transport pattern), while still
+                        #     leaving the boundary face value untouched
+                        #     at its 0 closed-BC value.
+                        #   - dry interior face: Neumann self.
+                        # NB: never name these `l` / `r` — they shadow the
+                        # outer `l::Int` line-index parameter and break
+                        # state.hp[j, l] indexing with isedav != 0.
+                        q_l = (face_wet[f - 1] && !face_is_landward_bc[f - 1]) ?
+                              tmp[f - 1] : tmp[f]
+                        q_r = (face_wet[f + 1] && !face_is_landward_bc[f + 1]) ?
+                              tmp[f + 1] : tmp[f]
+                        q_face[f, k] = 0.25 * q_l + 0.5 * tmp[f] + 0.25 * q_r
                     end
                 end
             end
