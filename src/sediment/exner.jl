@@ -427,11 +427,18 @@ function compute_timestep!(state::CshoreState, config::CshoreConfig, l::Int,
             hp_full = 1e-2          # 1 cm — full smoothing above this
             hp_none = 1e-3          # 1 mm — no smoothing below this
             w = Vector{Float64}(undef, jmax_l)
+            # IMPORTANT: do NOT gate smoothing on `pwet`. The OLD reference
+            # code applies the 1-2-1 pickup smoothing unconditionally to
+            # every cell, and that's how erosion DIFFUSES from wet cells
+            # past the runup limit into the adjacent dry bluff cells.
+            # Without this dry-side spreading, the wet/dry interface gets
+            # pinned by an accretion sink (positive face-flux divergence
+            # at j=jr, no offsetting smoothing) and the bluff fails to
+            # retreat under sustained storm forcing — observed as the
+            # "saturating retreat" failure mode. Hardbottom-aware
+            # downweighting (hp < hp_full → reduced w) is preserved to
+            # avoid over-eroding thin-sediment-cover nodes.
             @inbounds for j in 1:jmax_l
-                if state.pwet[j] <= pw_thresh
-                    w[j] = 0.0
-                    continue
-                end
                 if config.options.isedav == 0
                     w[j] = 1.0
                     continue
