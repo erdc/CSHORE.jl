@@ -128,7 +128,15 @@ function initialize_thermal_state(thconfig::ThermalConfig, state::CshoreState)
     nz_max = maximum(nz_node)
 
     T = fill(thconfig.T_init, nz_max, nn)
-    ice_frac = fill(1.0, nz_max, nn)
+    # Initialize ice_frac consistently with T_init: cells with T_init ≥ 0 are
+    # thawed (ice_frac = 0), below freezing are frozen (ice_frac = 1). The
+    # depth-dependent profile branch below overrides this when provided.
+    # Without this consistency, a uniform-T_init = +10 °C setup still starts
+    # with ice_frac = 1 everywhere, leaving the thaw front pinned at the
+    # surface (ALT stays at 0 → hardbottom clamps zb to its initial value,
+    # blocking all morphology).
+    init_ice = thconfig.T_init < 0.0 ? 1.0 : 0.0
+    ice_frac = fill(init_ice, nz_max, nn)
 
     # Apply depth-dependent initial profile if provided.
     # For each node ABOVE the initial SWL (exposed ground), interpolate the
