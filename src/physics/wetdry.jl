@@ -157,7 +157,10 @@ function wetdry!(state::CshoreState, config::CshoreConfig, itime::Int, l::Int, i
     state.wpm_derived = wpm
 
     jcrest = state.jcrest[l]
-    hwdmin = 0.001  # minimum swash depth (m)
+    hwdmin = 0.001  # minimum swash depth (m) — used for state.h floors,
+                    # NOT for the march-termination threshold below (which
+                    # uses 1e-6 to match the OLD reference implementation
+                    # and let swash march extend further up the bluff face).
 
     # ---- Initialize at wet-dry transition ----
     if iteqo ≤ 2
@@ -281,6 +284,9 @@ function wetdry!(state::CshoreState, config::CshoreConfig, itime::Int, l::Int, i
                 g_arr[jp1] = g_arr[j] + dgjp1
                 c = cx + g_arr[jp1]
                 if c ≤ 0.0
+                    if get(ENV, "CSHORE_WETDRY_DEBUG", "0") == "1"
+                        @info "wetdry march terminated (c≤0)" j jp1 c cx zb=state.zb[jp1, l] h1
+                    end
                     state.jdry = j
                     _finalize_qotf!(state, config, l, aqwd, jcrest)
                     return nothing
@@ -475,8 +481,17 @@ function wetdry!(state::CshoreState, config::CshoreConfig, itime::Int, l::Int, i
             state.vstdwd[jp1] = awd * sqrt(GRAV * state.hwd[jp1] * max(dum_vs, 0.0)) * abs(state.stheta[jp1])
         end
 
-        # Termination checks
-        if state.hwd[jp1] < hwdmin
+        # Termination checks — relaxed to 1e-6 m (1 µm) to let the swash
+        # march extend further up the bluff face. The OLD reference code
+        # used this threshold; NEW had a 1000× more aggressive 1e-3 m
+        # cutoff which prematurely terminated the march at the bluff toe,
+        # leaving the upper face starved of wave-driven transport and
+        # causing the "saturating bluff retreat" failure mode seen in
+        # constant-storm stress tests.
+        if state.hwd[jp1] < 1e-6
+            if get(ENV, "CSHORE_WETDRY_DEBUG", "0") == "1"
+                @info "wetdry march terminated (hwd small)" jp1 hwd=state.hwd[jp1]
+            end
             state.jdry = jp1
             _finalize_qotf!(state, config, l, aqwd, jcrest)
             return nothing
