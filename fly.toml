@@ -13,8 +13,8 @@
 # Subsequent deploys: just `fly deploy`.
 # =============================================================================
 
-app             = "cshore-web"      # change to your reserved name
-primary_region  = "iad"             # iad=Ashburn, sjc=San Jose, ams=Amsterdam, etc.
+app             = "cshore-jl"       # the actual reserved app name on Fly
+primary_region  = "yyz"             # matches Fly's auto-launch default; change to iad/sjc/ams if you prefer a closer region
 
 [build]
   # Build context defaults to the directory containing fly.toml — i.e.
