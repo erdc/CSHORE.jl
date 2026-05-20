@@ -324,14 +324,14 @@ isdir(PUBLIC_DIR) || mkpath(PUBLIC_DIR)
             interval = max(60.0, total_s / 24)
 
             status = "Running simulation… $(length(wf.timebc)-1) BC window(s)"
-            t0 = time()
+            t0 = Base.time()
             run_simulation!(cfg; outdir=workdir, outfile=ncname,
                             output_interval_s=interval,
                             progress_callback=(itime, n_steps, _state) -> begin
                                 progress = itime / n_steps
                                 nothing
                             end)
-            dt = round(time() - t0; digits=1)
+            dt = round(Base.time() - t0; digits=1)
 
             # ---- Plot --------------------------------------------------
             # Saved into public/ so Genie's static-file middleware can
@@ -364,7 +364,7 @@ isdir(PUBLIC_DIR) || mkpath(PUBLIC_DIR)
                               "max dep: $(round(maximum(dz); digits=3)) m"
             end
 
-            plot_url = "/public/$png_name?t=$(round(Int, time()*1000))"
+            plot_url = "/public/$png_name?t=$(round(Int, Base.time()*1000))"
             status   = "Done in $(dt)s. NetCDF: $ncpath"
             # Prepend new line; keep last 10.
             new_line = "$(Dates.format(Dates.now(), "HH:MM:SS")) OK $(dt)s  $(case_)"
