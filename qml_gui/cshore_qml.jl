@@ -537,6 +537,39 @@ function load_preset_path(url::AbstractString)
 end
 @qmlfunction load_preset_path
 
+# ---- Bundled preset library ----------------------------------------------
+# Newline-separated "label|path" entries for the QML File → Open bundled
+# preset submenu. Labels come from the JSON file's _description field
+# (with the filename as a fallback).
+const PRESETS_DIR = joinpath(SCRIPT_DIR, "presets")
+const PRESETS_TEXT = Observable("")
+
+function _refresh_presets!()
+    isdir(PRESETS_DIR) || return
+    entries = String[]
+    for name in sort(readdir(PRESETS_DIR))
+        endswith(lowercase(name), ".json") || continue
+        path = joinpath(PRESETS_DIR, name)
+        label = try
+            data = JSON3.read(read(path, String))
+            haskey(data, :_description) ? String(data[:_description]) : name
+        catch
+            name
+        end
+        push!(entries, "$label|$path")
+    end
+    PRESETS_TEXT[] = join(entries, "\n")
+    return nothing
+end
+_refresh_presets!()
+
+"Convenience: load a bundled preset by its absolute path (called from QML)."
+function load_bundled_preset(path::AbstractString)
+    load_preset_path(String(path))
+    return nothing
+end
+@qmlfunction load_bundled_preset
+
 # ---- Last-session autosave ------------------------------------------------
 # Saved to ~/.cshore_qml_last.json on every successful run and on Quit;
 # auto-loaded on launch so the user picks up where they left off.
@@ -1615,6 +1648,7 @@ const UI = JuliaPropertyMap(
     "runtimeEst"  => RUNTIME_EST,
     "paramDiff"   => PARAM_DIFF,
     "makeMovie"   => MAKE_MOVIE,
+    "presets"     => PRESETS_TEXT,
 )
 
 # ---------------------------------------------------------------------------

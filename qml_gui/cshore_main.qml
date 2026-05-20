@@ -89,6 +89,21 @@ ApplicationWindow {
             title: "&File"
             MenuItem { text: "Save preset…"; onTriggered: savePresetDialog.open() }
             MenuItem { text: "Load preset…"; onTriggered: loadPresetDialog.open() }
+
+            // Bundled preset library — populated from ui.presets, which is
+            // a newline-separated list of "label|path" entries built by
+            // the Julia side from qml_gui/presets/*.json.
+            Menu {
+                title: "Load bundled preset"
+                Repeater {
+                    model: ui.presets.length > 0 ? ui.presets.split("\n") : []
+                    MenuItem {
+                        text: modelData.split("|")[0]
+                        onTriggered: Julia.load_bundled_preset(modelData.split("|")[1])
+                    }
+                }
+            }
+
             MenuSeparator {}
             MenuItem { text: "Open last output dir"
                        enabled: ui.lastWorkdir.length > 0
