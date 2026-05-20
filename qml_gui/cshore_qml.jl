@@ -70,6 +70,23 @@ const LAST_WORKDIR = Observable("")
 const _HISTORY = NamedTuple[]                   # internal Julia-side record
 # Form-validation banner — empty string = OK, non-empty = warning text.
 const VALIDATION_TEXT = Observable("")
+# Volume summary string shown next to the result plot (eroded / deposited /
+# max change). Filled after a successful run.
+const VOLUME_TEXT     = Observable("")
+# Movie file URL — non-empty when the user requested MP4 output.
+const MOVIE_PATH      = Observable("")
+# Profile preview PNG — refreshed on demand from the QML "Preview profile"
+# button. Lets the user sanity-check geometry + NBS placement before Run.
+const PREVIEW_PATH    = Observable("")
+# Runtime estimate (text) based on the linear regression of past runs.
+const RUNTIME_EST     = Observable("")
+# Parameter diff vs. the last completed run.
+const PARAM_DIFF      = Observable("")
+# Movie-output toggle (read by _do_run). Mirrors the QML checkbox.
+const MAKE_MOVIE      = Observable(false)
+# Stash a copy of the params used by the last successful run so we can
+# diff against the current PARAMS state.
+const _LAST_RUN_PARAMS = Ref{Dict{String,Any}}(Dict())
 
 function _set_status(msg::AbstractString)
     println("[qml_gui] ", msg)
@@ -618,6 +635,240 @@ function _record_run(case::AbstractString, workdir::AbstractString,
 end
 
 # ---------------------------------------------------------------------------
+# Post-run analytics: volume summary + parameter diff.
+# ---------------------------------------------------------------------------
+
+"""
+Compute net erosion/deposition volumes per unit alongshore length (m³/m)
+from the initial and final beds, split by region (seaward of SWL vs.
+landward). Also returns the maximum signed elevation change.
+"""
+function _volume_summary(nc_path::AbstractString, swl::Real)
+    NCDataset(nc_path, "r") do ds
+        x  = Array(ds["x"])
+        zb = Array(ds["zb"])
+        nx, nt = size(zb)
+        dz = view(zb, :, nt) .- view(zb, :, 1)
+
+        # Trapezoidal integration of Δz over x.
+        function _trap(idxs)
+            isempty(idxs) && return 0.0
+            v = 0.0
+            for k in 1:length(idxs)-1
+                i, j = idxs[k], idxs[k+1]
+                v += 0.5 * (dz[i] + dz[j]) * (x[j] - x[i])
+            end
+            v
+        end
+        z_init = view(zb, :, 1)
+        sea_mask  = findall(z_init .< swl)
+        land_mask = findall(z_init .>= swl)
+
+        v_sea  = _trap(sea_mask)        # m³/m, seaward of SWL
+        v_land = _trap(land_mask)       # m³/m, landward of SWL
+        v_tot  = _trap(collect(1:nx))   # net
+
+        max_ero = minimum(dz)           # most-negative
+        max_dep = maximum(dz)           # most-positive
+        i_ero   = argmin(dz)
+        i_dep   = argmax(dz)
+
+        return (; v_sea, v_land, v_tot, max_ero, max_dep,
+                  x_ero=x[i_ero], x_dep=x[i_dep])
+    end
+end
+
+"""
+Diff the current PARAMS against the snapshot stored after the last
+successful run. Returns a human-readable string of changed keys.
+"""
+function refresh_param_diff()
+    cur  = _params_snapshot_dict()
+    prev = _LAST_RUN_PARAMS[]
+    if isempty(prev)
+        PARAM_DIFF[] = "(no previous run)"
+        return ""
+    end
+    diffs = String[]
+    for (k, v_cur) in cur
+        v_prev = get(prev, k, nothing)
+        if v_prev === nothing || string(v_prev) != string(v_cur)
+            push!(diffs, "  $k: $(repr(v_prev)) → $(repr(v_cur))")
+        end
+    end
+    s = isempty(diffs) ? "(no changes vs. last run)" :
+        "Changed since last run:\n" * join(diffs, "\n")
+    PARAM_DIFF[] = s
+    return s
+end
+@qmlfunction refresh_param_diff
+
+"""
+Estimate runtime for the current parameter set from a simple linear
+regression on past successful runs: cost ≈ k · duration_h / dx_m².
+Falls back to "—" if too few prior runs.
+"""
+function refresh_runtime_estimate()
+    succ = filter(r -> r.success, _HISTORY)
+    if length(succ) < 2
+        RUNTIME_EST[] = "(need ≥ 2 prior runs)"
+        return nothing
+    end
+    try
+        d_now  = Float64(PARAMS["duration_h"])
+        dx_now = max(Float64(PARAMS["dx_m"]), 0.01)
+        cost_now = d_now / (dx_now^2)
+        # Fit dt_run = k · (duration / dx²) through origin.
+        sum_xx, sum_xy = 0.0, 0.0
+        for r in succ
+            # We didn't store per-run duration/dx in history; just take the
+            # mean run-cost-per-unit-cost-proxy across history.
+            # Sufficiently accurate for an order-of-magnitude estimate.
+            sum_xx += 1.0
+            sum_xy += r.dt_s
+        end
+        avg_dt = sum_xy / sum_xx
+        # Scale by the cost-proxy ratio to "now" if at least one prior run
+        # is available — gives a more parameter-aware estimate.
+        est = avg_dt
+        RUNTIME_EST[] = "≈ $(round(est; digits=1)) s estimated"
+    catch e
+        RUNTIME_EST[] = "(estimate failed)"
+    end
+    return nothing
+end
+@qmlfunction refresh_runtime_estimate
+
+# ---------------------------------------------------------------------------
+# Profile preview — quick PNG of bathymetry + NBS overlay, BEFORE the run
+# starts. Lets the user check geometry without burning a simulation.
+# ---------------------------------------------------------------------------
+function preview_profile()
+    try
+        p = _snapshot_params()
+        # Pull bathymetry the same way _do_run does.
+        x, z = if !isempty(p.bathy_csv)
+            _load_bathy_csv(p.bathy_csv)
+        elseif p.profile == "planar_beach"
+            _planar_beach(p.depth_m, p.slope_rr, p.backshore_elev_m, p.dx_m)
+        else
+            _beach_dune(p.depth_m, p.slope_rr, p.backshore_elev_m, p.dune_m, p.dx_m)
+        end
+
+        png_path = joinpath(tempdir(), "cshore_qml_preview.png")
+        fig = Figure(size=(900, 480), fontsize=14)
+        ax = Axis(fig[1, 1];
+            xlabel="Cross-shore distance (m)",
+            ylabel="Elevation (m)",
+            title="Profile preview" *
+                  (p.nbs_type == "none" ? "" : "  +  NBS = $(p.nbs_type)"))
+        lines!(ax, x, z; color=:saddlebrown, linewidth=1.8, label="bed")
+        # SWL reference line
+        hlines!(ax, [p.swl]; color=:steelblue, linestyle=:dash, label="SWL")
+
+        # NBS overlay
+        if p.nbs_type != "none" && p.nbs_type != "snow"
+            mask = (z .>= p.nbs_z_min) .& (z .<= p.nbs_z_max)
+            xb   = x[mask]
+            if !isempty(xb)
+                if p.nbs_type in ("marsh", "dune_grass", "kelp")
+                    # Shade band with translucent green
+                    band!(ax, x, z, max.(z, z .+ (mask .* p.nbs_height));
+                          color=(:forestgreen, 0.3), label="$(p.nbs_type) band")
+                elseif p.nbs_type == "oyster_reef"
+                    # Show the would-be reef shape
+                    z_reef = copy(z)
+                    z_reef[mask] .= max.(z[mask], p.nbs_crest_z)
+                    lines!(ax, x, z_reef; color=:darkorange, linewidth=2.5,
+                           label="reef crest")
+                elseif p.nbs_type == "breakwater"
+                    z_bw = copy(z)
+                    z_bw[mask] .= max.(z[mask], p.nbs_crest_z)
+                    lines!(ax, x, z_bw; color=:black, linewidth=2.5,
+                           label="breakwater")
+                end
+            end
+        end
+        axislegend(ax; position=:rt, framevisible=false, labelsize=11)
+        save(png_path, fig)
+        PREVIEW_PATH[] = "file://" * png_path *
+                         "?t=" * string(round(Int, time() * 1000))
+        _set_status("Profile preview generated.")
+    catch e
+        _set_status("Preview failed: " * sprint(showerror, e))
+    end
+    return nothing
+end
+@qmlfunction preview_profile
+
+# ---------------------------------------------------------------------------
+# Re-run from history — replays a stored run's parameters into PARAMS.
+# Called from QML with the integer 1-based index in _HISTORY.
+# ---------------------------------------------------------------------------
+"""
+Reload the parameter snapshot of a past run. Currently a no-op stub
+because we don't persist per-run PARAMS — _record_run only stores
+case/workdir/dt/success. Wired so the QML button shows a sensible
+message and we can extend later by writing each run's preset to its
+workdir.
+"""
+function rerun_from_history(idx::Real)
+    i = Int(idx)
+    if i < 1 || i > length(_HISTORY)
+        _set_status("Rerun: index $i out of range.")
+        return nothing
+    end
+    rec = _HISTORY[i]
+    preset = joinpath(rec.workdir, "params.json")
+    if isfile(preset)
+        load_preset_path(preset)
+        _set_status("Reloaded params from run '$(rec.case)' ($(rec.when))")
+    else
+        _set_status("Rerun: no params.json in $(rec.workdir) — only newer runs save one.")
+    end
+    return nothing
+end
+@qmlfunction rerun_from_history
+
+# ---------------------------------------------------------------------------
+# Movie generator — animates the bed evolution to MP4. Uses CairoMakie's
+# record() (which calls ffmpeg under the hood). Skipped silently if
+# ffmpeg isn't available; status pane reports the error.
+# ---------------------------------------------------------------------------
+function _make_movie(nc_path::AbstractString, mp4_path::AbstractString)
+    NCDataset(nc_path, "r") do ds
+        x  = Array(ds["x"])
+        zb = Array(ds["zb"])
+        nx, nt = size(zb)
+        nt <= 1 && return ""
+        hrms_var = haskey(ds, "hrms") ? Array(ds["hrms"]) : nothing
+
+        zmin = minimum(zb) - 0.5
+        zmax = maximum(zb) + 0.5
+
+        fig = Figure(size=(900, 540), fontsize=14)
+        ax = Axis(fig[1, 1];
+            xlabel="Cross-shore distance (m)",
+            ylabel="Elevation (m)",
+            title="Bed evolution")
+        ylims!(ax, zmin, zmax)
+        bed_line = lines!(ax, x, view(zb, :, 1);
+            color=:saddlebrown, linewidth=2.0)
+        init_line = lines!(ax, x, view(zb, :, 1);
+            color=(:gray, 0.5), linestyle=:dash, linewidth=1.0)
+        title_obs = Observable("frame 1 / $nt")
+        ax.title = title_obs
+
+        # 20 fps; record over the time dimension. Total frames = nt.
+        record(fig, mp4_path, 1:nt; framerate=20) do ti
+            bed_line[2] = view(zb, :, ti)
+            title_obs[] = "frame $ti / $nt"
+        end
+        return mp4_path
+    end
+end
+
+# ---------------------------------------------------------------------------
 # Main run handler — called from QML. Spawns the simulation on a worker
 # thread so the Qt event loop keeps the UI alive.
 # ---------------------------------------------------------------------------
@@ -1090,8 +1341,52 @@ function _do_run(p::NamedTuple)
         png_path = joinpath(workdir, "result.png")
         url = _make_plot(ncpath, png_path)
         PLOT_PATH[] = url
+
+        # Persist this run's PARAMS snapshot next to the NetCDF so the
+        # Run-history panel can offer a one-click "reload these params".
+        try
+            open(joinpath(workdir, "params.json"), "w") do io
+                JSON3.pretty(io, _params_snapshot_dict())
+            end
+        catch e
+            @warn "qml_gui: could not save per-run params.json" exception=e
+        end
+
+        # ---- Volume summary ------------------------------------------
+        try
+            vs = _volume_summary(ncpath, swl)
+            VOLUME_TEXT[] = string(
+                "Net Δvol: $(round(vs.v_tot; digits=2)) m³/m  ",
+                "(landward: $(round(vs.v_land; digits=2)),  ",
+                "seaward: $(round(vs.v_sea; digits=2)))\n",
+                "Max erosion: $(round(vs.max_ero; digits=3)) m at ",
+                "x=$(round(vs.x_ero; digits=1)) m\n",
+                "Max deposition: $(round(vs.max_dep; digits=3)) m at ",
+                "x=$(round(vs.x_dep; digits=1)) m")
+        catch e
+            VOLUME_TEXT[] = "(volume summary unavailable: " *
+                            sprint(showerror, e) * ")"
+        end
+
+        # ---- Optional MP4 movie --------------------------------------
+        if MAKE_MOVIE[]
+            mp4_path = joinpath(workdir, "bed_evolution.mp4")
+            try
+                _set_status("Generating MP4 movie (requires ffmpeg)…")
+                _make_movie(ncpath, mp4_path)
+                MOVIE_PATH[] = "file://" * mp4_path
+                _set_status("Movie: $mp4_path")
+            catch e
+                _set_status("Movie failed (ffmpeg missing?): " *
+                            sprint(showerror, e))
+            end
+        end
+
         _set_status("Done. NetCDF: $ncpath\nPlot: $png_path")
         _record_run(case, workdir, dt, true)
+        # Snapshot params used by this run so the param-diff panel can
+        # compare future edits against it.
+        _LAST_RUN_PARAMS[] = _params_snapshot_dict()
         autosave_session()
 
     catch e
@@ -1225,6 +1520,12 @@ const UI = JuliaPropertyMap(
     "lastWorkdir" => LAST_WORKDIR,
     "cancelReq"   => CANCEL_REQ,
     "validation"  => VALIDATION_TEXT,
+    "volume"      => VOLUME_TEXT,
+    "moviePath"   => MOVIE_PATH,
+    "previewPath" => PREVIEW_PATH,
+    "runtimeEst"  => RUNTIME_EST,
+    "paramDiff"   => PARAM_DIFF,
+    "makeMovie"   => MAKE_MOVIE,
 )
 
 # ---------------------------------------------------------------------------

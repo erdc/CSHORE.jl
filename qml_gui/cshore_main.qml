@@ -13,6 +13,7 @@
 // =============================================================================
 
 import QtQuick
+import QtQuick.Window
 import QtQuick.Controls
 import QtQuick.Layouts
 import QtQuick.Dialogs
@@ -100,6 +101,24 @@ ApplicationWindow {
             title: "&Help"
             MenuItem { text: "About CSHORE.jl QML GUI…"
                        onTriggered: aboutDialog.open() }
+        }
+    }
+
+    // --------- Enlarged-plot window ------------------------------------
+    // Pops up on click of the result plot image. Separate Window (not a
+    // modal Dialog) so the user can keep the main window visible.
+    Window {
+        id: enlargedPlot
+        width: 1280
+        height: 860
+        title: "Result plot — enlarged"
+        flags: Qt.Window
+        Image {
+            anchors.fill: parent
+            source: ui.plotPath
+            fillMode: Image.PreserveAspectFit
+            cache: false
+            asynchronous: true
         }
     }
 
@@ -762,6 +781,8 @@ ApplicationWindow {
                         Layout.preferredWidth: 200
                         onClicked: {
                             console.log("[qml] Run clicked");
+                            Julia.validate_form();
+                            Julia.refresh_param_diff();
                             Julia.run_quick_sim();
                         }
                     }
@@ -778,12 +799,17 @@ ApplicationWindow {
                     }
 
                     Button {
+                        text: "Preview"
+                        Layout.preferredWidth: 100
+                        ToolTip.text: "Render the profile + NBS overlay without running the simulation."
+                        ToolTip.visible: hovered; ToolTip.delay: 400
+                        onClicked: Julia.preview_profile()
+                    }
+
+                    Button {
                         text: "Test"
                         Layout.preferredWidth: 70
-                        onClicked: {
-                            console.log("[qml] Test clicked");
-                            Julia.test_click();
-                        }
+                        onClicked: Julia.test_click()
                     }
 
                     BusyIndicator {
@@ -793,6 +819,31 @@ ApplicationWindow {
                         Layout.preferredWidth: 24
                     }
 
+                    Item { Layout.fillWidth: true }
+                }
+
+                // Extras row: movie checkbox + runtime estimate + diff toggle
+                RowLayout {
+                    Layout.fillWidth: true
+                    spacing: 12
+
+                    CheckBox {
+                        text: "Make MP4 movie"
+                        checked: ui.makeMovie
+                        onToggled: ui.makeMovie = checked
+                        ToolTip.text: "Record bed evolution as bed_evolution.mp4 in the output dir. Requires ffmpeg."
+                        ToolTip.visible: hovered; ToolTip.delay: 400
+                    }
+                    Label {
+                        text: ui.runtimeEst.length > 0 ? "Runtime: " + ui.runtimeEst : ""
+                        font.pointSize: 9
+                        color: "#444"
+                    }
+                    Button {
+                        text: "Estimate runtime"
+                        Layout.preferredWidth: 140
+                        onClicked: Julia.refresh_runtime_estimate()
+                    }
                     Item { Layout.fillWidth: true }
                 }
 
@@ -833,9 +884,10 @@ ApplicationWindow {
                 }
             }
 
-            // Plot panel — 4-panel figure (1200×800), taller now
+            // Plot panel — 4-panel figure (1200×800), taller now.
+            // Click to enlarge in a separate window.
             GroupBox {
-                title: "Result plot"
+                title: "Result plot  (click to enlarge)"
                 Layout.fillWidth: true
                 Layout.preferredHeight: 540
 
@@ -847,6 +899,91 @@ ApplicationWindow {
                     fillMode: Image.PreserveAspectFit
                     cache: false
                     asynchronous: true
+
+                    MouseArea {
+                        anchors.fill: parent
+                        cursorShape: ui.plotPath.length > 0 ?
+                                     Qt.PointingHandCursor : Qt.ArrowCursor
+                        enabled: ui.plotPath.length > 0
+                        onClicked: enlargedPlot.show()
+                    }
+                }
+            }
+
+            // Volume / profile-preview / movie row -------------------------
+            // Three compact panels side-by-side.
+            RowLayout {
+                Layout.fillWidth: true
+                spacing: 8
+
+                GroupBox {
+                    title: "Volume summary"
+                    Layout.fillWidth: true
+                    Layout.preferredHeight: 110
+                    Label {
+                        anchors.fill: parent
+                        anchors.margins: 6
+                        text: ui.volume.length > 0 ? ui.volume :
+                              "(no run yet — runs report net Δvolume + max erosion/deposition)"
+                        wrapMode: Text.Wrap
+                        font.family: "Menlo, Consolas, monospace"
+                        font.pointSize: 9
+                    }
+                }
+
+                GroupBox {
+                    title: "Movie"
+                    Layout.preferredWidth: 200
+                    Layout.preferredHeight: 110
+                    ColumnLayout {
+                        anchors.fill: parent
+                        Button {
+                            text: "Open MP4"
+                            Layout.fillWidth: true
+                            enabled: ui.moviePath.length > 0
+                            onClicked: Julia.open_path(ui.moviePath)
+                        }
+                        Label {
+                            text: ui.moviePath.length > 0 ? "ready" : "(toggle 'Make MP4' before Run)"
+                            font.pointSize: 9
+                            color: "#666"
+                        }
+                        Item { Layout.fillHeight: true }
+                    }
+                }
+            }
+
+            // Profile preview panel ---------------------------------------
+            GroupBox {
+                title: "Profile preview"
+                Layout.fillWidth: true
+                Layout.preferredHeight: 220
+                visible: ui.previewPath.length > 0
+                Image {
+                    anchors.fill: parent
+                    anchors.margins: 4
+                    source: ui.previewPath
+                    fillMode: Image.PreserveAspectFit
+                    cache: false
+                    asynchronous: true
+                }
+            }
+
+            // Parameter diff panel ----------------------------------------
+            GroupBox {
+                title: "Parameter diff vs. last run"
+                Layout.fillWidth: true
+                Layout.preferredHeight: 90
+                visible: ui.paramDiff.length > 0
+                ScrollView {
+                    anchors.fill: parent
+                    TextArea {
+                        text: ui.paramDiff
+                        readOnly: true
+                        wrapMode: TextArea.NoWrap
+                        font.family: "Menlo, Consolas, monospace"
+                        font.pointSize: 9
+                    }
                 }
             }
 
@@ -876,6 +1013,17 @@ ApplicationWindow {
                             text: "Open last output dir"
                             enabled: ui.lastWorkdir.length > 0
                             onClicked: Julia.open_last_workdir()
+                        }
+                        Button {
+                            text: "Reload last params"
+                            enabled: ui.lastWorkdir.length > 0
+                            ToolTip.text: "Reload PARAMS from params.json of the last run (newest one shown first)."
+                            ToolTip.visible: hovered; ToolTip.delay: 400
+                            onClicked: Julia.rerun_from_history(1)
+                        }
+                        Button {
+                            text: "Diff vs. last"
+                            onClicked: Julia.refresh_param_diff()
                         }
                         Item { Layout.fillWidth: true }
                     }
