@@ -55,6 +55,15 @@ using Dates
 using CSHORE
 using CairoMakie
 using NCDatasets
+
+# Disable Genie's CDN-asset path before @genietools runs. The macro's
+# prod-mode branch references its own `PLUGINS_WITH_ASSETS` constant
+# without module-qualification, so it raises an UndefVarError when
+# expanded in Main. The error is caught + logged but it's ugly; the
+# simplest dodge is to flip cdn_enabled off (we serve assets locally
+# anyway, which is fine for a self-hosted GUI).
+Genie.config.cdn_enabled = false
+
 @genietools
 
 # ---------------------------------------------------------------------------
