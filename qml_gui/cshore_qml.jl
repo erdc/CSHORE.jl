@@ -807,15 +807,28 @@ function _do_run(p::NamedTuple)
                                 "Cd=$(p.nbs_cd)")
 
                 elseif nbs_type == "oyster_reef"
-                    # Porous structure: elevate the bed within the band up
-                    # to crest_z, treated as a permeable layer. Outside the
-                    # band the porous floor tracks the existing bed.
-                    porous_z_vec = copy(z)
+                    # Porous structure: raise the BED surface to crest_z
+                    # within the band, with the porous-layer floor sitting
+                    # at the original bed (so the structure thickness =
+                    # crest_z - z_original > 0 inside the band).
+                    # Outside the band, the porous floor is set FAR below
+                    # the bed (so layer thickness is "huge" and the BRF
+                    # supply check doesn't shut transport off). We use a
+                    # large finite offset rather than -Inf because
+                    # build_config interpolates onto the grid with linear
+                    # interp1, and -Inf minus -Inf is NaN — which the
+                    # simulator misreads as a hardbottom everywhere.
+                    z_orig  = copy(z)
+                    z_new   = copy(z)
+                    porous_z_vec = copy(z) .- 1.0e3   # 1 km below bed ≈ unconstrained
                     for j in 1:np
                         if mask[j]
-                            porous_z_vec[j] = max(z[j], p.nbs_crest_z)
+                            z_new[j]        = max(z_orig[j], p.nbs_crest_z)
+                            porous_z_vec[j] = z_orig[j]
                         end
                     end
+                    z = z_new
+                    z_was_modified = true
                     _set_status("NBS oyster_reef: $n_in nodes, crest z=" *
                                 "$(p.nbs_crest_z) m, porosity=$(p.nbs_porosity), " *
                                 "Dn50=$(p.nbs_stone_d) m")
@@ -823,9 +836,13 @@ function _do_run(p::NamedTuple)
                 elseif nbs_type == "breakwater"
                     # Impermeable conventional structure: raise the BED to
                     # crest_z within the band AND pin hardbottom_z = crest_z
-                    # so the structure does not erode. Outside the band,
-                    # hardbottom is -Inf (no constraint).
-                    hardbottom_z_vec = fill(-Inf, np)
+                    # so the structure does not erode. Outside the band, the
+                    # hardbottom is set 1 km below the bed — a finite
+                    # sentinel that gives hp ≈ 1 km (effectively unlimited
+                    # sand supply) and survives build_config's linear
+                    # interp1 cleanly (the -Inf sentinel does NOT — it
+                    # interpolates to NaN at the grid).
+                    hardbottom_z_vec = copy(z) .- 1.0e3
                     z_new = copy(z)
                     for j in 1:np
                         if mask[j]
