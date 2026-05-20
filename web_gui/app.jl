@@ -345,16 +345,16 @@ isdir(PUBLIC_DIR) || mkpath(PUBLIC_DIR)
                 fig = Figure(size=(900, 480), fontsize=14)
                 ax  = Axis(fig[1, 1]; xlabel="x (m)", ylabel="z (m)",
                                        title="Bed: initial → final")
-                lines!(ax, xs, view(zb, :, 1);
+                lines!(ax, xs, Base.view(zb, :, 1);
                        color=(:gray, 0.7), linestyle=:dash, label="initial")
-                lines!(ax, xs, view(zb, :, nt);
+                lines!(ax, xs, Base.view(zb, :, nt);
                        color=:saddlebrown, linewidth=2, label="final")
                 hlines!(ax, [swl_]; color=:steelblue, linestyle=:dot, label="SWL")
                 axislegend(ax; position=:rt)
                 save(png_path, fig)
 
                 # ---- Volume summary ---------------------------------
-                dz = view(zb, :, nt) .- view(zb, :, 1)
+                dz = Base.view(zb, :, nt) .- Base.view(zb, :, 1)
                 v_tot = 0.0
                 for k in 1:length(xs)-1
                     v_tot += 0.5 * (dz[k] + dz[k+1]) * (xs[k+1] - xs[k])
