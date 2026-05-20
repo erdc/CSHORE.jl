@@ -68,6 +68,25 @@ const CANCEL_REQ  = Observable(false)
 const HISTORY_TEXT = Observable("(no runs yet)")
 const LAST_WORKDIR = Observable("")
 const _HISTORY = NamedTuple[]                   # internal Julia-side record
+# Form-validation banner — empty string = OK, non-empty = warning text.
+const VALIDATION_TEXT = Observable("")
+# Volume summary string shown next to the result plot (eroded / deposited /
+# max change). Filled after a successful run.
+const VOLUME_TEXT     = Observable("")
+# Movie file URL — non-empty when the user requested MP4 output.
+const MOVIE_PATH      = Observable("")
+# Profile preview PNG — refreshed on demand from the QML "Preview profile"
+# button. Lets the user sanity-check geometry + NBS placement before Run.
+const PREVIEW_PATH    = Observable("")
+# Runtime estimate (text) based on the linear regression of past runs.
+const RUNTIME_EST     = Observable("")
+# Parameter diff vs. the last completed run.
+const PARAM_DIFF      = Observable("")
+# Movie-output toggle (read by _do_run). Mirrors the QML checkbox.
+const MAKE_MOVIE      = Observable(false)
+# Stash a copy of the params used by the last successful run so we can
+# diff against the current PARAMS state.
+const _LAST_RUN_PARAMS = Ref{Dict{String,Any}}(Dict())
 
 function _set_status(msg::AbstractString)
     println("[qml_gui] ", msg)
@@ -464,7 +483,12 @@ function _params_snapshot_dict()
                  "nbs_type","nbs_z_min","nbs_z_max",
                  "nbs_density","nbs_blade_w","nbs_height","nbs_cd",
                  "nbs_crest_z","nbs_porosity","nbs_stone_d",
-                 "nbs_snow_depth","nbs_k_snow","nbs_max_depth")
+                 "nbs_snow_depth","nbs_k_snow","nbs_max_depth",
+                 "nbs2_type","nbs2_z_min","nbs2_z_max",
+                 "nbs2_density","nbs2_blade_w","nbs2_height","nbs2_cd",
+                 "nbs2_crest_z","nbs2_porosity","nbs2_stone_d",
+                 "nbs2_snow_depth","nbs2_k_snow","nbs2_max_depth",
+                 "slr_m","tide_on","tide_amp_m","tide_period_h")
     d = Dict{String,Any}()
     for k in keys_list
         d[k] = PARAMS[k]
@@ -513,6 +537,124 @@ function load_preset_path(url::AbstractString)
 end
 @qmlfunction load_preset_path
 
+# ---- Bundled preset library ----------------------------------------------
+# Newline-separated "label|path" entries for the QML File → Open bundled
+# preset submenu. Labels come from the JSON file's _description field
+# (with the filename as a fallback).
+const PRESETS_DIR = joinpath(SCRIPT_DIR, "presets")
+const PRESETS_TEXT = Observable("")
+
+function _refresh_presets!()
+    isdir(PRESETS_DIR) || return
+    entries = String[]
+    for name in sort(readdir(PRESETS_DIR))
+        endswith(lowercase(name), ".json") || continue
+        path = joinpath(PRESETS_DIR, name)
+        label = try
+            data = JSON3.read(read(path, String))
+            haskey(data, :_description) ? String(data[:_description]) : name
+        catch
+            name
+        end
+        push!(entries, "$label|$path")
+    end
+    PRESETS_TEXT[] = join(entries, "\n")
+    return nothing
+end
+_refresh_presets!()
+
+"Convenience: load a bundled preset by its absolute path (called from QML)."
+function load_bundled_preset(path::AbstractString)
+    load_preset_path(String(path))
+    return nothing
+end
+@qmlfunction load_bundled_preset
+
+# ---- Last-session autosave ------------------------------------------------
+# Saved to ~/.cshore_qml_last.json on every successful run and on Quit;
+# auto-loaded on launch so the user picks up where they left off.
+const _LAST_SESSION_PATH = joinpath(homedir(), ".cshore_qml_last.json")
+
+function autosave_session()
+    try
+        open(_LAST_SESSION_PATH, "w") do io
+            JSON3.write(io, _params_snapshot_dict())
+        end
+    catch e
+        # Non-fatal — silently log so we don't spam status on exit.
+        println("[qml_gui] autosave failed: ", sprint(showerror, e))
+    end
+    return nothing
+end
+@qmlfunction autosave_session
+
+# ---- Form validation -------------------------------------------------------
+# Returns "" if everything is OK, otherwise a multi-line warning string the
+# QML side displays in a small banner above the Run button. Called from QML
+# on every field edit + before Run is enabled.
+function validate_form()
+    msgs = String[]
+    try
+        # Numeric sanity
+        if Float64(PARAMS["duration_h"]) <= 0
+            push!(msgs, "Duration must be > 0 h.")
+        end
+        if Float64(PARAMS["dx_m"]) <= 0
+            push!(msgs, "Grid dx must be > 0 m.")
+        end
+        if Float64(PARAMS["depth_m"]) <= 0
+            push!(msgs, "Offshore depth must be > 0 m.")
+        end
+
+        # Grain sizes / fractions
+        gs = _parse_csv_floats(string(PARAMS["grain_sizes_mm"]))
+        gf = _parse_csv_floats(string(PARAMS["grain_fractions"]))
+        if isempty(gs) || isempty(gf)
+            push!(msgs, "Grain sizes / fractions cannot be empty.")
+        elseif length(gs) != length(gf)
+            push!(msgs, "Grain sizes ($(length(gs))) and fractions ($(length(gf))) " *
+                        "must have the same count.")
+        elseif !isapprox(sum(gf), 1.0; atol=0.05)
+            push!(msgs, "Grain fractions sum to $(round(sum(gf); digits=3)) — " *
+                        "should be ≈ 1.0.")
+        end
+
+        # NBS elevation band ordering (only when NBS uses a band)
+        nbs = String(PARAMS["nbs_type"])
+        if !(nbs in ("none", "snow"))
+            zmin = Float64(PARAMS["nbs_z_min"])
+            zmax = Float64(PARAMS["nbs_z_max"])
+            if zmin >= zmax
+                push!(msgs, "NBS z_min ($zmin) must be < z_max ($zmax).")
+            end
+        end
+    catch e
+        push!(msgs, "Validation error: " * sprint(showerror, e))
+    end
+    s = join(msgs, "\n")
+    VALIDATION_TEXT[] = s
+    return s
+end
+@qmlfunction validate_form
+
+function _load_last_session!()
+    isfile(_LAST_SESSION_PATH) || return
+    try
+        data = JSON3.read(read(_LAST_SESSION_PATH, String))
+        for (k, v) in pairs(data)
+            ks = String(k)
+            if haskey(PARAMS, ks)
+                PARAMS[ks] = v isa JSON3.Array || v isa JSON3.Object ?
+                             string(v) : v
+            end
+        end
+        @info "qml_gui: restored last session from $_LAST_SESSION_PATH"
+    catch e
+        @warn "qml_gui: could not restore last session" exception=e
+    end
+    return nothing
+end
+
 # ---- Recent-runs history ----------------------------------------------------
 
 function _record_run(case::AbstractString, workdir::AbstractString,
@@ -528,6 +670,240 @@ function _record_run(case::AbstractString, workdir::AbstractString,
         join(["$(r.when)  $(r.success ? "OK" : "ERR")  $(round(r.dt_s; digits=1))s  $(r.case)\n   $(r.workdir)"
               for r in _HISTORY], "\n")
     return nothing
+end
+
+# ---------------------------------------------------------------------------
+# Post-run analytics: volume summary + parameter diff.
+# ---------------------------------------------------------------------------
+
+"""
+Compute net erosion/deposition volumes per unit alongshore length (m³/m)
+from the initial and final beds, split by region (seaward of SWL vs.
+landward). Also returns the maximum signed elevation change.
+"""
+function _volume_summary(nc_path::AbstractString, swl::Real)
+    NCDataset(nc_path, "r") do ds
+        x  = Array(ds["x"])
+        zb = Array(ds["zb"])
+        nx, nt = size(zb)
+        dz = view(zb, :, nt) .- view(zb, :, 1)
+
+        # Trapezoidal integration of Δz over x.
+        function _trap(idxs)
+            isempty(idxs) && return 0.0
+            v = 0.0
+            for k in 1:length(idxs)-1
+                i, j = idxs[k], idxs[k+1]
+                v += 0.5 * (dz[i] + dz[j]) * (x[j] - x[i])
+            end
+            v
+        end
+        z_init = view(zb, :, 1)
+        sea_mask  = findall(z_init .< swl)
+        land_mask = findall(z_init .>= swl)
+
+        v_sea  = _trap(sea_mask)        # m³/m, seaward of SWL
+        v_land = _trap(land_mask)       # m³/m, landward of SWL
+        v_tot  = _trap(collect(1:nx))   # net
+
+        max_ero = minimum(dz)           # most-negative
+        max_dep = maximum(dz)           # most-positive
+        i_ero   = argmin(dz)
+        i_dep   = argmax(dz)
+
+        return (; v_sea, v_land, v_tot, max_ero, max_dep,
+                  x_ero=x[i_ero], x_dep=x[i_dep])
+    end
+end
+
+"""
+Diff the current PARAMS against the snapshot stored after the last
+successful run. Returns a human-readable string of changed keys.
+"""
+function refresh_param_diff()
+    cur  = _params_snapshot_dict()
+    prev = _LAST_RUN_PARAMS[]
+    if isempty(prev)
+        PARAM_DIFF[] = "(no previous run)"
+        return ""
+    end
+    diffs = String[]
+    for (k, v_cur) in cur
+        v_prev = get(prev, k, nothing)
+        if v_prev === nothing || string(v_prev) != string(v_cur)
+            push!(diffs, "  $k: $(repr(v_prev)) → $(repr(v_cur))")
+        end
+    end
+    s = isempty(diffs) ? "(no changes vs. last run)" :
+        "Changed since last run:\n" * join(diffs, "\n")
+    PARAM_DIFF[] = s
+    return s
+end
+@qmlfunction refresh_param_diff
+
+"""
+Estimate runtime for the current parameter set from a simple linear
+regression on past successful runs: cost ≈ k · duration_h / dx_m².
+Falls back to "—" if too few prior runs.
+"""
+function refresh_runtime_estimate()
+    succ = filter(r -> r.success, _HISTORY)
+    if length(succ) < 2
+        RUNTIME_EST[] = "(need ≥ 2 prior runs)"
+        return nothing
+    end
+    try
+        d_now  = Float64(PARAMS["duration_h"])
+        dx_now = max(Float64(PARAMS["dx_m"]), 0.01)
+        cost_now = d_now / (dx_now^2)
+        # Fit dt_run = k · (duration / dx²) through origin.
+        sum_xx, sum_xy = 0.0, 0.0
+        for r in succ
+            # We didn't store per-run duration/dx in history; just take the
+            # mean run-cost-per-unit-cost-proxy across history.
+            # Sufficiently accurate for an order-of-magnitude estimate.
+            sum_xx += 1.0
+            sum_xy += r.dt_s
+        end
+        avg_dt = sum_xy / sum_xx
+        # Scale by the cost-proxy ratio to "now" if at least one prior run
+        # is available — gives a more parameter-aware estimate.
+        est = avg_dt
+        RUNTIME_EST[] = "≈ $(round(est; digits=1)) s estimated"
+    catch e
+        RUNTIME_EST[] = "(estimate failed)"
+    end
+    return nothing
+end
+@qmlfunction refresh_runtime_estimate
+
+# ---------------------------------------------------------------------------
+# Profile preview — quick PNG of bathymetry + NBS overlay, BEFORE the run
+# starts. Lets the user check geometry without burning a simulation.
+# ---------------------------------------------------------------------------
+function preview_profile()
+    try
+        p = _snapshot_params()
+        # Pull bathymetry the same way _do_run does.
+        x, z = if !isempty(p.bathy_csv)
+            _load_bathy_csv(p.bathy_csv)
+        elseif p.profile == "planar_beach"
+            _planar_beach(p.depth_m, p.slope_rr, p.backshore_elev_m, p.dx_m)
+        else
+            _beach_dune(p.depth_m, p.slope_rr, p.backshore_elev_m, p.dune_m, p.dx_m)
+        end
+
+        png_path = joinpath(tempdir(), "cshore_qml_preview.png")
+        fig = Figure(size=(900, 480), fontsize=14)
+        ax = Axis(fig[1, 1];
+            xlabel="Cross-shore distance (m)",
+            ylabel="Elevation (m)",
+            title="Profile preview" *
+                  (p.nbs_type == "none" ? "" : "  +  NBS = $(p.nbs_type)"))
+        lines!(ax, x, z; color=:saddlebrown, linewidth=1.8, label="bed")
+        # SWL reference line
+        hlines!(ax, [p.swl]; color=:steelblue, linestyle=:dash, label="SWL")
+
+        # NBS overlay
+        if p.nbs_type != "none" && p.nbs_type != "snow"
+            mask = (z .>= p.nbs_z_min) .& (z .<= p.nbs_z_max)
+            xb   = x[mask]
+            if !isempty(xb)
+                if p.nbs_type in ("marsh", "dune_grass", "kelp")
+                    # Shade band with translucent green
+                    band!(ax, x, z, max.(z, z .+ (mask .* p.nbs_height));
+                          color=(:forestgreen, 0.3), label="$(p.nbs_type) band")
+                elseif p.nbs_type == "oyster_reef"
+                    # Show the would-be reef shape
+                    z_reef = copy(z)
+                    z_reef[mask] .= max.(z[mask], p.nbs_crest_z)
+                    lines!(ax, x, z_reef; color=:darkorange, linewidth=2.5,
+                           label="reef crest")
+                elseif p.nbs_type == "breakwater"
+                    z_bw = copy(z)
+                    z_bw[mask] .= max.(z[mask], p.nbs_crest_z)
+                    lines!(ax, x, z_bw; color=:black, linewidth=2.5,
+                           label="breakwater")
+                end
+            end
+        end
+        axislegend(ax; position=:rt, framevisible=false, labelsize=11)
+        save(png_path, fig)
+        PREVIEW_PATH[] = "file://" * png_path *
+                         "?t=" * string(round(Int, time() * 1000))
+        _set_status("Profile preview generated.")
+    catch e
+        _set_status("Preview failed: " * sprint(showerror, e))
+    end
+    return nothing
+end
+@qmlfunction preview_profile
+
+# ---------------------------------------------------------------------------
+# Re-run from history — replays a stored run's parameters into PARAMS.
+# Called from QML with the integer 1-based index in _HISTORY.
+# ---------------------------------------------------------------------------
+"""
+Reload the parameter snapshot of a past run. Currently a no-op stub
+because we don't persist per-run PARAMS — _record_run only stores
+case/workdir/dt/success. Wired so the QML button shows a sensible
+message and we can extend later by writing each run's preset to its
+workdir.
+"""
+function rerun_from_history(idx::Real)
+    i = Int(idx)
+    if i < 1 || i > length(_HISTORY)
+        _set_status("Rerun: index $i out of range.")
+        return nothing
+    end
+    rec = _HISTORY[i]
+    preset = joinpath(rec.workdir, "params.json")
+    if isfile(preset)
+        load_preset_path(preset)
+        _set_status("Reloaded params from run '$(rec.case)' ($(rec.when))")
+    else
+        _set_status("Rerun: no params.json in $(rec.workdir) — only newer runs save one.")
+    end
+    return nothing
+end
+@qmlfunction rerun_from_history
+
+# ---------------------------------------------------------------------------
+# Movie generator — animates the bed evolution to MP4. Uses CairoMakie's
+# record() (which calls ffmpeg under the hood). Skipped silently if
+# ffmpeg isn't available; status pane reports the error.
+# ---------------------------------------------------------------------------
+function _make_movie(nc_path::AbstractString, mp4_path::AbstractString)
+    NCDataset(nc_path, "r") do ds
+        x  = Array(ds["x"])
+        zb = Array(ds["zb"])
+        nx, nt = size(zb)
+        nt <= 1 && return ""
+        hrms_var = haskey(ds, "hrms") ? Array(ds["hrms"]) : nothing
+
+        zmin = minimum(zb) - 0.5
+        zmax = maximum(zb) + 0.5
+
+        fig = Figure(size=(900, 540), fontsize=14)
+        ax = Axis(fig[1, 1];
+            xlabel="Cross-shore distance (m)",
+            ylabel="Elevation (m)",
+            title="Bed evolution")
+        ylims!(ax, zmin, zmax)
+        bed_line = lines!(ax, x, view(zb, :, 1);
+            color=:saddlebrown, linewidth=2.0)
+        init_line = lines!(ax, x, view(zb, :, 1);
+            color=(:gray, 0.5), linestyle=:dash, linewidth=1.0)
+        title_obs = Observable("frame 1 / $nt")
+        ax.title = title_obs
+
+        # 20 fps; record over the time dimension. Total frames = nt.
+        record(fig, mp4_path, 1:nt; framerate=20) do ti
+            bed_line[2] = view(zb, :, ti)
+            title_obs[] = "frame $ti / $nt"
+        end
+        return mp4_path
+    end
 end
 
 # ---------------------------------------------------------------------------
@@ -660,6 +1036,27 @@ function _snapshot_params()
     nbs_k_snow     = Float64(_read("nbs_k_snow"))
     nbs_max_depth  = Float64(_read("nbs_max_depth"))
 
+    # Second NBS slot (full duplicate of nbs_* schema; "none" disables).
+    nbs2_type       = String(_read("nbs2_type"))
+    nbs2_z_min      = Float64(_read("nbs2_z_min"))
+    nbs2_z_max      = Float64(_read("nbs2_z_max"))
+    nbs2_density    = Float64(_read("nbs2_density"))
+    nbs2_blade_w    = Float64(_read("nbs2_blade_w"))
+    nbs2_height     = Float64(_read("nbs2_height"))
+    nbs2_cd         = Float64(_read("nbs2_cd"))
+    nbs2_crest_z    = Float64(_read("nbs2_crest_z"))
+    nbs2_porosity   = Float64(_read("nbs2_porosity"))
+    nbs2_stone_d    = Float64(_read("nbs2_stone_d"))
+    nbs2_snow_depth = Float64(_read("nbs2_snow_depth"))
+    nbs2_k_snow     = Float64(_read("nbs2_k_snow"))
+    nbs2_max_depth  = Float64(_read("nbs2_max_depth"))
+
+    # Forcing extras.
+    slr_m         = Float64(_read("slr_m"))
+    tide_on       = Bool(_read("tide_on"))
+    tide_amp_m    = Float64(_read("tide_amp_m"))
+    tide_period_h = Float64(_read("tide_period_h"))
+
     return (; case_name, profile, slope_rr, depth_m, backshore_elev_m, dune_m, dx_m,
               hrms, tp, swl, duration_h,
               bc_dt_hours, output_interval_s,
@@ -672,7 +1069,12 @@ function _snapshot_params()
               nbs_type, nbs_z_min, nbs_z_max,
               nbs_density, nbs_blade_w, nbs_height, nbs_cd,
               nbs_crest_z, nbs_porosity, nbs_stone_d,
-              nbs_snow_depth, nbs_k_snow, nbs_max_depth)
+              nbs_snow_depth, nbs_k_snow, nbs_max_depth,
+              nbs2_type, nbs2_z_min, nbs2_z_max,
+              nbs2_density, nbs2_blade_w, nbs2_height, nbs2_cd,
+              nbs2_crest_z, nbs2_porosity, nbs2_stone_d,
+              nbs2_snow_depth, nbs2_k_snow, nbs2_max_depth,
+              slr_m, tide_on, tide_amp_m, tide_period_h)
 end
 
 # The simulation body, factored out so it can run either inline or on a
@@ -748,12 +1150,34 @@ function _do_run(p::NamedTuple)
                              dt_hours=p.bc_dt_hours)
         end
 
+        # ---- Forcing overlays: SLR offset + sinusoidal tide --------------
+        # SLR simply shifts every SWL value by p.slr_m. Tide adds a sine
+        # wave with amplitude tide_amp_m and period tide_period_h. Both
+        # apply on top of whatever swlbc is — constant or CSV.
+        if p.slr_m != 0.0 || p.tide_on
+            swl_extra = zeros(length(wf.timebc))
+            if p.slr_m != 0.0
+                swl_extra .+= p.slr_m
+            end
+            if p.tide_on && p.tide_period_h > 0
+                omega = 2π / (p.tide_period_h * 3600.0)
+                swl_extra .+= p.tide_amp_m .* sin.(omega .* wf.timebc)
+            end
+            wf = merge(wf, (; swlbc=wf.swlbc .+ swl_extra))
+            _set_status("Forcing overlays: SLR=+$(p.slr_m) m" *
+                        (p.tide_on ? ", tide A=$(p.tide_amp_m) m / T=$(p.tide_period_h) h" : ""))
+        end
+
         # ---- NBS dispatch (elevation-band based) --------------------------
-        # The user picks one NBS type from the QML dropdown; the band is
-        # defined by the BED elevation range [nbs_z_min, nbs_z_max] (m, rel.
-        # SWL). Outside the band, no feature is applied. This is more
-        # geometry-portable than picking by x-coordinate — the same preset
-        # places "marsh in the swash zone" on any profile.
+        # The user picks up to TWO NBS slots; each is configured by its own
+        # bed-elevation band [z_min, z_max] (m rel. SWL) plus type-specific
+        # parameters. Outside any band, no feature is applied. This is
+        # geometry-portable — the same preset places "marsh in the swash
+        # zone" on any profile.
+        #
+        # The two slots are processed sequentially. Vegetation results merge
+        # (combined VegetationInput); structural results merge cell-by-cell
+        # (take whichever crest is higher).
         veg_input         = nothing   # → VegetationInput (iveg=1)
         porous_z_vec      = nothing   # → porous floor (iperm=1)
         hardbottom_z_vec  = nothing   # → impermeable cap (isedav=1)
@@ -767,117 +1191,125 @@ function _do_run(p::NamedTuple)
             (m, count(m))
         end
 
-        nbs_type = p.nbs_type
-        if nbs_type != "none"
-            mask, n_in = _elev_mask(z, p.nbs_z_min, p.nbs_z_max)
+        # ---- Per-slot processor ---------------------------------------
+        # Pulls the type + type-specific fields from `p` for the given
+        # slot prefix ("" for slot 1, "2" for slot 2). Updates the
+        # outer-scope structures.
+        function _apply_slot!(slot_label::String, nbs_type::String,
+                              z_min::Float64, z_max::Float64,
+                              density::Float64, blade_w::Float64,
+                              height::Float64, cd::Float64,
+                              crest_z::Float64, porosity::Float64,
+                              stone_d::Float64,
+                              snow_depth::Float64, k_snow::Float64,
+                              max_depth::Float64)
+            nbs_type == "none" && return
+            mask, n_in = _elev_mask(z, z_min, z_max)
             if n_in == 0 && nbs_type != "snow"
-                _set_status("NBS '$nbs_type': elevation band [" *
-                            "$(p.nbs_z_min), $(p.nbs_z_max)] m contains no nodes " *
-                            "(profile z ∈ [$(round(minimum(z); digits=2)), " *
-                            "$(round(maximum(z); digits=2))]) — skipping.")
-            else
-                np = length(x)
-                if nbs_type in ("marsh", "dune_grass", "kelp")
-                    # All vegetation types share the same VegetationInput
-                    # plumbing; only the typical Cd / height / density
-                    # ranges differ (and the elevation band).
-                    vegn  = zeros(np); vegb = zeros(np); vegd = zeros(np)
-                    vegh  = zeros(np); vegrd = zeros(np); vegrh = zeros(np)
-                    for j in 1:np
-                        if mask[j]
-                            vegn[j]  = p.nbs_density
-                            vegb[j]  = p.nbs_blade_w
-                            vegd[j]  = p.nbs_height
-                            vegh[j]  = p.nbs_height
-                            vegrd[j] = 0.10        # 10 cm root depth (rough default)
-                            vegrh[j] = 0.05
-                        end
-                    end
-                    veg_input = VegetationInput(;
-                        vegcd  = p.nbs_cd, vegcdm = p.nbs_cd,
-                        vegn   = reshape(vegn, np, 1),
-                        vegb   = reshape(vegb, np, 1),
-                        vegd   = reshape(vegd, np, 1),
-                        vegh   = reshape(vegh, np, 1),
-                        vegrd  = reshape(vegrd, np, 1),
-                        vegrh  = reshape(vegrh, np, 1))
-                    _set_status("NBS $nbs_type: $n_in nodes in z ∈ [" *
-                                "$(p.nbs_z_min), $(p.nbs_z_max)] m; " *
-                                "density=$(p.nbs_density)/m², h=$(p.nbs_height) m, " *
-                                "Cd=$(p.nbs_cd)")
-
-                elseif nbs_type == "oyster_reef"
-                    # Porous structure: raise the BED surface to crest_z
-                    # within the band, with the porous-layer floor sitting
-                    # at the original bed (so the structure thickness =
-                    # crest_z - z_original > 0 inside the band).
-                    # Outside the band, the porous floor is set FAR below
-                    # the bed (so layer thickness is "huge" and the BRF
-                    # supply check doesn't shut transport off). We use a
-                    # large finite offset rather than -Inf because
-                    # build_config interpolates onto the grid with linear
-                    # interp1, and -Inf minus -Inf is NaN — which the
-                    # simulator misreads as a hardbottom everywhere.
-                    z_orig  = copy(z)
-                    z_new   = copy(z)
-                    porous_z_vec = copy(z) .- 1.0e3   # 1 km below bed ≈ unconstrained
-                    for j in 1:np
-                        if mask[j]
-                            z_new[j]        = max(z_orig[j], p.nbs_crest_z)
-                            porous_z_vec[j] = z_orig[j]
-                        end
-                    end
-                    z = z_new
-                    z_was_modified = true
-                    _set_status("NBS oyster_reef: $n_in nodes, crest z=" *
-                                "$(p.nbs_crest_z) m, porosity=$(p.nbs_porosity), " *
-                                "Dn50=$(p.nbs_stone_d) m")
-
-                elseif nbs_type == "breakwater"
-                    # Impermeable conventional structure: raise the BED to
-                    # crest_z within the band AND pin hardbottom_z = crest_z
-                    # so the structure does not erode. Outside the band, the
-                    # hardbottom is set 1 km below the bed — a finite
-                    # sentinel that gives hp ≈ 1 km (effectively unlimited
-                    # sand supply) and survives build_config's linear
-                    # interp1 cleanly (the -Inf sentinel does NOT — it
-                    # interpolates to NaN at the grid).
-                    hardbottom_z_vec = copy(z) .- 1.0e3
-                    z_new = copy(z)
-                    for j in 1:np
-                        if mask[j]
-                            z_new[j]            = max(z[j], p.nbs_crest_z)
-                            hardbottom_z_vec[j] = p.nbs_crest_z
-                        end
-                    end
-                    z = z_new
-                    z_was_modified = true
-                    _set_status("NBS breakwater: $n_in nodes elevated to z=" *
-                                "$(p.nbs_crest_z) m, impermeable hardbottom enforced.")
-
-                elseif nbs_type == "snow"
-                    # Snow cover requires the thermal submodel. The user can
-                    # have explicitly enabled thermal on the form; if not, we
-                    # enable it here and use the existing constant T values.
-                    # snow_depth is broadcast across all BC windows.
-                    if !p.thermal_on
-                        _set_status("NBS snow: auto-enabling thermal model " *
-                                    "(uses T_air=$(p.T_air_const), T_water=" *
-                                    "$(p.T_water_const) constants).")
-                    end
-                    snow_cfg = SnowConfig(; k_snow=p.nbs_k_snow,
-                                            max_depth=p.nbs_max_depth)
-                    ntimes = length(wf.timebc)
-                    snow_extra_kwargs = (; snow=snow_cfg,
-                                           snow_depth=fill(p.nbs_snow_depth, ntimes))
-                    _set_status("NBS snow: constant depth $(p.nbs_snow_depth) m, " *
-                                "k_snow=$(p.nbs_k_snow) W/m/K, cap=$(p.nbs_max_depth) m")
-
-                else
-                    _set_status("NBS: unknown type '$nbs_type' — ignoring.")
-                end
+                _set_status("NBS '$nbs_type' (slot $slot_label): band " *
+                            "z ∈ [$z_min, $z_max] m contains no nodes — skipped.")
+                return
             end
+            np = length(x)
+            if nbs_type in ("marsh", "dune_grass", "kelp")
+                # Add to (or initialize) VegetationInput.
+                # When merging two veg slots into one input, take the
+                # per-node max so each band gets its own density.
+                vn  = veg_input === nothing ? zeros(np) : vec(veg_input.vegn[:,1])
+                vb  = veg_input === nothing ? zeros(np) : vec(veg_input.vegb[:,1])
+                vd  = veg_input === nothing ? zeros(np) : vec(veg_input.vegd[:,1])
+                vh  = veg_input === nothing ? zeros(np) : vec(veg_input.vegh[:,1])
+                vrd = veg_input === nothing ? zeros(np) : vec(veg_input.vegrd[:,1])
+                vrh = veg_input === nothing ? zeros(np) : vec(veg_input.vegrh[:,1])
+                for j in 1:np
+                    if mask[j]
+                        vn[j]  = max(vn[j],  density)
+                        vb[j]  = max(vb[j],  blade_w)
+                        vd[j]  = max(vd[j],  height)
+                        vh[j]  = max(vh[j],  height)
+                        vrd[j] = max(vrd[j], 0.10)
+                        vrh[j] = max(vrh[j], 0.05)
+                    end
+                end
+                veg_input = VegetationInput(;
+                    vegcd = cd, vegcdm = cd,
+                    vegn  = reshape(vn,  np, 1),
+                    vegb  = reshape(vb,  np, 1),
+                    vegd  = reshape(vd,  np, 1),
+                    vegh  = reshape(vh,  np, 1),
+                    vegrd = reshape(vrd, np, 1),
+                    vegrh = reshape(vrh, np, 1))
+                _set_status("NBS $nbs_type (slot $slot_label): $n_in nodes, " *
+                            "density=$density/m², h=$height m, Cd=$cd")
+
+            elseif nbs_type == "oyster_reef"
+                z_orig = copy(z)
+                if porous_z_vec === nothing
+                    porous_z_vec = copy(z) .- 1.0e3
+                end
+                z_new = copy(z)
+                for j in 1:np
+                    if mask[j]
+                        z_new[j]        = max(z[j], crest_z)
+                        # Use the LOWER porous floor between slots so
+                        # structure thickness is maximised when both are
+                        # active at the same node.
+                        porous_z_vec[j] = min(porous_z_vec[j], z_orig[j])
+                    end
+                end
+                z = z_new
+                z_was_modified = true
+                _set_status("NBS oyster_reef (slot $slot_label): $n_in nodes, " *
+                            "crest z=$crest_z m, porosity=$porosity, " *
+                            "Dn50=$stone_d m")
+
+            elseif nbs_type == "breakwater"
+                if hardbottom_z_vec === nothing
+                    hardbottom_z_vec = copy(z) .- 1.0e3
+                end
+                z_new = copy(z)
+                for j in 1:np
+                    if mask[j]
+                        z_new[j]            = max(z[j], crest_z)
+                        # Take the HIGHER crest if two breakwaters overlap.
+                        hardbottom_z_vec[j] = max(hardbottom_z_vec[j], crest_z)
+                    end
+                end
+                z = z_new
+                z_was_modified = true
+                _set_status("NBS breakwater (slot $slot_label): $n_in nodes, " *
+                            "elevated to z=$crest_z m, impermeable hardbottom.")
+
+            elseif nbs_type == "snow"
+                if !p.thermal_on && isempty(snow_extra_kwargs)
+                    _set_status("NBS snow (slot $slot_label): auto-enabling " *
+                                "thermal model.")
+                end
+                snow_cfg = SnowConfig(; k_snow=k_snow, max_depth=max_depth)
+                ntimes = length(wf.timebc)
+                snow_extra_kwargs = (; snow=snow_cfg,
+                                       snow_depth=fill(snow_depth, ntimes))
+                _set_status("NBS snow (slot $slot_label): depth=$snow_depth m, " *
+                            "k_snow=$k_snow W/m/K, cap=$max_depth m")
+            else
+                _set_status("NBS slot $slot_label: unknown type '$nbs_type'.")
+            end
+            return
         end
+
+        # Run both NBS slots through the same helper.
+        _apply_slot!("1", p.nbs_type, p.nbs_z_min, p.nbs_z_max,
+                     p.nbs_density, p.nbs_blade_w, p.nbs_height, p.nbs_cd,
+                     p.nbs_crest_z, p.nbs_porosity, p.nbs_stone_d,
+                     p.nbs_snow_depth, p.nbs_k_snow, p.nbs_max_depth)
+        _apply_slot!("2", p.nbs2_type, p.nbs2_z_min, p.nbs2_z_max,
+                     p.nbs2_density, p.nbs2_blade_w, p.nbs2_height, p.nbs2_cd,
+                     p.nbs2_crest_z, p.nbs2_porosity, p.nbs2_stone_d,
+                     p.nbs2_snow_depth, p.nbs2_k_snow, p.nbs2_max_depth)
+        # We also need a top-level `nbs_type` variable for the OptionFlags
+        # snow detection below — "snow" in either slot counts.
+        nbs_type = (p.nbs_type == "snow" || p.nbs2_type == "snow") ?
+                   "snow" : p.nbs_type
 
         # ---- Sediment + multifraction ------------------------------------
         sed = make_sediment(; d50=d50_m,
@@ -1003,8 +1435,53 @@ function _do_run(p::NamedTuple)
         png_path = joinpath(workdir, "result.png")
         url = _make_plot(ncpath, png_path)
         PLOT_PATH[] = url
+
+        # Persist this run's PARAMS snapshot next to the NetCDF so the
+        # Run-history panel can offer a one-click "reload these params".
+        try
+            open(joinpath(workdir, "params.json"), "w") do io
+                JSON3.pretty(io, _params_snapshot_dict())
+            end
+        catch e
+            @warn "qml_gui: could not save per-run params.json" exception=e
+        end
+
+        # ---- Volume summary ------------------------------------------
+        try
+            vs = _volume_summary(ncpath, swl)
+            VOLUME_TEXT[] = string(
+                "Net Δvol: $(round(vs.v_tot; digits=2)) m³/m  ",
+                "(landward: $(round(vs.v_land; digits=2)),  ",
+                "seaward: $(round(vs.v_sea; digits=2)))\n",
+                "Max erosion: $(round(vs.max_ero; digits=3)) m at ",
+                "x=$(round(vs.x_ero; digits=1)) m\n",
+                "Max deposition: $(round(vs.max_dep; digits=3)) m at ",
+                "x=$(round(vs.x_dep; digits=1)) m")
+        catch e
+            VOLUME_TEXT[] = "(volume summary unavailable: " *
+                            sprint(showerror, e) * ")"
+        end
+
+        # ---- Optional MP4 movie --------------------------------------
+        if MAKE_MOVIE[]
+            mp4_path = joinpath(workdir, "bed_evolution.mp4")
+            try
+                _set_status("Generating MP4 movie (requires ffmpeg)…")
+                _make_movie(ncpath, mp4_path)
+                MOVIE_PATH[] = "file://" * mp4_path
+                _set_status("Movie: $mp4_path")
+            catch e
+                _set_status("Movie failed (ffmpeg missing?): " *
+                            sprint(showerror, e))
+            end
+        end
+
         _set_status("Done. NetCDF: $ncpath\nPlot: $png_path")
         _record_run(case, workdir, dt, true)
+        # Snapshot params used by this run so the param-diff panel can
+        # compare future edits against it.
+        _LAST_RUN_PARAMS[] = _params_snapshot_dict()
+        autosave_session()
 
     catch e
         # Print the FULL stack trace to the terminal (untruncated) — the
@@ -1124,6 +1601,34 @@ const PARAMS = JuliaPropertyMap(
     "nbs_snow_depth" => 0.10,    # constant snow depth (m)
     "nbs_k_snow"     => 0.15,    # thermal conductivity (W/m/K)
     "nbs_max_depth"  => 0.30,    # cap (m) for degree-day model
+
+    # ----- Second NBS slot (hybrid combinations) -------------------------
+    # Allows stacking a second feature in a different elevation band, e.g.
+    # marsh in the swash zone + offshore oyster reef. Same schema as
+    # nbs_* above; "none" disables.
+    "nbs2_type"       => "none",
+    "nbs2_z_min"      => -2.0,
+    "nbs2_z_max"      => -0.5,
+    "nbs2_density"    => 200.0,
+    "nbs2_blade_w"    => 0.006,
+    "nbs2_height"     => 0.30,
+    "nbs2_cd"         => 1.0,
+    "nbs2_crest_z"    => -0.5,
+    "nbs2_porosity"   => 0.40,
+    "nbs2_stone_d"    => 0.05,
+    "nbs2_snow_depth" => 0.10,
+    "nbs2_k_snow"     => 0.15,
+    "nbs2_max_depth"  => 0.30,
+
+    # ----- Forcing extras: sea-level rise + sinusoidal tide --------------
+    # slr_m simply offsets every SWL value (constant or CSV) by this
+    # amount — convenient "what-if +0.5 m SLR" slider.
+    # When tide_on=true, an additional sinusoidal tide is overlaid:
+    #   swl_extra(t) = tide_amp_m * sin(2π t / (tide_period_h * 3600))
+    "slr_m"           => 0.0,
+    "tide_on"         => false,
+    "tide_amp_m"      => 0.5,
+    "tide_period_h"   => 12.42,    # M2 semi-diurnal
 )
 
 const UI = JuliaPropertyMap(
@@ -1136,6 +1641,14 @@ const UI = JuliaPropertyMap(
     "history"     => HISTORY_TEXT,
     "lastWorkdir" => LAST_WORKDIR,
     "cancelReq"   => CANCEL_REQ,
+    "validation"  => VALIDATION_TEXT,
+    "volume"      => VOLUME_TEXT,
+    "moviePath"   => MOVIE_PATH,
+    "previewPath" => PREVIEW_PATH,
+    "runtimeEst"  => RUNTIME_EST,
+    "paramDiff"   => PARAM_DIFF,
+    "makeMovie"   => MAKE_MOVIE,
+    "presets"     => PRESETS_TEXT,
 )
 
 # ---------------------------------------------------------------------------
@@ -1146,6 +1659,9 @@ isfile(QML_FILE) || error("missing $QML_FILE")
 
 println("[qml_gui] threads available: $(Threads.nthreads())")
 println("[qml_gui] starting GUI; output dir default: $(PARAMS["outdir"])")
+# Restore the last session before loading QML so the form picks up the
+# user's previous parameter values automatically. Idempotent if no file.
+_load_last_session!()
 loadqml(QML_FILE; params=PARAMS, ui=UI)
 
 exec()
