@@ -227,30 +227,39 @@ src/                            # simulation core
 ├── driver.jl                   # run_simulation!, step_bc_window!
 ├── bmi.jl                      # BMI v2.0 wrapper for coupling frameworks
 ├── presets.jl                  # convenience constructors for common cases
-├── provenance.jl               # per-step provenance tracker (audit trail)
 ├── data.jl                     # NDBC / NOAA fetcher stubs (impl in ext/)
 ├── plotting.jl                 # plot helper stubs (impl in ext/)
 │
-├── physics/
+├── hydrodynamics/
 │   ├── waves.jl                # wave transformation (energy, action balance)
 │   ├── hydro.jl                # hydrodynamic helpers (continuity, momentum)
 │   ├── wetdry.jl               # PWET, swash-zone depth, runup statistics
 │   ├── infragravity.jl         # infragravity wave (25–300 s) reconstruction
-│   ├── overtopping.jl          # crest overtopping + landward transmission
-│   ├── erosion.jl              # cliff / bluff erosion modes
-│   ├── porous.jl               # porous-flow discharge velocities + flux
-│   ├── groundwater.jl          # Psamathe-port unconfined aquifer + tidal lag
-│   ├── vegetation.jl           # vegetation drag (IVEG = 1,2,3 modes)
-│   ├── aeolian.jl              # Kawamura wind transport + fetch limitation
-│   ├── wind_shear.jl           # spatially-varying friction velocity over bedforms
-│   ├── diffusion.jl            # slope-dependent, thermally-gated hillslope diffusion
-│   └── utilities.jl            # pure utility routines ported from CSHORE_USACE
+│   └── overtopping.jl          # crest overtopping + landward transmission
 │
 ├── sediment/
 │   ├── transport.jl            # CSHORE / MPM / SvR / Bailard transport kernels
 │   ├── exner.jl                # bed-elevation update + ADJUST volume corrections
 │   ├── composition.jl          # Aeolis-style rolling-stack multifraction bookkeeping
-│   └── fractions.jl            # per-fraction Shields, settling, threshold parameters
+│   ├── fractions.jl            # per-fraction Shields, settling, threshold parameters
+│   ├── erosion.jl              # cliff / bluff erosion modes
+│   ├── diffusion.jl            # slope-dependent, thermally-gated hillslope diffusion
+│   └── avalanche.jl            # underwater angle-of-repose enforcement
+│
+├── aeolian/
+│   ├── aeolian.jl              # Kawamura wind transport + fetch limitation
+│   └── wind_shear.jl           # spatially-varying friction velocity over bedforms
+│
+├── groundwater/
+│   ├── groundwater.jl          # Psamathe-port unconfined aquifer + tidal lag
+│   └── porous.jl               # porous-flow discharge velocities + flux
+│
+├── vegetation/
+│   └── vegetation.jl           # vegetation drag (IVEG = 1,2,3 modes)
+│
+├── utils/
+│   ├── utilities.jl            # pure utility routines ported from CSHORE_USACE
+│   └── provenance.jl           # per-step provenance tracker (audit trail)
 │
 ├── thermal/
 │   └── thermal.jl              # 1D permafrost / active-layer Fourier heat eqn,

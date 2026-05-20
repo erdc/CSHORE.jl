@@ -1110,7 +1110,7 @@ Imposed alongshore-current forcing for ICURRENT=1. The user prescribes a target
 longshore current speed `vbc` (m/s) at the offshore boundary as a time series,
 and the model back-calculates the alongshore water-surface gradient `DETADY`
 that produces it via analytical inversion of the longshore-momentum balance
-(see `gby_from_vsigt` in `physics/waves.jl`).
+(see `gby_from_vsigt` in `hydrodynamics/waves.jl`).
 
 This is the inverse of ITIDE=1: instead of "give me detady, get back V", you
 give it "I want V, what detady is required?". Useful when the ambient ocean

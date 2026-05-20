@@ -36,31 +36,37 @@ include("config.jl")
 include("state.jl")
 
 # Pure utilities (integration, smoothing, interpolation)
-include("physics/utilities.jl")
+include("utils/utilities.jl")
 
-# Physics kernels
-include("physics/waves.jl")           # wave transformation, breaking, dispersion
-include("physics/hydro.jl")           # wave-averaged hydrodynamics, roller
-include("physics/wetdry.jl")          # wet/dry front, swash probability
-include("physics/porous.jl")          # porous bed flow
-include("physics/vegetation.jl")      # vegetation drag and wave dissipation
-include("physics/overtopping.jl")     # overtopping flux, runup, wave transmission
-include("physics/erosion.jl")         # grassed dike erosion + sand-over-clay
-include("physics/diffusion.jl")       # hillslope diffusion (non-wave mass wasting)
-include("physics/avalanche.jl")       # underwater angle-of-repose enforcement
-include("physics/wind_shear.jl")      # Kroy shear perturbation over topography + lee mask
-include("physics/aeolian.jl")         # wind-driven sediment transport (DRT-style)
-include("physics/infragravity.jl")   # infragravity wave energy (IgConfig)
-include("physics/groundwater.jl")   # beach groundwater + surface moisture (GroundwaterConfig)
+# Hydrodynamics — waves, currents, swash, overtopping
+include("hydrodynamics/waves.jl")           # wave transformation, breaking, dispersion
+include("hydrodynamics/hydro.jl")           # wave-averaged hydrodynamics, roller
+include("hydrodynamics/wetdry.jl")          # wet/dry front, swash probability
+include("hydrodynamics/overtopping.jl")     # overtopping flux, runup, wave transmission
+include("hydrodynamics/infragravity.jl")    # infragravity wave energy (IgConfig)
 
-# Sediment + morphology
-include("sediment/fractions.jl")      # fall velocity, critical Shields, hiding/exposure
-include("sediment/composition.jl")    # bed layer mass tracking, grain sorting
-include("sediment/transport.jl")      # sediment transport per fraction
-include("sediment/exner.jl")          # Exner equation + limiter
+# Vegetation (wave/flow drag)
+include("vegetation/vegetation.jl")         # vegetation drag and wave dissipation
+
+# Groundwater + porous flow
+include("groundwater/porous.jl")            # porous bed flow
+include("groundwater/groundwater.jl")       # beach groundwater + surface moisture (GroundwaterConfig)
+
+# Aeolian (wind-driven) transport
+include("aeolian/wind_shear.jl")            # Kroy shear perturbation over topography + lee mask
+include("aeolian/aeolian.jl")               # wind-driven sediment transport (DRT-style)
+
+# Sediment + morphology (bed evolution lives here)
+include("sediment/fractions.jl")            # fall velocity, critical Shields, hiding/exposure
+include("sediment/composition.jl")          # bed layer mass tracking, grain sorting
+include("sediment/transport.jl")            # sediment transport per fraction
+include("sediment/exner.jl")                # Exner equation + limiter
+include("sediment/erosion.jl")              # grassed dike erosion + sand-over-clay
+include("sediment/diffusion.jl")            # hillslope diffusion (non-wave mass wasting)
+include("sediment/avalanche.jl")            # underwater angle-of-repose enforcement
 
 # Provenance tracking (optional; included before driver.jl so driver can use types)
-include("provenance.jl")
+include("utils/provenance.jl")
 
 # Thermal / permafrost (optional — drives zb_hard via active-layer thickness)
 include("thermal/thermal.jl")
