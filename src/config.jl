@@ -1049,6 +1049,48 @@ Base.@kwdef struct DiffusionConfig
 end
 
 """
+    CohesiveSedimentConfig
+
+Minimal cohesive (mud) sediment configuration. A single suspended fraction
+with Partheniades-Krone erosion / deposition. Kernel implementation lives
+in `src/sediment/cohesive.jl`.
+
+# Fields
+- `settling_velocity::Float64`   — w_s (m/s). Constant floc settling.
+- `density::Float64`             — dry sediment density (kg/m³, default 2650).
+- `tau_ce::Float64`              — critical shear for erosion (Pa).
+- `tau_cd::Float64`              — critical shear for deposition (Pa). Must
+                                   satisfy `0 < tau_cd ≤ tau_ce` (the
+                                   no-net-change buffer band).
+- `M::Float64`                   — erosion rate constant (kg/m²/s).
+- `initial_bed_mass::Float64`    — kg/m² of mud per node at t=0. Uniform
+                                   fill; overwrite the state field for
+                                   spatial variation.
+- `rho_water::Float64`           — overlying water density (kg/m³, default
+                                   1025). Used to convert CSHORE's
+                                   normalized `tbxsta` (length units) to Pa.
+
+# Intentional v1 limitations
+- Single cohesive fraction (no floc-size dynamics)
+- Constant w_s (no hindered settling)
+- No bed consolidation (constant τ_ce)
+- No advection of suspended concentration
+- No feedback into `state.zb` (mass tracked in dedicated state vectors)
+
+Suitable for screening-level mud deposition / resuspension studies;
+not production estuarine modeling.
+"""
+Base.@kwdef struct CohesiveSedimentConfig
+    settling_velocity::Float64 = 0.5e-3
+    density::Float64           = 2650.0
+    tau_ce::Float64            = 0.15
+    tau_cd::Float64            = 0.06
+    M::Float64                 = 1e-4
+    initial_bed_mass::Float64  = 100.0
+    rho_water::Float64         = 1025.0
+end
+
+"""
     SnowConfig
 
 Simple snow insulation model. Snow accumulates when T_air < 0 and melts
@@ -1592,6 +1634,7 @@ Base.@kwdef struct CshoreConfig
     thermal_bc::Union{Nothing, ThermalBoundaryTimeSeries} = nothing
     snow::Union{Nothing, SnowConfig} = nothing
     diffusion::Union{Nothing, DiffusionConfig} = nothing
+    cohesive::Union{Nothing, CohesiveSedimentConfig} = nothing  # mud / cohesive sediment
     # Wave breaking / stability
     gamma::Float64 = 0.78         # breaker index (used as fallback when ruessink is off)
     # `gamma_method` selects how the local breaker index γ is computed:
