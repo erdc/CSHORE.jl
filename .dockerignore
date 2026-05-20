@@ -1,0 +1,49 @@
+# =============================================================================
+# .dockerignore — keep the build context small so `fly deploy` uploads in
+# seconds rather than minutes. Everything we DON'T need at runtime is
+# excluded. Trims a ~3 GB working tree down to ~30 MB on the wire.
+# =============================================================================
+
+# Version control
+.git
+.gitignore
+.gitattributes
+
+# Local test outputs
+runs/
+log/
+web_gui/public/result_*.png
+web_gui/public/test*.png
+web_gui/.secret_token
+
+# Pluto / tkinter / QML GUIs — web deploy doesn't need them
+gui/
+qml_gui/
+
+# Examples + tests
+examples/
+test/
+benchmarks/
+
+# PackageCompiler bundles (huge)
+compile/build/
+compile/CSHOREApp/
+
+# Doc-only artifacts
+docs/build/
+docs/site/
+*.pdf
+
+# Editor / OS junk
+.DS_Store
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+
+# Julia depot from local dev (rebuilt inside the container)
+.julia/
+
+# CI scratch
+.github/workflows/cache
