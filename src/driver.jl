@@ -376,6 +376,101 @@ One (itime, l) cell of the nested time loop:
 3. Recompute bed slope after bed updates so the next wave solve sees the
    current bathymetry.
 """
+function _locate_crest!(state::CshoreState, config::CshoreConfig, l::Int)
+    jmax_l = state.jmax[l]
+    rcrest = config.swash.rcrest
+    if !isempty(rcrest) && rcrest[min(l, length(rcrest))] > -1e10
+        # User-supplied crest elevation: first node at or above it.
+        rc = rcrest[min(l, length(rcrest))]
+        state.jcrest[l] = 1
+        @inbounds for j in 1:jmax_l
+            if state.zb[j, l] ≥ rc
+                state.jcrest[l] = j
+                break
+            end
+        end
+    else
+        # Auto-detect: highest point on the profile.
+        zmax = -Inf
+        state.jcrest[l] = jmax_l
+        @inbounds for j in 1:jmax_l
+            if state.zb[j, l] > zmax
+                zmax = state.zb[j, l]
+                state.jcrest[l] = j
+            end
+        end
+    end
+    return nothing
+end
+
+"""
+    _morphodynamic_substep!(state, config, l, t_window_end;
+                            prov_state=nothing, prov_cfg=nothing) -> iend::Bool
+
+One morphodynamic sub-step on line `l`: sediment transport → adaptive Δt →
+per-fraction mass balance + Hirano rebalance → hardbottom clamp →
+underwater avalanche → optional ICLAY/IVEG hooks. Returns `iend=true` when
+`compute_timestep!` signals the BC window has been reached.
+
+Assumes the hydrodynamic sub-step (wave transform + swash + IG + groundwater)
+has already run for the same `(state, l)`.
+"""
+function _morphodynamic_substep!(state::CshoreState, config::CshoreConfig,
+                                 l::Int, t_window_end::Float64;
+                                 prov_state::Union{ProvenanceState,Nothing}=nothing,
+                                 prov_cfg::Union{ProvenanceConfig,Nothing}=nothing)
+    # Aeolis-style virtual adaptive active layer + smoothing (replaces the
+    # earlier mix_top_layer! / per-fraction flux smoothing in sedtra!).
+    active_layer_fractions!(state, config, l)
+    smooth_active_composition!(state, config, l)
+
+    # Refresh per-fraction BRF supply tracker (sand-thickness-above-hardbottom).
+    _update_hp_from_hardbottom!(state, l)
+
+    sedtra!(state, config, l)
+
+    # Supply-factor (hardbottom / permafrost availability) applied to fluxes
+    # before the bed update; sets the flag asserted by compute_timestep!.
+    _apply_supply_factor!(state, config, l)
+    state.supply_factor_applied = true
+
+    # 1. Adaptive Δt + per-fraction pickup divergence
+    result = compute_timestep!(state, config, l, t_window_end)
+
+    # Provenance: snapshot surface-layer mass BEFORE the bed update.
+    jmax_l = state.jmax[l]
+    bed_mass_before = if prov_state !== nothing
+        copy(state.bed_mass[1:jmax_l, 1, :])
+    else
+        nothing
+    end
+
+    # 2. Per-fraction mass balance + Hirano active-layer rebalance + zb recompute.
+    # This is the ONLY function that mutates bed_mass / zb / delzb on a morpho step.
+    update_bed_composition!(state, config, l, result.delt)
+
+    if prov_state !== nothing && prov_cfg !== nothing && bed_mass_before !== nothing
+        step_provenance!(prov_state, prov_cfg, bed_mass_before, state, config, l)
+    end
+
+    # 3. Hardbottom clamp + underwater angle-of-repose avalanche.
+    apply_hardbottom_clamp!(state, config, l)
+    apply_underwater_avalanche!(state, config, l)
+
+    # 4. ICLAY=1: additive clay erosion below the sand layer when HP<D50.
+    if config.options.iclay == 1
+        eroson!(state, config, l; t_window_end=t_window_end)
+    end
+
+    # 5. Vegetation uprooting check (IVEG=1 or 3, IPROFL=1).
+    if config.options.iveg in (1, 3) && config.options.iprofl == 1
+        check_vegetation_uprooting!(state, config, l)
+    end
+
+    state.time += result.delt
+    return result.iend
+end
+
 function _run_line_step!(state::CshoreState, config::CshoreConfig,
                          wave::WaveParams, itime::Int, l::Int,
                          t_window_end::Float64;
@@ -392,34 +487,8 @@ function _run_line_step!(state::CshoreState, config::CshoreConfig,
 
     iover = config.options.iover
 
-    # Determine crest node (highest point on the profile).
-    # Always computed — wetdry! needs jcrest regardless of iover value.
-    # iover controls whether the overtopping flux qo is iterated to
-    # convergence (iover=1) or held fixed at zero for a single pass (iover=0).
-    let jmax_l = state.jmax[l]
-        if !isempty(config.swash.rcrest) &&
-           config.swash.rcrest[min(l, length(config.swash.rcrest))] > -1e10
-            # User-supplied crest elevation: find first node at or above it.
-            rc = config.swash.rcrest[min(l, length(config.swash.rcrest))]
-            state.jcrest[l] = 1
-            for j in 1:jmax_l
-                if state.zb[j, l] ≥ rc
-                    state.jcrest[l] = j
-                    break
-                end
-            end
-        else
-            # Auto-detect: highest point on the profile.
-            zmax = -Inf
-            state.jcrest[l] = jmax_l
-            for j in 1:jmax_l
-                if state.zb[j, l] > zmax
-                    zmax = state.zb[j, l]
-                    state.jcrest[l] = j
-                end
-            end
-        end
-    end
+    # Locate crest node on the current bathymetry. Always needed by wetdry!.
+    _locate_crest!(state, config, l)
 
     max_substeps = 100_000
     for _substep in 1:max_substeps
@@ -565,80 +634,8 @@ function _run_line_step!(state::CshoreState, config::CshoreConfig,
         end
 
         # --- Morphodynamic sub-step (Aeolis-style per-fraction update) ---
-        # Compute the virtual adaptive active-layer composition that
-        # sedtra! will read via state.active_frac. This is a Hirano-
-        # Ribberink style fractional blend of the top storage layers
-        # weighted by facDOD × Hrms. Then smooth the composition field
-        # to kill short-wavelength noise before it couples into the flux
-        # divergence. Replaces the earlier mix_top_layer! (which
-        # physically rewrote storage mass) and the per-fraction flux
-        # smoothing in sedtra! (Option A).
-        active_layer_fractions!(state, config, l)
-        smooth_active_composition!(state, config, l)
-
-        # Refresh the sand-thickness-above-hardbottom tracker that drives
-        # the per-fraction BRF supply limitation inside sedtra!'s kernel.
-        # Cells without a hardbottom constraint have `zb_hard = -Inf`, so
-        # `hp = +Inf` and BRF stays at 1 (no effect).
-        _update_hp_from_hardbottom!(state, l)
-
-        sedtra!(state, config, l)
-
-        # Apply the supply factor (hardbottom / permafrost availability limit)
-        # to the transport fluxes, just before the bed update. Set the flag
-        # that `compute_timestep!` asserts on entry.
-        _apply_supply_factor!(state, config, l)
-        state.supply_factor_applied = true
-
-        # 1. Compute adaptive dt + per-fraction pickup divergence
-        result = compute_timestep!(state, config, l, t_window_end)
-
-        # Provenance: snapshot surface-layer mass BEFORE the bed update so
-        # step_provenance! can compute the per-node per-fraction delta.
-        jmax_l_prov = state.jmax[l]
-        nf_prov = size(state.bed_mass, 3)
-        bed_mass_before_prov = if prov_state !== nothing
-            copy(state.bed_mass[1:jmax_l_prov, 1, :])   # (jmax, nf)
-        else
-            nothing
-        end
-
-        # 2. Apply per-fraction mass balance + Hirano active-layer
-        #    rebalance + zb-from-mass recompute. This is the ONLY function
-        #    that mutates bed_mass / zb / delzb on a morphodynamic step.
-        update_bed_composition!(state, config, l, result.delt)
-
-        # Provenance: update source ledger from before/after delta.
-        if prov_state !== nothing && prov_cfg !== nothing && bed_mass_before_prov !== nothing
-            step_provenance!(prov_state, prov_cfg, bed_mass_before_prov,
-                             state, config, l)
-        end
-
-        # 3. Hardbottom clamp
-        apply_hardbottom_clamp!(state, config, l)
-
-        # 3b. Underwater angle-of-repose avalanching. Relaxes any face where
-        # both adjacent cells are underwater (swldep > 0) and the slope
-        # exceeds tanphi. Mass-conservative, hardbottom-aware. Dry-land
-        # scarps are left alone — they get the slower hillslope-diffusion
-        # treatment when DiffusionConfig is active.
-        apply_underwater_avalanche!(state, config, l)
-
-        # 4. ICLAY=1: additive clay erosion below the sand layer when HP<D50.
-        # Uses the DELT just computed by the Exner solver.
-        if config.options.iclay == 1
-            eroson!(state, config, l; t_window_end=t_window_end)
-        end
-
-        # 5. Vegetation uprooting check (IVEG=1 or 3, IPROFL=1)
-        # Update vegh from new bed elevation; flag burial (vegh=0, uproot=1)
-        # or uprooting (vegh=0, uproot=0).
-        if config.options.iveg in (1, 3) && config.options.iprofl == 1
-            check_vegetation_uprooting!(state, config, l)
-        end
-
-        state.time += result.delt
-        if result.iend
+        if _morphodynamic_substep!(state, config, l, t_window_end;
+                                   prov_state=prov_state, prov_cfg=prov_cfg)
             return state
         end
     end
@@ -708,6 +705,112 @@ function _reject_out_of_scope_flags(config::CshoreConfig)
 end
 
 """
+    _transform_waves_seaward_bc!(state, config, wave, l) -> Bool
+
+Set the j=1 seaward boundary state for the wave-energy-flux march. Returns
+`true` if the march should proceed, `false` if the seaward node is dry
+(in which case `state.jr/xr/zr` are pinned to j=1 and the caller should
+return early without marching).
+
+Side effects on `state` at j=1: hrms (floored to 1e-5), sigma, h, sigsta,
+qwx, qwy, sxxsta, efsta, sxysta, gbx, gf, tbxsta, dfsta, rq, wsetup, plus
+the lwave / dbreak / porous / veg dissipation kernels.
+"""
+function _transform_waves_seaward_bc!(state::CshoreState, config::CshoreConfig,
+                                      wave::WaveParams, l::Int)
+    eps1   = config.eps1
+    iangle = config.options.iangle
+    iveg   = config.options.iveg
+    iroll  = config.options.iroll
+    iwcint = config.options.iwcint
+
+    # Wave-energy-flux march termination requires a non-zero boundary energy
+    # to step at all (the predictor aborts when efsta[1] ≤ 0). When the user
+    # prescribes Hrms=0 (e.g. fluvial cases forced only by ICURRENT/ITIDE),
+    # floor Hrms[1] to keep the march alive. The resulting sigt stays well
+    # below SIGT_NOWAVE so the longshore-momentum solver falls back to the
+    # wave-bypass quadratic-friction branch and transport stays current-only.
+    if state.hrms[1] < 1e-5
+        state.hrms[1] = 1e-5
+    end
+    state.sigma[1]  = state.hrms[1] / SQR8
+    state.h[1]      = state.wsetup[1] + state.swldep[1, l]
+    if state.h[1] ≤ eps1
+        state.jr = 1
+        state.xr = state.xb[1]
+        state.zr = state.zb[1, l]
+        return false
+    end
+    state.sigsta[1] = state.sigma[1] / state.h[1]
+    state.qwx = 0.0; state.qwy = 0.0
+
+    lwave!(state, config, 1, l, state.h[1], wave; hrms_j=state.hrms[1])
+
+    sigma2 = state.sigma[1]^2
+    state.sxxsta[1] = sigma2 * state.fsx
+    state.efsta[1]  = sigma2 * state.fe
+    if iangle == 1
+        state.sxysta[1] = sigma2 * state.fsy
+    end
+
+    if state.fb2[1, l] > 0.0
+        usigt = -state.sigsta[1] * GRAV * state.h[1] / state.cp[1]^2
+        if iangle == 1
+            usigt *= state.ctheta[1]
+        end
+        dum = state.sigsta[1] * state.cp[1]   # = sigt
+        gbx, gf = friction_coefficients(state.ctheta[1], usigt, state.stheta[1], 0.0, iangle)
+        state.gbx[1] = gbx
+        state.gf[1]  = gf
+        state.tbxsta[1] = state.fb2[1, l] * gbx * dum^2 / GRAV
+        state.dfsta[1]  = state.fb2[1, l] * gf  * dum^3 / GRAV
+        if iveg in (1, 2)
+            apply_veg_friction!(state, config, 1, l)
+        end
+    else
+        state.tbxsta[1] = 0.0
+        state.dfsta[1]  = 0.0
+    end
+
+    dbreak!(state, config, 1, l, state.hrms[1], state.h[1], state.wt[1])
+    if config.options.iperm == 1
+        porous_flow!(state, config, 1, l, state.wn[1] * state.sigma[1], 0.0)
+    end
+    if iveg == 3
+        veg_dissipation!(state, config, 1, l)
+    end
+
+    # Roller BC: zero at seaward boundary
+    if iroll == 1
+        state.rq[1] = 0.0
+        state.sxxsta[1] += state.rx[1] * state.rq[1]   # = 0, for consistency
+    end
+
+    # Seaward setup from radiation-stress momentum balance:
+    # η = Sxx / (ρ g h). Replaces the default zero BC so the boundary is
+    # self-consistent with the nearshore momentum balance landward.
+    h_1 = state.h[1]
+    state.wsetup[1] = h_1 > eps1 ? state.sxxsta[1] / (GRAV * h_1) : 0.0
+
+    # Wave-current interaction: cross-shore water flux at j=1, QDISP = UMEAN·H.
+    if iwcint == 1
+        if state.h[1] > config.min_depth_wcint
+            usigt_1 = state.fb2[1, l] > 0.0 ?
+                -state.sigsta[1] * GRAV * state.h[1] / state.cp[1]^2 : 0.0
+            if iangle == 1; usigt_1 *= state.ctheta[1]; end
+            sigt_1 = state.sigsta[1] * state.cp[1]
+            state.qwx = usigt_1 * sigt_1 * state.h[1]
+        else
+            state.qwx = 0.0
+        end
+        if config.options.itide == 1 && config.options.ilab == 0
+            state.qwx += state.qtide[1]
+        end
+    end
+    return true
+end
+
+"""
     transform_waves!(state, config, wave, l)
 
 Landward-marching wave solver. Solves, node by node from J=1 to J=JMAX-1,
@@ -747,106 +850,10 @@ function transform_waves!(state::CshoreState, config::CshoreConfig,
             state.qwx
         end
 
-    # ---- J = 1: seaward boundary setup ----
-    # Wave-energy-flux march termination requires a non-zero boundary energy
-    # to step at all (the predictor aborts when efsta[1] ≤ 0).
-    # When the user prescribes Hrms=0 (e.g. a fluvial case forced only by
-    # ICURRENT/ITIDE), we floor Hrms[1] to a tiny non-zero value to keep
-    # the march alive. The resulting sigt across the profile stays well
-    # below SIGT_NOWAVE, so the longshore-momentum solver dispatches to
-    # the wave-bypass quadratic-friction branch and the bed-shear / transport
-    # remain effectively current-only. Without this floor, the entire march
-    # aborts at j=1 and no landward state is computed at all.
-    if state.hrms[1] < 1e-5
-        state.hrms[1] = 1e-5
-    end
-    state.sigma[1]  = state.hrms[1] / SQR8
-    state.h[1]      = state.wsetup[1] + state.swldep[1, l]
-    # Seaward node may be dry if the entire profile is above SWL; abort early.
-    if state.h[1] ≤ eps1
-        state.jr = 1
-        state.xr = state.xb[1]
-        state.zr = state.zb[1, l]
-        return state
-    end
-    state.sigsta[1] = state.sigma[1] / state.h[1]
-    state.qwx = 0.0; state.qwy = 0.0
-
-    lwave!(state, config, 1, l, state.h[1], wave; hrms_j=state.hrms[1])
-
-    # Friction terms at J=1
-    sigma2 = state.sigma[1]^2
-    state.sxxsta[1] = sigma2 * state.fsx
-    state.efsta[1]  = sigma2 * state.fe
-    if iangle == 1
-        state.sxysta[1] = sigma2 * state.fsy
-    end
-
-    if state.fb2[1, l] > 0.0
-        usigt = -state.sigsta[1] * GRAV * state.h[1] / state.cp[1]^2
-        if iangle == 1
-            usigt *= state.ctheta[1]
-        end
-        dum = state.sigsta[1] * state.cp[1]   # = sigt
-        gbx, gf = friction_coefficients(state.ctheta[1], usigt, state.stheta[1], 0.0, iangle)
-        state.gbx[1] = gbx
-        state.gf[1]  = gf
-        state.tbxsta[1] = state.fb2[1, l] * gbx * dum^2 / GRAV
-        state.dfsta[1]  = state.fb2[1, l] * gf  * dum^3 / GRAV
-        # Vegetation friction enhancement (IVEG=1,2)
-        if iveg in (1, 2)
-            apply_veg_friction!(state, config, 1, l)
-        end
-    else
-        state.tbxsta[1] = 0.0
-        state.dfsta[1]  = 0.0
-    end
-
-    dbreak!(state, config, 1, l, state.hrms[1], state.h[1], state.wt[1])
-    # Porous flow dissipation at j=1
-    if config.options.iperm == 1
-        porous_flow!(state, config, 1, l, state.wn[1] * state.sigma[1], 0.0)
-    end
-    # Vegetation dissipation (IVEG=3, IDISS=1 Mendez-Losada)
-    if iveg == 3
-        veg_dissipation!(state, config, 1, l)
-    end
-
-    # Roller BC: zero at seaward boundary
-    if iroll == 1
-        state.rq[1] = 0.0
-        state.sxxsta[1] += state.rx[1] * state.rq[1]   # = 0, but for consistency
-    end
-
-    # Seaward boundary setup: calculated from radiation stress momentum balance.
-    # Setup at the boundary is driven by the incident wave radiation stress.
-    # η = Sxx / (ρ g h), with small corrections for depth effects.
-    # This replaces the default zero boundary condition to be self-consistent with
-    # the nearshore momentum balance that evolves landward.
-    h_1 = state.h[1]
-    if h_1 > eps1
-        state.wsetup[1] = state.sxxsta[1] / (GRAV * h_1)
-    else
-        state.wsetup[1] = 0.0
-    end
-
-    # Wave-current interaction: compute cross-shore water flux at j=1
-    # QDISP = UMEAN * H
-    if iwcint == 1
-        if state.h[1] > config.min_depth_wcint
-            usigt_1 = state.fb2[1, l] > 0.0 ?
-                -state.sigsta[1] * GRAV * state.h[1] / state.cp[1]^2 : 0.0
-            if iangle == 1; usigt_1 *= state.ctheta[1]; end
-            sigt_1 = state.sigsta[1] * state.cp[1]
-            state.qwx = usigt_1 * sigt_1 * state.h[1]
-        else
-            state.qwx = 0.0
-        end
-        # ITIDE=1 + ILAB=0: add tidal cross-shore flux
-        if config.options.itide == 1 && config.options.ilab == 0
-            state.qwx += state.qtide[1]
-        end
-    end
+    # J=1 boundary: set hrms/sigma/h/sigsta, lwave, friction, dbreak, porous,
+    # veg, roller, setup, qwx. Returns false if the seaward node is dry, in
+    # which case the entire landward march is skipped.
+    _transform_waves_seaward_bc!(state, config, wave, l) || return state
 
     # ---- Landward march J = 1, 2, ... -----------------------------------
     jdum = state.jmax[l]
