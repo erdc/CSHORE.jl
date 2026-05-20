@@ -32,9 +32,57 @@ ApplicationWindow {
     function setNum(key, txt) {
         var n = parseFloat(txt);
         if (!isNaN(n)) params[key] = n;
+        // Re-run validation on every numeric edit so the banner is fresh.
+        Julia.validate_form();
     }
 
-    // --------- Menu bar: File (Save / Load preset, Quit) ---------------
+    // ---- Tooltip text bank --------------------------------------------
+    // Centralized so labels stay clean and the help text is easy to scan.
+    // Used via the `tip()` lookup below on hovers.
+    property var tips: ({
+        "case_name":   "Short name for the run. Used in the output directory.",
+        "profile":     "Built-in bathymetry preset. Choose 'planar_beach' for a simple sloping beach, 'beach_dune' to add a Gaussian dune.",
+        "depth_m":     "Water depth at the offshore boundary (m below SWL). Typical: 5–10 m.",
+        "slope_rr":    "Beach face slope as rise/run. Typical: 0.02 (flat) to 0.10 (steep).",
+        "backshore_elev_m": "Landward dry-beach elevation above SWL (m). Sets the top of the beach face.",
+        "dune_m":      "Dune crest height above backshore (m). Only used for the beach_dune preset.",
+        "dx_m":        "Cross-shore grid spacing (m). Finer = more accurate but slower. Typical: 0.5–2 m.",
+        "hrms":        "Root-mean-square wave height at the offshore boundary (m). Typical storm: 1–4 m.",
+        "tp":          "Peak wave period (s). Typical: 6–12 s.",
+        "swl":         "Still water level above mean sea level (m). Adds storm surge / tide.",
+        "duration_h":  "Simulation duration in hours. Sub-hour runs are very fast; multi-day runs take minutes.",
+        "bc_dt_hours": "Boundary-condition time step when using constant waves (h). Smaller = finer model dt.",
+        "output_interval_s": "How often to write output (s). 0 = auto, ~24 snapshots per run.",
+        "effb":        "Breaking dissipation efficiency (-). Controls energy lost to wave breaking. Default 0.005.",
+        "efff":        "Friction dissipation efficiency (-). Bed-friction loss coefficient. Default 0.005.",
+        "blp":         "Bedload parameter (-). Scales bedload transport. Default 0.002.",
+        "slp":         "Suspended-load parameter (-). Scales suspended transport. Default 0.2.",
+        "tanphi":      "Tangent of friction angle. Avalanche slope cutoff. Default 0.63 (~32°).",
+        "n_pickup_smooth": "Number of 1-2-1 smoothing passes on the pickup field per step. 0 = off; 10 = default; 30 = max.",
+        "grain_sizes_mm":   "Comma-separated grain diameters (mm). For one grain, leave a single value.",
+        "grain_fractions":  "Comma-separated mass fractions matching grain_sizes_mm. Must sum to ~1.",
+        "outdir":      "Where run output directories are created.",
+        "nbs_type":    "Pick one Nature-Based / Hybrid feature to apply. Each adds different physics.",
+        "nbs_z_min":   "Lower edge of the elevation band (m rel SWL) where the NBS feature is placed.",
+        "nbs_z_max":   "Upper edge of the elevation band (m rel SWL).",
+        "nbs_density": "Vegetation stem density (stems / m²). Spartina ~ 200–400; dune grass ~ 100–300.",
+        "nbs_blade_w": "Vegetation blade/stem width (m). Spartina ~ 6 mm; kelp ~ 30 mm.",
+        "nbs_height":  "Plant canopy height above the bed (m).",
+        "nbs_cd":      "Vegetation drag coefficient (-). Rigid stems ~ 1.0; flexible ~ 0.3.",
+        "nbs_crest_z": "Crest elevation of the reef / breakwater (m rel SWL).",
+        "nbs_porosity": "Void fraction of the porous structure (-). Loose stone ~ 0.4.",
+        "nbs_stone_d": "Nominal stone diameter Dn50 (m). Cobble ~ 0.05; armor stone ~ 0.5.",
+        "nbs_snow_depth": "Constant snow cover depth (m). Insulates the bed thermally.",
+        "thermal_on":  "Enable thermal/permafrost submodel (active-layer + hardbottom from frozen ground).",
+        "T_air_const": "Constant air temperature (°C) when no thermal CSV is supplied.",
+        "T_water_const": "Constant water temperature (°C) at submerged nodes."
+    })
+    function tip(k) { return tips[k] || ""; }
+
+    // --------- Menu bar: File / Help -----------------------------------
+    Component.onCompleted: Julia.validate_form()
+    onClosing: Julia.autosave_session()
+
     menuBar: MenuBar {
         Menu {
             title: "&File"
@@ -45,7 +93,33 @@ ApplicationWindow {
                        enabled: ui.lastWorkdir.length > 0
                        onTriggered: Julia.open_last_workdir() }
             MenuSeparator {}
-            MenuItem { text: "Quit"; onTriggered: Qt.quit() }
+            MenuItem { text: "Quit"
+                       onTriggered: { Julia.autosave_session(); Qt.quit() } }
+        }
+        Menu {
+            title: "&Help"
+            MenuItem { text: "About CSHORE.jl QML GUI…"
+                       onTriggered: aboutDialog.open() }
+        }
+    }
+
+    // --------- About dialog --------------------------------------------
+    Dialog {
+        id: aboutDialog
+        title: "About"
+        modal: true
+        anchors.centerIn: parent
+        standardButtons: Dialog.Ok
+        Label {
+            text: "CSHORE.jl — Quick Run GUI\n\n" +
+                  "Native desktop GUI for cross-shore morphodynamic " +
+                  "simulations using CSHORE.jl. Calls run_simulation! " +
+                  "directly from the running Julia process.\n\n" +
+                  "Configure parameters on the left, click Run, view " +
+                  "result plot and history on the right.\n\n" +
+                  "Repo: https://github.com/USACE-ERDC-CHL/CSHORE.jl"
+            wrapMode: Text.Wrap
+            width: 380
         }
     }
 
@@ -593,33 +667,45 @@ ApplicationWindow {
                         Label { text: "effb (breaking diss. eff.)" }
                         TextField { Layout.fillWidth: true
                             text: fnum(params.effb, 4)
-                            onEditingFinished: setNum("effb", text) }
+                            onEditingFinished: setNum("effb", text)
+                            ToolTip.text: tip("effb")
+                            ToolTip.visible: hovered; ToolTip.delay: 500 }
 
                         Label { text: "efff (friction diss. eff.)" }
                         TextField { Layout.fillWidth: true
                             text: fnum(params.efff, 4)
-                            onEditingFinished: setNum("efff", text) }
+                            onEditingFinished: setNum("efff", text)
+                            ToolTip.text: tip("efff")
+                            ToolTip.visible: hovered; ToolTip.delay: 500 }
 
                         Label { text: "blp (bedload param)" }
                         TextField { Layout.fillWidth: true
                             text: fnum(params.blp, 4)
-                            onEditingFinished: setNum("blp", text) }
+                            onEditingFinished: setNum("blp", text)
+                            ToolTip.text: tip("blp")
+                            ToolTip.visible: hovered; ToolTip.delay: 500 }
 
                         Label { text: "slp (suspended param)" }
                         TextField { Layout.fillWidth: true
                             text: fnum(params.slp, 3)
-                            onEditingFinished: setNum("slp", text) }
+                            onEditingFinished: setNum("slp", text)
+                            ToolTip.text: tip("slp")
+                            ToolTip.visible: hovered; ToolTip.delay: 500 }
 
                         Label { text: "tanphi (friction angle)" }
                         TextField { Layout.fillWidth: true
                             text: fnum(params.tanphi, 3)
-                            onEditingFinished: setNum("tanphi", text) }
+                            onEditingFinished: setNum("tanphi", text)
+                            ToolTip.text: tip("tanphi")
+                            ToolTip.visible: hovered; ToolTip.delay: 500 }
 
                         Label { text: "Transport smoothing (passes)" }
                         TextField { Layout.fillWidth: true
                             text: Math.round(params.n_pickup_smooth).toString()
                             placeholderText: "0 = off; default 10; up to 30"
-                            onEditingFinished: setNum("n_pickup_smooth", text) }
+                            onEditingFinished: setNum("n_pickup_smooth", text)
+                            ToolTip.text: tip("n_pickup_smooth")
+                            ToolTip.visible: hovered; ToolTip.delay: 500 }
                     }
                 }
 
@@ -637,6 +723,30 @@ ApplicationWindow {
                             text: params.outdir
                             onEditingFinished: params.outdir = text
                         }
+                    }
+                }
+
+                // ---------- Validation banner -----------------------------
+                // Shows a red banner above the Run button whenever the
+                // form has invalid values (e.g. fractions don't sum to 1,
+                // duration ≤ 0). Updates on every field edit + an explicit
+                // check before Run via Julia.validate_form().
+                Rectangle {
+                    Layout.fillWidth: true
+                    visible: ui.validation.length > 0
+                    color: "#fff3cd"
+                    border.color: "#d39e00"
+                    border.width: 1
+                    radius: 4
+                    implicitHeight: warnLabel.implicitHeight + 12
+                    Label {
+                        id: warnLabel
+                        anchors.fill: parent
+                        anchors.margins: 6
+                        text: "⚠ " + ui.validation
+                        color: "#664d03"
+                        wrapMode: Text.Wrap
+                        font.pointSize: 9
                     }
                 }
 

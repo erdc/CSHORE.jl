@@ -68,6 +68,8 @@ const CANCEL_REQ  = Observable(false)
 const HISTORY_TEXT = Observable("(no runs yet)")
 const LAST_WORKDIR = Observable("")
 const _HISTORY = NamedTuple[]                   # internal Julia-side record
+# Form-validation banner — empty string = OK, non-empty = warning text.
+const VALIDATION_TEXT = Observable("")
 
 function _set_status(msg::AbstractString)
     println("[qml_gui] ", msg)
@@ -512,6 +514,91 @@ function load_preset_path(url::AbstractString)
     return nothing
 end
 @qmlfunction load_preset_path
+
+# ---- Last-session autosave ------------------------------------------------
+# Saved to ~/.cshore_qml_last.json on every successful run and on Quit;
+# auto-loaded on launch so the user picks up where they left off.
+const _LAST_SESSION_PATH = joinpath(homedir(), ".cshore_qml_last.json")
+
+function autosave_session()
+    try
+        open(_LAST_SESSION_PATH, "w") do io
+            JSON3.write(io, _params_snapshot_dict())
+        end
+    catch e
+        # Non-fatal — silently log so we don't spam status on exit.
+        println("[qml_gui] autosave failed: ", sprint(showerror, e))
+    end
+    return nothing
+end
+@qmlfunction autosave_session
+
+# ---- Form validation -------------------------------------------------------
+# Returns "" if everything is OK, otherwise a multi-line warning string the
+# QML side displays in a small banner above the Run button. Called from QML
+# on every field edit + before Run is enabled.
+function validate_form()
+    msgs = String[]
+    try
+        # Numeric sanity
+        if Float64(PARAMS["duration_h"]) <= 0
+            push!(msgs, "Duration must be > 0 h.")
+        end
+        if Float64(PARAMS["dx_m"]) <= 0
+            push!(msgs, "Grid dx must be > 0 m.")
+        end
+        if Float64(PARAMS["depth_m"]) <= 0
+            push!(msgs, "Offshore depth must be > 0 m.")
+        end
+
+        # Grain sizes / fractions
+        gs = _parse_csv_floats(string(PARAMS["grain_sizes_mm"]))
+        gf = _parse_csv_floats(string(PARAMS["grain_fractions"]))
+        if isempty(gs) || isempty(gf)
+            push!(msgs, "Grain sizes / fractions cannot be empty.")
+        elseif length(gs) != length(gf)
+            push!(msgs, "Grain sizes ($(length(gs))) and fractions ($(length(gf))) " *
+                        "must have the same count.")
+        elseif !isapprox(sum(gf), 1.0; atol=0.05)
+            push!(msgs, "Grain fractions sum to $(round(sum(gf); digits=3)) — " *
+                        "should be ≈ 1.0.")
+        end
+
+        # NBS elevation band ordering (only when NBS uses a band)
+        nbs = String(PARAMS["nbs_type"])
+        if !(nbs in ("none", "snow"))
+            zmin = Float64(PARAMS["nbs_z_min"])
+            zmax = Float64(PARAMS["nbs_z_max"])
+            if zmin >= zmax
+                push!(msgs, "NBS z_min ($zmin) must be < z_max ($zmax).")
+            end
+        end
+    catch e
+        push!(msgs, "Validation error: " * sprint(showerror, e))
+    end
+    s = join(msgs, "\n")
+    VALIDATION_TEXT[] = s
+    return s
+end
+@qmlfunction validate_form
+
+function _load_last_session!()
+    isfile(_LAST_SESSION_PATH) || return
+    try
+        data = JSON3.read(read(_LAST_SESSION_PATH, String))
+        for (k, v) in pairs(data)
+            ks = String(k)
+            if haskey(PARAMS, ks)
+                PARAMS[ks] = v isa JSON3.Array || v isa JSON3.Object ?
+                             string(v) : v
+            end
+        end
+        @info "qml_gui: restored last session from $_LAST_SESSION_PATH"
+    catch e
+        @warn "qml_gui: could not restore last session" exception=e
+    end
+    return nothing
+end
 
 # ---- Recent-runs history ----------------------------------------------------
 
@@ -1005,6 +1092,7 @@ function _do_run(p::NamedTuple)
         PLOT_PATH[] = url
         _set_status("Done. NetCDF: $ncpath\nPlot: $png_path")
         _record_run(case, workdir, dt, true)
+        autosave_session()
 
     catch e
         # Print the FULL stack trace to the terminal (untruncated) — the
@@ -1136,6 +1224,7 @@ const UI = JuliaPropertyMap(
     "history"     => HISTORY_TEXT,
     "lastWorkdir" => LAST_WORKDIR,
     "cancelReq"   => CANCEL_REQ,
+    "validation"  => VALIDATION_TEXT,
 )
 
 # ---------------------------------------------------------------------------
@@ -1146,6 +1235,9 @@ isfile(QML_FILE) || error("missing $QML_FILE")
 
 println("[qml_gui] threads available: $(Threads.nthreads())")
 println("[qml_gui] starting GUI; output dir default: $(PARAMS["outdir"])")
+# Restore the last session before loading QML so the form picks up the
+# user's previous parameter values automatically. Idempotent if no file.
+_load_last_session!()
 loadqml(QML_FILE; params=PARAMS, ui=UI)
 
 exec()
