@@ -45,6 +45,7 @@ using Observables
 using Dates
 using CSV
 using DataFrames
+using JSON3
 using CSHORE
 using CairoMakie    # triggers the CSHOREMakieExt extension
 using NCDatasets
@@ -59,6 +60,14 @@ const PROGRESS    = Observable(0.0)             # 0–1 fraction complete
 const ELAPSED     = Observable("")              # "elapsed Xs · ETA Ys"
 const RESULT_PATH = Observable("")              # NetCDF path
 const PLOT_PATH   = Observable("")              # file:// URL of result PNG
+# Cancellation request — set by the QML Cancel button; checked in the
+# progress callback to abort the current run between BC windows.
+const CANCEL_REQ  = Observable(false)
+# Run history — a formatted multi-line string of completed runs (most-
+# recent first) plus the workdir of the most recent run for "Open last".
+const HISTORY_TEXT = Observable("(no runs yet)")
+const LAST_WORKDIR = Observable("")
+const _HISTORY = NamedTuple[]                   # internal Julia-side record
 
 function _set_status(msg::AbstractString)
     println("[qml_gui] ", msg)
@@ -390,6 +399,137 @@ function _make_plot(nc_path::AbstractString, png_path::AbstractString)
 end
 
 # ---------------------------------------------------------------------------
+# Cancellation, preset save/load, recent-runs history, open-in-OS helper.
+# All callable from QML via @qmlfunction below.
+# ---------------------------------------------------------------------------
+
+"""
+Mark the current run as cancel-requested. The progress callback in
+`_do_run` checks this between BC windows and throws to abort the run
+cleanly (the NetCDF writer's `finally` close still fires).
+"""
+function request_cancel()
+    if RUNNING[]
+        CANCEL_REQ[] = true
+        _set_status("Cancel requested — will stop at the next BC window.")
+    else
+        _set_status("Cancel requested but no run is active.")
+    end
+    return nothing
+end
+@qmlfunction request_cancel
+
+"Open a file or directory in the OS default handler."
+function open_path(path::AbstractString)
+    isempty(path) && return nothing
+    p = startswith(path, "file://") ? path[8:end] : String(path)
+    p = replace(p, r"%20" => " ")
+    try
+        if Sys.isapple()
+            run(`open $p`)
+        elseif Sys.iswindows()
+            run(`cmd /c start "" $p`)
+        else
+            run(`xdg-open $p`)
+        end
+    catch e
+        _set_status("Failed to open $p: $(sprint(showerror, e))")
+    end
+    return nothing
+end
+@qmlfunction open_path
+
+"Open the workdir of the most recently completed run."
+function open_last_workdir()
+    open_path(LAST_WORKDIR[])
+    return nothing
+end
+@qmlfunction open_last_workdir
+
+# ---- Preset save / load -----------------------------------------------------
+
+"Build a Dict of all PARAMS entries, ready for JSON serialization."
+function _params_snapshot_dict()
+    keys_list = ("case_name","profile","slope_rr","depth_m","backshore_elev_m",
+                 "dune_m","dx_m","hrms","tp","swl","duration_h",
+                 "bc_dt_hours","output_interval_s",
+                 "grain_sizes_mm","grain_fractions",
+                 "effb","efff","blp","slp","tanphi","n_pickup_smooth",
+                 "bathy_csv","waves_csv","thermal_csv",
+                 "thermal_on","T_air_const","T_water_const",
+                 "outdir",
+                 # NBS — vegetation
+                 "veg_on","veg_x_start","veg_x_end","veg_density",
+                 "veg_blade_w","veg_height","veg_cd",
+                 # NBS — porous (oyster reef / breakwater)
+                 "reef_on","reef_x_start","reef_x_end","reef_crest_z",
+                 "reef_porosity","reef_stone_d")
+    d = Dict{String,Any}()
+    for k in keys_list
+        d[k] = PARAMS[k]
+    end
+    return d
+end
+
+function save_preset_path(url::AbstractString)
+    p = startswith(url, "file://") ? url[8:end] : String(url)
+    p = replace(p, r"%20" => " ")
+    try
+        open(p, "w") do io
+            JSON3.pretty(io, _params_snapshot_dict())
+        end
+        _set_status("Preset saved → $p")
+    catch e
+        _set_status("Save preset failed: " * sprint(showerror, e))
+    end
+    return nothing
+end
+@qmlfunction save_preset_path
+
+function load_preset_path(url::AbstractString)
+    p = startswith(url, "file://") ? url[8:end] : String(url)
+    p = replace(p, r"%20" => " ")
+    try
+        data = JSON3.read(read(p, String))
+        n_set = 0
+        for (k, v) in pairs(data)
+            ks = String(k)
+            if haskey(PARAMS, ks)
+                # Coerce values back to the type currently stored. Bools and
+                # strings round-trip cleanly; ints arrive as Int64 from JSON3
+                # but PARAMS reads them as Float64 in places, so just hand
+                # the raw value over — _snapshot_params will Float64() it.
+                PARAMS[ks] = v isa JSON3.Array || v isa JSON3.Object ?
+                             string(v) : v
+                n_set += 1
+            end
+        end
+        _set_status("Preset loaded ($n_set keys) ← $p")
+    catch e
+        _set_status("Load preset failed: " * sprint(showerror, e))
+    end
+    return nothing
+end
+@qmlfunction load_preset_path
+
+# ---- Recent-runs history ----------------------------------------------------
+
+function _record_run(case::AbstractString, workdir::AbstractString,
+                     dt_s::Real, success::Bool)
+    pushfirst!(_HISTORY, (; case=String(case),
+                            workdir=String(workdir),
+                            dt_s=Float64(dt_s),
+                            success=success,
+                            when=Dates.format(Dates.now(), "yyyy-mm-dd HH:MM:SS")))
+    length(_HISTORY) > 12 && pop!(_HISTORY)
+    LAST_WORKDIR[] = String(workdir)
+    HISTORY_TEXT[] = isempty(_HISTORY) ? "(no runs yet)" :
+        join(["$(r.when)  $(r.success ? "OK" : "ERR")  $(round(r.dt_s; digits=1))s  $(r.case)\n   $(r.workdir)"
+              for r in _HISTORY], "\n")
+    return nothing
+end
+
+# ---------------------------------------------------------------------------
 # Main run handler — called from QML. Spawns the simulation on a worker
 # thread so the Qt event loop keeps the UI alive.
 # ---------------------------------------------------------------------------
@@ -404,6 +544,7 @@ function run_quick_sim()
         end
         RUNNING[] = true
         PROGRESS[] = 0.0
+        CANCEL_REQ[] = false
 
         nthr = Threads.nthreads()
         println("[qml_gui] run_quick_sim entered; Threads.nthreads()=", nthr)
@@ -503,6 +644,23 @@ function _snapshot_params()
         gf = gf ./ sum(gf)
     end
 
+    # NBS — vegetation
+    veg_on        = Bool(_read("veg_on"))
+    veg_x_start   = Float64(_read("veg_x_start"))
+    veg_x_end     = Float64(_read("veg_x_end"))
+    veg_density   = Float64(_read("veg_density"))
+    veg_blade_w   = Float64(_read("veg_blade_w"))
+    veg_height    = Float64(_read("veg_height"))
+    veg_cd        = Float64(_read("veg_cd"))
+
+    # NBS — porous (oyster reef / breakwater)
+    reef_on       = Bool(_read("reef_on"))
+    reef_x_start  = Float64(_read("reef_x_start"))
+    reef_x_end    = Float64(_read("reef_x_end"))
+    reef_crest_z  = Float64(_read("reef_crest_z"))
+    reef_porosity = Float64(_read("reef_porosity"))
+    reef_stone_d  = Float64(_read("reef_stone_d"))
+
     return (; case_name, profile, slope_rr, depth_m, backshore_elev_m, dune_m, dx_m,
               hrms, tp, swl, duration_h,
               bc_dt_hours, output_interval_s,
@@ -511,7 +669,11 @@ function _snapshot_params()
               bathy_csv, waves_csv, thermal_csv,
               thermal_on, T_air_const, T_water_const,
               outdir,
-              gs_mm, gf)
+              gs_mm, gf,
+              veg_on, veg_x_start, veg_x_end, veg_density,
+              veg_blade_w, veg_height, veg_cd,
+              reef_on, reef_x_start, reef_x_end, reef_crest_z,
+              reef_porosity, reef_stone_d)
 end
 
 # The simulation body, factored out so it can run either inline or on a
@@ -522,8 +684,14 @@ end
 function _do_run(p::NamedTuple)
     println("[qml_gui] _do_run starting on thread ", Threads.threadid())
     flush(stdout)
+    # Outer-scope refs so the catch block can still record the run in
+    # history even if we error before workdir is built.
+    case_for_hist    = p.case_name
+    workdir_for_hist = ""
+    t_started        = time()
     try
         case             = p.case_name
+        case_for_hist    = case
         profile          = p.profile
         slope            = p.slope_rr
         depth            = p.depth_m
@@ -552,6 +720,7 @@ function _do_run(p::NamedTuple)
 
         stamp = Dates.format(Dates.now(), "yyyymmdd_HHMMSS")
         workdir = joinpath(outdir_root, "$(case)_$(stamp)")
+        workdir_for_hist = workdir
         mkpath(workdir)
         _set_status("Work directory: $workdir")
 
@@ -580,6 +749,72 @@ function _do_run(p::NamedTuple)
                              dt_hours=p.bc_dt_hours)
         end
 
+        # ---- NBS: vegetation (uniform within band [x_start, x_end]) -------
+        # Build constant-valued vegetation arrays the size of the bathymetry
+        # raw nodes (np). Inside the band → density/width/height from the
+        # form; outside → zero. build_config interpolates onto the uniform
+        # grid and precomputes vegfb. Sets iveg=1.
+        veg_input = nothing
+        if p.veg_on && p.veg_x_end > p.veg_x_start
+            np = length(x)
+            vegn  = zeros(np); vegb = zeros(np); vegd = zeros(np)
+            vegh  = zeros(np); vegrd = zeros(np); vegrh = zeros(np)
+            n_in = 0
+            for j in 1:np
+                if x[j] >= p.veg_x_start && x[j] <= p.veg_x_end
+                    vegn[j]  = p.veg_density
+                    vegb[j]  = p.veg_blade_w
+                    vegd[j]  = p.veg_height
+                    vegh[j]  = p.veg_height
+                    vegrd[j] = 0.1          # 10 cm root depth — typical Spartina
+                    vegrh[j] = 0.05
+                    n_in += 1
+                end
+            end
+            if n_in == 0
+                _set_status("NBS vegetation band [$(p.veg_x_start), $(p.veg_x_end)] m " *
+                            "contains no grid nodes — skipping.")
+            else
+                veg_input = VegetationInput(;
+                    vegcd  = p.veg_cd, vegcdm = p.veg_cd,
+                    vegn   = reshape(vegn, np, 1),
+                    vegb   = reshape(vegb, np, 1),
+                    vegd   = reshape(vegd, np, 1),
+                    vegh   = reshape(vegh, np, 1),
+                    vegrd  = reshape(vegrd, np, 1),
+                    vegrh  = reshape(vegrh, np, 1))
+                _set_status("NBS vegetation: $n_in nodes, density=$(p.veg_density) stems/m², " *
+                            "height=$(p.veg_height) m, Cd=$(p.veg_cd)")
+            end
+        end
+
+        # ---- NBS: porous structure (oyster reef / breakwater) -------------
+        # Build a porous-layer floor by elevating the bed within
+        # [x_start, x_end] up to crest_z. Outside the band the porous floor
+        # tracks the existing bed (so no resistance is felt there).
+        # Passed to build_config via porous_z= which wraps PorousInput().
+        # Sets iperm=1.
+        porous_z_vec = nothing
+        if p.reef_on && p.reef_x_end > p.reef_x_start
+            np = length(x)
+            porous_z_vec = copy(z)
+            n_in = 0
+            for j in 1:np
+                if x[j] >= p.reef_x_start && x[j] <= p.reef_x_end
+                    porous_z_vec[j] = max(z[j], p.reef_crest_z)
+                    n_in += 1
+                end
+            end
+            if n_in == 0
+                _set_status("NBS reef band [$(p.reef_x_start), $(p.reef_x_end)] m " *
+                            "contains no grid nodes — skipping.")
+                porous_z_vec = nothing
+            else
+                _set_status("NBS reef: $n_in nodes, crest z=$(p.reef_crest_z) m, " *
+                            "porosity=$(p.reef_porosity), stone Dn50=$(p.reef_stone_d) m")
+            end
+        end
+
         # ---- Sediment + multifraction ------------------------------------
         sed = make_sediment(; d50=d50_m,
                               effb=effb, efff=efff,
@@ -604,13 +839,17 @@ function _do_run(p::NamedTuple)
         # hardbottom-clamp pass is a no-op, ALT evolves but never cuts off
         # erosion — which is what the user observed.
         thermal_kwargs = NamedTuple()
-        opts_kwargs    = NamedTuple()
+        # OptionFlags is rebuilt below as the union of all enabled submodels
+        # (thermal hardbottom, vegetation, porous reef).
+        isedav_flag = p.thermal_on ? 1 : 0
+        iveg_flag   = veg_input  !== nothing ? 1 : 0
+        iperm_flag  = porous_z_vec !== nothing ? 1 : 0
+        opts_kwargs = (; options=OptionFlags(isedav=isedav_flag,
+                                              iveg=iveg_flag,
+                                              iperm=iperm_flag))
+
         if p.thermal_on
             tcfg = ThermalConfig()
-            # isedav=1 enables the hardbottom enforcement that consumes
-            # the thermal floor. iperm=0, all other flags at OptionFlags
-            # defaults.
-            opts_kwargs = (; options=OptionFlags(isedav=1))
 
             if !isempty(p.thermal_csv)
                 _set_status("Loading thermal forcing from $(p.thermal_csv)")
@@ -638,10 +877,21 @@ function _do_run(p::NamedTuple)
             _set_status("Thermal: isedav=1 (hardbottom enforcement enabled)")
         end
 
+        nbs_kwargs = NamedTuple()
+        if veg_input !== nothing
+            nbs_kwargs = merge(nbs_kwargs, (; vegetation=veg_input))
+        end
+        if porous_z_vec !== nothing
+            nbs_kwargs = merge(nbs_kwargs, (; porous_z=porous_z_vec,
+                                              porosity=p.reef_porosity,
+                                              stone_diameter=p.reef_stone_d))
+        end
+
         cfg = build_config(; bathymetry_x=x, bathymetry_z=z,
                              multifraction=mf, sediment=sed,
                              dx=dx, wf...,
-                             opts_kwargs..., thermal_kwargs...)
+                             opts_kwargs..., thermal_kwargs...,
+                             nbs_kwargs...)
 
         ncname = "$(case).nc"
         ncpath = joinpath(workdir, ncname)
@@ -657,6 +907,7 @@ function _do_run(p::NamedTuple)
         t0 = time()
 
         # ---- Progress callback updates the UI Observables every BC window
+        # and aborts the run if the user clicked Cancel.
         function _on_step(itime, n_steps, _state)
             frac = itime / n_steps
             elapsed = time() - t0
@@ -665,6 +916,9 @@ function _do_run(p::NamedTuple)
             ELAPSED[] = "step $itime / $n_steps · " *
                         "elapsed $(round(elapsed; digits=1))s · " *
                         "ETA $(round(eta; digits=1))s"
+            if CANCEL_REQ[]
+                error("Run cancelled by user at step $itime / $n_steps")
+            end
             return nothing
         end
 
@@ -681,6 +935,7 @@ function _do_run(p::NamedTuple)
         url = _make_plot(ncpath, png_path)
         PLOT_PATH[] = url
         _set_status("Done. NetCDF: $ncpath\nPlot: $png_path")
+        _record_run(case, workdir, dt, true)
 
     catch e
         # Print the FULL stack trace to the terminal (untruncated) — the
@@ -692,8 +947,10 @@ function _do_run(p::NamedTuple)
         println("===================================\n")
         flush(stdout)
         _set_status("ERROR: " * first(msg, 1200))
+        _record_run(case_for_hist, workdir_for_hist, time() - t_started, false)
     finally
         RUNNING[] = false
+        CANCEL_REQ[] = false
     end
     return nothing
 end
@@ -768,15 +1025,41 @@ const PARAMS = JuliaPropertyMap(
     "T_water_const"  =>  0.0,    # °C — submerged ground at freezing
     # I/O
     "outdir"     => joinpath(REPO_DIR, "runs"),
+
+    # ----- Nature-Based / Hybrid Infrastructure (NBS) ----------------------
+    # Vegetation (uniform marsh / dune grass within [x_start, x_end]).
+    # Maps to OptionFlags(iveg=1) + a VegetationInput with constant arrays
+    # inside the band and zero elsewhere.
+    "veg_on"        => false,
+    "veg_x_start"   => 0.0,
+    "veg_x_end"     => 0.0,
+    "veg_density"   => 200.0,   # stems / m²  (typical Spartina ~ 200–400)
+    "veg_blade_w"   => 0.006,   # m  (~6 mm blade width)
+    "veg_height"    => 0.3,     # m  above bed
+    "veg_cd"        => 1.0,     # drag coefficient
+
+    # Porous structure (oyster reef / submerged breakwater).
+    # Maps to OptionFlags(iperm=1) + a porous-layer floor that elevates
+    # the bed within [x_start, x_end] to z = reef_crest_z. Outside the
+    # band the porous floor sits at the existing bed (no effect).
+    "reef_on"       => false,
+    "reef_x_start"  => 0.0,
+    "reef_x_end"    => 0.0,
+    "reef_crest_z"  => -0.5,    # m relative to SWL
+    "reef_porosity" => 0.4,     # void fraction
+    "reef_stone_d"  => 0.05,    # nominal stone diameter Dn50 (m)
 )
 
 const UI = JuliaPropertyMap(
-    "statusMsg"  => STATUS,
-    "running"    => RUNNING,
-    "progress"   => PROGRESS,
-    "elapsed"    => ELAPSED,
-    "resultPath" => RESULT_PATH,
-    "plotPath"   => PLOT_PATH,
+    "statusMsg"   => STATUS,
+    "running"     => RUNNING,
+    "progress"    => PROGRESS,
+    "elapsed"     => ELAPSED,
+    "resultPath"  => RESULT_PATH,
+    "plotPath"    => PLOT_PATH,
+    "history"     => HISTORY_TEXT,
+    "lastWorkdir" => LAST_WORKDIR,
+    "cancelReq"   => CANCEL_REQ,
 )
 
 # ---------------------------------------------------------------------------
