@@ -1,0 +1,65 @@
+# =============================================================================
+# fly.toml — CSHORE.jl Web GUI deployment config
+#
+# Place this at the REPO ROOT so the Docker build context includes both
+# /web_gui and the top-level CSHORE source the Stipple app dev-installs.
+#
+# First-time setup:
+#   $ brew install flyctl        # or: curl -L https://fly.io/install.sh | sh
+#   $ fly auth login
+#   $ fly launch --copy-config --no-deploy   # picks up THIS file
+#   $ fly deploy
+#
+# Subsequent deploys: just `fly deploy`.
+# =============================================================================
+
+app             = "cshore-web"      # change to your reserved name
+primary_region  = "iad"             # iad=Ashburn, sjc=San Jose, ams=Amsterdam, etc.
+
+[build]
+  # Build context defaults to the directory containing fly.toml — i.e.
+  # the repo root — which is what we need so the Dockerfile can COPY
+  # in both web_gui/ AND the top-level src/.
+  dockerfile = "web_gui/Dockerfile"
+
+[env]
+  # Genie / Stipple environment. Overridden inside the Dockerfile too,
+  # but listing here makes the deployment config self-documenting.
+  GENIE_ENV         = "prod"
+  HOST              = "0.0.0.0"
+  PORT              = "8000"
+  JULIA_DEPOT_PATH  = "/app/.julia"
+  JULIA_PROJECT     = "/app/web_gui"
+
+[http_service]
+  internal_port      = 8000
+  force_https        = true
+  # IMPORTANT: do NOT enable auto_stop. Julia cold-start is multi-minute;
+  # if the machine sleeps every request feels broken.
+  auto_stop_machines = "off"
+  auto_start_machines = true
+  min_machines_running = 1
+  processes          = ["app"]
+
+  # WebSocket support — Stipple's reactive model pushes diffs over WS.
+  # Fly's proxy passes WS through by default as long as we don't block
+  # the protocol; nothing extra needed here.
+
+  [http_service.concurrency]
+    # Stipple holds one process per connected client. The Julia process
+    # itself is single-process multi-thread, so concurrent users share
+    # CPU. Keep concurrency moderate to avoid GC pressure.
+    type        = "requests"
+    soft_limit  = 20
+    hard_limit  = 50
+
+# VM size. The minimum that comfortably runs Julia + Stipple + CSHORE
+# + CairoMakie + NCDatasets is roughly 2 vCPU + 2 GB RAM. If you bump
+# duration_h or finer grids, scale memory up first (`fly scale memory 4096`).
+[[vm]]
+  size         = "shared-cpu-2x"
+  memory_mb    = 2048
+
+# Optional: pin a custom domain via `fly certs add cshore.example.org`
+# and add a CNAME or A record per Fly's instructions. Not required —
+# the default <app>.fly.dev URL works out of the box.
