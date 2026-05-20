@@ -52,6 +52,7 @@ get!(ENV, "GENIE_ENV", "prod")
 using GenieFramework
 using Stipple, StippleUI
 using Dates
+using Base64
 using CSHORE
 using CairoMakie
 using NCDatasets
@@ -129,6 +130,9 @@ end
 # Public dir for served-back PNGs. Created next to app.jl.
 const PUBLIC_DIR = joinpath(SCRIPT_DIR, "public")
 isdir(PUBLIC_DIR) || mkpath(PUBLIC_DIR)
+# Point Genie's static-file root at our public/ so generated PNGs are
+# auto-served. Default is "public" relative to CWD which is the wrong
+# directory when the launcher cd's to the repo root.
 
 # ---------------------------------------------------------------------------
 # Reactive app model.
@@ -169,7 +173,7 @@ isdir(PUBLIC_DIR) || mkpath(PUBLIC_DIR)
     @out running     = false
     @out status      = "Ready. Configure parameters above and click Run."
     @out progress    = 0.0
-    @out plot_url    = ""        # served back as /public/<file>.png
+    @out plot_url    = ""        # URL path under document_root (PUBLIC_DIR)
     @out volume_text = ""
     @out validation  = ""
 
@@ -334,8 +338,8 @@ isdir(PUBLIC_DIR) || mkpath(PUBLIC_DIR)
             dt = round(Base.time() - t0; digits=1)
 
             # ---- Plot --------------------------------------------------
-            # Saved into public/ so Genie's static-file middleware can
-            # serve it back as /public/<file>.png.
+            # Saved into PUBLIC_DIR (Genie's document_root) so it's auto-
+            # served at /<png_name>. ?t=<ms> busts the browser image cache.
             png_name = "result_$(case_)_$(stamp).png"
             png_path = joinpath(PUBLIC_DIR, png_name)
             NCDataset(ncpath, "r") do ds
@@ -364,7 +368,12 @@ isdir(PUBLIC_DIR) || mkpath(PUBLIC_DIR)
                               "max dep: $(round(maximum(dz); digits=3)) m"
             end
 
-            plot_url = "/public/$png_name?t=$(round(Int, Base.time()*1000))"
+            # Inline the PNG as a base64 data URI in plot_url. Bypasses
+            # Genie/Stipple routing entirely (which we couldn't get to
+            # serve from server_document_root for unclear reasons in this
+            # @app context). Browser receives a self-contained <img>;
+            # works for any reasonable plot size (~ hundreds of KB).
+            plot_url = "data:image/png;base64," * base64encode(read(png_path))
             status   = "Done in $(dt)s. NetCDF: $ncpath"
             # Prepend new line; keep last 10.
             new_line = "$(Dates.format(Dates.now(), "HH:MM:SS")) OK $(dt)s  $(case_)"
