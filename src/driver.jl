@@ -617,6 +617,13 @@ function _run_line_step!(state::CshoreState, config::CshoreConfig,
         # 3. Hardbottom clamp
         apply_hardbottom_clamp!(state, config, l)
 
+        # 3b. Underwater angle-of-repose avalanching. Relaxes any face where
+        # both adjacent cells are underwater (swldep > 0) and the slope
+        # exceeds tanphi. Mass-conservative, hardbottom-aware. Dry-land
+        # scarps are left alone — they get the slower hillslope-diffusion
+        # treatment when DiffusionConfig is active.
+        apply_underwater_avalanche!(state, config, l)
+
         # 4. ICLAY=1: additive clay erosion below the sand layer when HP<D50.
         # Uses the DELT just computed by the Exner solver.
         if config.options.iclay == 1

@@ -47,6 +47,7 @@ include("physics/vegetation.jl")      # vegetation drag and wave dissipation
 include("physics/overtopping.jl")     # overtopping flux, runup, wave transmission
 include("physics/erosion.jl")         # grassed dike erosion + sand-over-clay
 include("physics/diffusion.jl")       # hillslope diffusion (non-wave mass wasting)
+include("physics/avalanche.jl")       # underwater angle-of-repose enforcement
 include("physics/wind_shear.jl")      # Kroy shear perturbation over topography + lee mask
 include("physics/aeolian.jl")         # wind-driven sediment transport (DRT-style)
 include("physics/infragravity.jl")   # infragravity wave energy (IgConfig)
