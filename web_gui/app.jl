@@ -127,8 +127,9 @@ isdir(PUBLIC_DIR) || mkpath(PUBLIC_DIR)
     @out validation  = ""
 
     # ---- Run history --------------------------------------------------
-    # Stored as a flat array of strings so the q-list can iterate.
-    @out history = String[]
+    # One newline-joined string (most-recent first) so we can render it
+    # as a <pre> block without v-for shenanigans.
+    @out history = "(no runs yet)"
 
     # ===================================================================
     # Validation: re-run any time an @in changes that we care about.
@@ -318,9 +319,12 @@ isdir(PUBLIC_DIR) || mkpath(PUBLIC_DIR)
 
             plot_url = "/public/$png_name?t=$(round(Int, time()*1000))"
             status   = "Done in $(dt)s. NetCDF: $ncpath"
-            pushfirst!(history, "$(Dates.format(Dates.now(), "HH:MM:SS")) " *
-                                "OK $(dt)s  $(case_)")
-            length(history) > 10 && pop!(history)
+            # Prepend new line; keep last 10.
+            new_line = "$(Dates.format(Dates.now(), "HH:MM:SS")) OK $(dt)s  $(case_)"
+            lines = split(history == "(no runs yet)" ? "" : history, "\n", keepempty=false)
+            pushfirst!(lines, new_line)
+            length(lines) > 10 && (lines = lines[1:10])
+            history = join(lines, "\n")
         catch e
             status = "ERROR: " * first(sprint(showerror, e, catch_backtrace()), 600)
         finally
@@ -331,99 +335,107 @@ isdir(PUBLIC_DIR) || mkpath(PUBLIC_DIR)
 end
 
 # ---------------------------------------------------------------------------
-# UI template — written as raw HTML with Vue/Quasar tags. More portable
-# across Stipple versions than the Julia-helper API (e.g. `progress_linear`,
-# `list_item` aren't exposed in every release). The `{{ var }}` and
-# `:value="var"` syntax reads from the reactive @in/@out fields directly.
+# UI template — built with Stipple's Julia helpers + the `R"..."` macro for
+# Vue bindings. Avoids Genie's HTML-string parser entirely, which struggles
+# with `@click` / `v-on:click` event handlers (the value gets tokenized so
+# the literal word "true" becomes a stray attribute).
+#
+# Pattern recap:
+#   - `R"foo"` in a kwarg slot renders as `:kwarg="foo"` (Vue binding)
+#   - `@click(:run_clicked)` sets the field to `true` on click
+#   - `@text(:field)` renders `{{ field }}`
+#   - The Quasar component names are q__* with double underscores
 # ---------------------------------------------------------------------------
 function ui()
-    """
-    <div class="q-pa-md">
-      <h4 class="q-mb-md">CSHORE.jl — Web GUI (scaffold)</h4>
-      <div class="row q-col-gutter-md">
+    # Wrap the whole layout in a top-level div so the @page handler gets
+    # one root element. `page()` in Stipple is a model-wrapper (expects a
+    # ReactiveModel), not a layout helper — don't use it here.
+    Stipple.Html.div(class="q-pa-md", [
+        Stipple.Html.h4("CSHORE.jl — Web GUI (scaffold)", class="q-mb-md"),
+        row([
+          # ============= LEFT: form ====================================
+          cell(class="col-md-6 col-sm-12", [
 
-        <!-- ===================== LEFT: form ===================== -->
-        <div class="col-md-6 col-sm-12">
+            card(class="q-pa-md q-mb-md", [
+              Stipple.Html.div("Case", class="text-h6 q-mb-sm"),
+              textfield("Case name",   :case_name,        dense=true),
+              Stipple.select(:profile,
+                  options=["planar_beach","beach_dune"],
+                  label="Profile preset", dense=true, emitvalue=true, mapoptions=true),
+              numberfield("Depth (m below SWL)",   :depth_m,          dense=true, step="0.1"),
+              numberfield("Slope (rise/run)",      :slope_rr,         dense=true, step="0.01"),
+              numberfield("Backshore elev. (m)",   :backshore_elev_m, dense=true, step="0.1"),
+              numberfield("Dune height (m)",       :dune_m,           dense=true, step="0.1"),
+              numberfield("Grid dx (m)",           :dx_m,             dense=true, step="0.1"),
+            ]),
 
-          <q-card class="q-pa-md q-mb-md">
-            <div class="text-h6 q-mb-sm">Case</div>
-            <q-input v-model="case_name" label="Case name" dense />
-            <q-select v-model="profile"
-                      :options="['planar_beach','beach_dune']"
-                      label="Profile preset" dense emit-value map-options />
-            <q-input v-model.number="depth_m"          type="number" step="0.1"  label="Depth (m below SWL)" dense />
-            <q-input v-model.number="slope_rr"         type="number" step="0.01" label="Slope (rise/run)" dense />
-            <q-input v-model.number="backshore_elev_m" type="number" step="0.1"  label="Backshore elev. (m)" dense />
-            <q-input v-model.number="dune_m"           type="number" step="0.1"  label="Dune height (m)" dense />
-            <q-input v-model.number="dx_m"             type="number" step="0.1"  label="Grid dx (m)" dense />
-          </q-card>
+            card(class="q-pa-md q-mb-md", [
+              Stipple.Html.div("Wave forcing", class="text-h6 q-mb-sm"),
+              numberfield("Hrms (m)",     :hrms,       dense=true, step="0.1"),
+              numberfield("Tp (s)",       :tp,         dense=true, step="0.5"),
+              numberfield("SWL (m)",      :swl,        dense=true, step="0.1"),
+              numberfield("Duration (h)", :duration_h, dense=true, step="0.5"),
+            ]),
 
-          <q-card class="q-pa-md q-mb-md">
-            <div class="text-h6 q-mb-sm">Wave forcing</div>
-            <q-input v-model.number="hrms"       type="number" step="0.1" label="Hrms (m)" dense />
-            <q-input v-model.number="tp"         type="number" step="0.5" label="Tp (s)" dense />
-            <q-input v-model.number="swl"        type="number" step="0.1" label="SWL (m)" dense />
-            <q-input v-model.number="duration_h" type="number" step="0.5" label="Duration (h)" dense />
-          </q-card>
+            card(class="q-pa-md q-mb-md", [
+              Stipple.Html.div("Nature-Based Solution", class="text-h6 q-mb-sm"),
+              Stipple.select(:nbs_type,
+                  options=["none","marsh","dune_grass","kelp",
+                           "oyster_reef","breakwater"],
+                  label="NBS type", dense=true, emitvalue=true, mapoptions=true),
+              numberfield("Band z_min (m rel SWL)",          :nbs_z_min,   dense=true, step="0.1"),
+              numberfield("Band z_max (m rel SWL)",          :nbs_z_max,   dense=true, step="0.1"),
+              numberfield("Crest elev. (m, reef / brkwtr)",  :nbs_crest_z, dense=true, step="0.1"),
+              numberfield("Density (stems/m², veg)",         :nbs_density, dense=true, step="10"),
+              numberfield("Height (m, veg)",                 :nbs_height,  dense=true, step="0.05"),
+              numberfield("Drag Cd (veg)",                   :nbs_cd,      dense=true, step="0.1"),
+            ]),
 
-          <q-card class="q-pa-md q-mb-md">
-            <div class="text-h6 q-mb-sm">Nature-Based Solution</div>
-            <q-select v-model="nbs_type"
-                      :options="['none','marsh','dune_grass','kelp','oyster_reef','breakwater']"
-                      label="NBS type" dense emit-value map-options />
-            <q-input v-model.number="nbs_z_min"   type="number" step="0.1"  label="Band z_min (m rel SWL)" dense />
-            <q-input v-model.number="nbs_z_max"   type="number" step="0.1"  label="Band z_max (m rel SWL)" dense />
-            <q-input v-model.number="nbs_crest_z" type="number" step="0.1"  label="Crest elev. (m, reef / breakwater)" dense />
-            <q-input v-model.number="nbs_density" type="number" step="10"   label="Density (stems/m², vegetation)" dense />
-            <q-input v-model.number="nbs_height"  type="number" step="0.05" label="Height (m, vegetation)" dense />
-            <q-input v-model.number="nbs_cd"      type="number" step="0.1"  label="Drag Cd (vegetation)" dense />
-          </q-card>
+            # Validation banner — visibility tied to the reactive `validation`
+            # field via `v-show` (passed as a hyphenated NamedTuple kwarg).
+            Stipple.Html.div(
+                "⚠ ", Stipple.Html.span(@text(:validation));
+                class="q-pa-sm q-mb-sm bg-yellow-2 text-orange-9",
+                style="border-radius:4px;",
+                NamedTuple{(Symbol("v-show"),)}(("validation.length > 0",))...
+            ),
 
-          <!-- Validation banner — Vue v-show reads the reactive field -->
-          <div class="q-pa-sm q-mb-sm bg-yellow-2 text-orange-9"
-               style="border-radius:4px;"
-               v-show="validation.length > 0">
-            ⚠ {{ validation }}
-          </div>
+            # Run button — `@click(:run_clicked)` sets the field to true on
+            # click; @onbutton handler picks it up and runs the sim.
+            btn("Run simulation",
+                @click(:run_clicked),
+                color="primary", size="lg", class="q-mt-md",
+                loading=R"running", disable=R"running"),
+          ]),
 
-          <q-btn label="Run simulation"
-                 color="primary" size="lg" class="q-mt-md"
-                 :loading="running"
-                 :disable="running"
-                 @click="run_clicked = true" />
-        </div>
+          # ============= RIGHT: status / plot / history ===============
+          cell(class="col-md-6 col-sm-12", [
 
-        <!-- ===================== RIGHT: status / plot / history ===== -->
-        <div class="col-md-6 col-sm-12">
+            card(class="q-pa-md q-mb-md", [
+              Stipple.Html.div("Status", class="text-h6 q-mb-sm"),
+              # q__linear__progress isn't pre-registered in StippleUI 0.24, so
+              # use the plain HTML5 <progress> element via Stipple.progress.
+              Stipple.progress(class="q-mb-sm",
+                               max="1", value=R"progress",
+                               style="width:100%;"),
+              Stipple.Html.pre(@text(:status), class="text-mono"),
+            ]),
 
-          <q-card class="q-pa-md q-mb-md">
-            <div class="text-h6 q-mb-sm">Status</div>
-            <q-linear-progress :value="progress" color="primary" class="q-mb-sm" />
-            <pre class="text-mono">{{ status }}</pre>
-          </q-card>
+            card(class="q-pa-md q-mb-md", [
+              Stipple.Html.div("Result", class="text-h6 q-mb-sm"),
+              Stipple.Html.img(src=R"plot_url",
+                  style="max-width:100%; border:1px solid #ddd;",
+                  NamedTuple{(Symbol("v-show"),)}(("plot_url.length > 0",))...),
+              Stipple.Html.pre(@text(:volume_text), class="text-mono q-mt-sm"),
+            ]),
 
-          <q-card class="q-pa-md q-mb-md">
-            <div class="text-h6 q-mb-sm">Result</div>
-            <img :src="plot_url" v-show="plot_url.length > 0"
-                 style="max-width:100%; border:1px solid #ddd;" />
-            <pre class="text-mono q-mt-sm">{{ volume_text }}</pre>
-          </q-card>
-
-          <q-card class="q-pa-md">
-            <div class="text-h6 q-mb-sm">Recent runs</div>
-            <q-list dense>
-              <q-item v-for="(h, i) in history" :key="i">
-                <q-item-section>
-                  <pre class="text-mono">{{ h }}</pre>
-                </q-item-section>
-              </q-item>
-            </q-list>
-          </q-card>
-
-        </div>
-      </div>
-    </div>
-    """
+            card(class="q-pa-md", [
+              Stipple.Html.div("Recent runs", class="text-h6 q-mb-sm"),
+              Stipple.Html.pre(@text(:history), class="text-mono"),
+            ]),
+          ]),
+        ]),
+    ])
 end
 
 # ---------------------------------------------------------------------------
