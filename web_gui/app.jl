@@ -820,11 +820,16 @@ function ui()
               Stipple.Html.pre(@text(:history),
                   class="text-mono",
                   style="font-size:11px;margin:0;max-height:180px;overflow:auto;"),
-              Stipple.Html.div(
+              # IMPORTANT: pass children as a Vector — Stipple.Html.div
+              # treats positional args ambiguously and the second one was
+              # being merged into the parent's attribute list, producing
+              # malformed HTML that crashed Vue's mount and gave a blank
+              # page in production browsers.
+              Stipple.Html.div(class="text-caption q-mt-xs",
+                  style="font-size:10px;word-break:break-all;", [
                   Stipple.Html.span("Output dir: ", class="text-grey-7"),
                   Stipple.Html.span(@text(:last_workdir), class="text-mono"),
-                  class="text-caption q-mt-xs",
-                  style="font-size:10px;word-break:break-all;"),
+              ]),
             ]),
 
           ]),
