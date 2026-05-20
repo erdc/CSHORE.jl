@@ -373,7 +373,17 @@ isdir(PUBLIC_DIR) || mkpath(PUBLIC_DIR)
             # serve from server_document_root for unclear reasons in this
             # @app context). Browser receives a self-contained <img>;
             # works for any reasonable plot size (~ hundreds of KB).
-            plot_url = "data:image/png;base64," * base64encode(read(png_path))
+            # DIAG: first try a tiny known-good test image (1x1 red pixel).
+            # If THIS shows up but the real PNG doesn't, the issue is
+            # data-URI size (Stipple/WS payload limit). If even this
+            # doesn't show, the issue is reactive update propagation.
+            plot_url = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8/5+hHgAHggJ/PchI7wAAAABJRU5ErkJggg=="
+            println("[plot] TINY test image set; length(plot_url)=$(length(plot_url))")
+            sleep(2)   # give the browser a chance to render the tiny one
+            # Now try the real image
+            real_url = "data:image/png;base64," * base64encode(read(png_path))
+            plot_url = real_url
+            println("[plot] REAL image: png_path=$png_path size=$(filesize(png_path))B  plot_url length=$(length(plot_url))")
             status   = "Done in $(dt)s. NetCDF: $ncpath"
             # Prepend new line; keep last 10.
             new_line = "$(Dates.format(Dates.now(), "HH:MM:SS")) OK $(dt)s  $(case_)"
