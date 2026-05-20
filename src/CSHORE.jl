@@ -102,6 +102,7 @@ export DikeErosionInput, ClayInput, TidalInput, CurrentInput
 export AeolianConfig, AeolianVegetationModel, ContourVegetation, DensityVegetation
 export IgConfig, compute_ig_field!
 export UndertowConfig, AsymmetryConfig, PhaseLagConfig, BailardConfig
+export WaveNonlinearityConfig
 export GroundwaterConfig, step_groundwater!
 export VegetationSpecies, MultiSpeciesVegetation
 export species_dune_grass, species_shrub, species_forb
