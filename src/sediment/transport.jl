@@ -72,6 +72,25 @@ end
 
 default_transport(nf::Int) = OriginalCshoreTransport()
 
+@inline function _extrapo_ramp!(F::AbstractMatrix{Float64},
+                                 j_start::Int, j_end::Int,
+                                 n_extrap::Int, nf::Int)
+    j_start < j_end || return
+    j_ramp_end = min(j_start + n_extrap, j_end)
+    n_ramp = j_ramp_end - j_start
+    @inbounds for k in 1:nf
+        y = F[j_start, k]
+        dely = y / (n_extrap + 1)
+        for j in 1:n_ramp
+            F[j_start + j, k] = y - dely * j
+        end
+        for j in (j_ramp_end + 1):j_end
+            F[j, k] = 0.0
+        end
+    end
+    return
+end
+
 """
     sedtra!(state, config, l; method=OriginalCshoreTransport())
 
@@ -401,17 +420,25 @@ function sedtra!(state::CshoreState, config::CshoreConfig, l::Int;
             end
         end
 
-        # Flat-extrapolation past jdry to jmax (if jdry < jmax)
         jd = min(jdry, jmax_l)
         if jd < jmax_l
-            @inbounds for k in 1:nf
-                qb_jd = state.qbx[jd, k]; qs_jd = state.qsx[jd, k]; q_jd = state.q[jd, k]
-                for j in (jd + 1):jmax_l
-                    state.qbx[j, k] = qb_jd; state.qsx[j, k] = qs_jd; state.q[j, k] = q_jd
-                end
+            hrms_max = maximum(config.boundary.hrmsbc)
+            n_extrap = 1 + round(Int, hrms_max / (2.0 * config.grid.dx))
+            _extrapo_ramp!(view(state.qbx, :, :), jd, jmax_l, n_extrap, nf)
+            _extrapo_ramp!(view(state.qsx, :, :), jd, jmax_l, n_extrap, nf)
+            if iangle == 1
+                _extrapo_ramp!(view(state.qby, :, :), jd, jmax_l, n_extrap, nf)
+                _extrapo_ramp!(view(state.qsy, :, :), jd, jmax_l, n_extrap, nf)
             end
-            q_jd_total = qraw_total[jd]
-            @inbounds for j in (jd + 1):jmax_l; qraw_total[j] = q_jd_total; end
+            @inbounds for j in (jd + 1):jmax_l
+                acc = 0.0
+                for k in 1:nf
+                    qk = (state.qbx[j, k] + state.qsx[j, k]) / sporo1
+                    state.q[j, k] = qk
+                    acc += qk
+                end
+                qraw_total[j] = acc
+            end
         end
 
         # Recompute qraw_total for the swash zone from scratch (clean sum)
@@ -422,21 +449,23 @@ function sedtra!(state::CshoreState, config::CshoreConfig, l::Int;
         end
 
     else
-        # No swash transport — flat extrapolation past the runup node
         if jr < jmax_l
-            @inbounds for k in 1:nf
-                qb_jr = state.qbx[jr, k]
-                qs_jr = state.qsx[jr, k]
-                q_jr  = state.q[jr, k]
-                for j in (jr + 1):jmax_l
-                    state.qbx[j, k] = qb_jr
-                    state.qsx[j, k] = qs_jr
-                    state.q[j, k]   = q_jr
-                end
+            hrms_max = maximum(config.boundary.hrmsbc)
+            n_extrap = 1 + round(Int, hrms_max / (2.0 * config.grid.dx))
+            _extrapo_ramp!(view(state.qbx, :, :), jr, jmax_l, n_extrap, nf)
+            _extrapo_ramp!(view(state.qsx, :, :), jr, jmax_l, n_extrap, nf)
+            if iangle == 1
+                _extrapo_ramp!(view(state.qby, :, :), jr, jmax_l, n_extrap, nf)
+                _extrapo_ramp!(view(state.qsy, :, :), jr, jmax_l, n_extrap, nf)
             end
-            q_jr_total = qraw_total[jr]
             @inbounds for j in (jr + 1):jmax_l
-                qraw_total[j] = q_jr_total
+                acc = 0.0
+                for k in 1:nf
+                    qk = (state.qbx[j, k] + state.qsx[j, k]) / sporo1
+                    state.q[j, k] = qk
+                    acc += qk
+                end
+                qraw_total[j] = acc
             end
         end
     end
