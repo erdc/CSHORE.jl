@@ -1,77 +1,36 @@
-# =============================================================================
-# fly.toml — CSHORE.jl Web GUI deployment config
+# fly.toml app configuration file generated for cshore-jl on 2026-05-20T20:16:36Z
 #
-# Place this at the REPO ROOT so the Docker build context includes both
-# /web_gui and the top-level CSHORE source the Stipple app dev-installs.
+# See https://fly.io/docs/reference/configuration/ for information about how to use this file.
 #
-# First-time setup:
-#   $ brew install flyctl        # or: curl -L https://fly.io/install.sh | sh
-#   $ fly auth login
-#   $ fly launch --copy-config --no-deploy   # picks up THIS file
-#   $ fly deploy
-#
-# Subsequent deploys: just `fly deploy`.
-# =============================================================================
 
-app             = "cshore-jl"       # the actual reserved app name on Fly
-primary_region  = "yyz"             # matches Fly's auto-launch default; change to iad/sjc/ams if you prefer a closer region
+app = 'cshore-jl'
+primary_region = 'yyz'
 
 [build]
-  # Build context defaults to the directory containing fly.toml — i.e.
-  # the repo root — which is what we need so the Dockerfile can COPY
-  # in both web_gui/ AND the top-level src/.
-  #
-  # Currently pointing at the LAZY variant: install-only at build time
-  # (no precompile), then let the first incoming HTTP request trigger
-  # compilation on the runtime VM. This avoids the OOM kill that the
-  # eager-precompile path triggers on Fly's 2-GB remote builder during
-  # the Makie/CairoMakie precompile.
-  #
-  # To switch back to eager precompile once we're sure the builder can
-  # handle it (e.g. after bumping to a larger build VM), change this to
-  # "web_gui/Dockerfile" or "web_gui/Dockerfile.chunked-precompile".
-  dockerfile = "web_gui/Dockerfile.lazy-precompile"
+  dockerfile = 'web_gui/Dockerfile.lazy-precompile'
 
 [env]
-  # Genie / Stipple environment. Overridden inside the Dockerfile too,
-  # but listing here makes the deployment config self-documenting.
-  GENIE_ENV         = "prod"
-  HOST              = "0.0.0.0"
-  PORT              = "8000"
-  JULIA_DEPOT_PATH  = "/app/.julia"
-  JULIA_PROJECT     = "/app/web_gui"
+  GENIE_ENV = 'prod'
+  HOST = '0.0.0.0'
+  JULIA_DEPOT_PATH = '/app/.julia'
+  JULIA_PROJECT = '/app/web_gui'
+  PORT = '8000'
 
 [http_service]
-  internal_port      = 8000
-  force_https        = true
-  # IMPORTANT: do NOT enable auto_stop. Julia cold-start is multi-minute;
-  # if the machine sleeps every request feels broken.
-  auto_stop_machines = "off"
+  internal_port = 8000
+  force_https = true
+  auto_stop_machines = 'off'
   auto_start_machines = true
   min_machines_running = 1
-  processes          = ["app"]
-
-  # WebSocket support — Stipple's reactive model pushes diffs over WS.
-  # Fly's proxy passes WS through by default as long as we don't block
-  # the protocol; nothing extra needed here.
+  processes = ['app']
 
   [http_service.concurrency]
-    # Stipple holds one process per connected client. The Julia process
-    # itself is single-process multi-thread, so concurrent users share
-    # CPU. Keep concurrency moderate to avoid GC pressure.
-    type        = "requests"
-    soft_limit  = 20
-    hard_limit  = 50
+    type = 'requests'
+    hard_limit = 50
+    soft_limit = 20
 
-# VM size. CairoMakie's lazy-compile pass peaks around 3 GB during
-# Makie/CairoMakie load, so 4 GB is the safe minimum — anything less
-# risks an OOM kill on the very first request that triggers the
-# CairoMakie cold-compile path. The +$5/mo over the 2-GB tier buys
-# meaningful safety.
 [[vm]]
-  size         = "shared-cpu-2x"
-  memory_mb    = 4096
-
-# Optional: pin a custom domain via `fly certs add cshore.example.org`
-# and add a CNAME or A record per Fly's instructions. Not required —
-# the default <app>.fly.dev URL works out of the box.
+  size = 'shared-cpu-2x'
+  cpu_kind = 'shared'
+  cpus = 2
+  memory_mb = 4096
