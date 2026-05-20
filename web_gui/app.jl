@@ -373,17 +373,7 @@ isdir(PUBLIC_DIR) || mkpath(PUBLIC_DIR)
             # serve from server_document_root for unclear reasons in this
             # @app context). Browser receives a self-contained <img>;
             # works for any reasonable plot size (~ hundreds of KB).
-            # DIAG: first try a tiny known-good test image (1x1 red pixel).
-            # If THIS shows up but the real PNG doesn't, the issue is
-            # data-URI size (Stipple/WS payload limit). If even this
-            # doesn't show, the issue is reactive update propagation.
-            plot_url = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8/5+hHgAHggJ/PchI7wAAAABJRU5ErkJggg=="
-            println("[plot] TINY test image set; length(plot_url)=$(length(plot_url))")
-            sleep(2)   # give the browser a chance to render the tiny one
-            # Now try the real image
-            real_url = "data:image/png;base64," * base64encode(read(png_path))
-            plot_url = real_url
-            println("[plot] REAL image: png_path=$png_path size=$(filesize(png_path))B  plot_url length=$(length(plot_url))")
+            plot_url = "data:image/png;base64," * base64encode(read(png_path))
             status   = "Done in $(dt)s. NetCDF: $ncpath"
             # Prepend new line; keep last 10.
             new_line = "$(Dates.format(Dates.now(), "HH:MM:SS")) OK $(dt)s  $(case_)"
@@ -483,12 +473,14 @@ function ui()
 
             card(class="q-pa-md q-mb-md", [
               Stipple.Html.div("Result", class="text-h6 q-mb-sm"),
-              # Always-mounted <img>; src bound to plot_url. Browser will
-              # show a "broken image" silently until plot_url is set, which
-              # is acceptable for the scaffold (and avoids the v-show kwarg
-              # splat that confuses Stipple).
-              Stipple.Html.img(src=R"plot_url",
-                  style="max-width:100%; border:1px solid #ddd;"),
+              # Use Stipple's imageview / q__img helper — it knows to
+              # render `src = :plot_url` as a reactive Vue binding (:src="plot_url")
+              # instead of a literal `src="plot_url"` attribute. The raw
+              # Stipple.Html.img helper doesn't process R"..." kwargs and
+              # was emitting src="plot_url" literally, hence the broken-
+              # image icon.
+              imageview(src = :plot_url,
+                        style = "max-width:100%; border:1px solid #ddd;"),
               Stipple.Html.pre(@text(:volume_text), class="text-mono q-mt-sm"),
             ]),
 
