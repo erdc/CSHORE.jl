@@ -51,51 +51,9 @@ for Fourier-number stability: `dt_th ≤ 0.4 · dz² / α_max`.
   energy balance is the caller's responsibility.
 ==============================================================================#
 
-"""
-    ThermalState
-
-Mutable runtime state for the thermal submodel. One `(nz, n_rep)`
-temperature array, one `(nz, n_rep)` ice-fraction array (1=frozen, 0=thawed),
-and the per-shore-node active-layer thickness vector `ALT`. `x_rep` holds
-the representative stations' x-coordinates.
-"""
-mutable struct ThermalState
-    T::Matrix{Float64}          # (nz_max, nn) °C  — only 1:nz_node[j] valid per column
-    ice_frac::Matrix{Float64}   # (nz_max, nn) 1=fully frozen, 0=fully thawed
-    ALT::Vector{Float64}        # (nn,) active layer thickness at every x-node
-    nz_node::Vector{Int}        # (nn,) actual column length per node
-    # Bed-top elevation at each shore node at the LAST thermal update.
-    # Used to detect erosion between calls so the column can be shifted
-    # UP before the heat advance, making the effective ALT shrink
-    # physically when erosion strips the near-surface.
-    z_top_last::Vector{Float64}
-    # --- Thermal intervention fields (per-node, set at init) ---
-    # Surface thermal resistance from sod/moss insulation (m²·K/W).
-    # Acts as a series resistance between the atmosphere and the top cell,
-    # reducing heat flux into the ground. 0.0 = no insulation.
-    R_insulation::Vector{Float64}
-    # Thermosyphon max heat extraction rate (W/m²). Active only in winter
-    # (T_surface < T[1]) — passive one-way cooling. Gaussian-blended from
-    # discrete pipe locations by the nbs_thermosyphon preset. 0.0 = none.
-    Q_thermosyphon::Vector{Float64}
-    # --- Snow cover (time-varying insulation) ---
-    # Current snow depth at each node (m). Updated each BC window by
-    # update_snow!. Converted to R = depth/k_snow and added to R_insulation.
-    snow_depth::Vector{Float64}
-    # Permanent (sod/moss) component of surface resistance (m²·K/W).
-    # Stored separately so that the time-varying snow R can be added on top
-    # without losing the base sod value each BC window.
-    R_sod_base::Vector{Float64}
-    # Initial structural hardbottom elevation per node, preserved from
-    # the config so that thermal zb_hard updates never erase structural
-    # floors (breakwaters, revetments, cobble armor, etc.).
-    zb_hard_init::Vector{Float64}
-    # Absolute scour floor per node: initial bed elevation minus 2×alt_max.
-    # Prevents the thermal hardbottom from following a scoured bed indefinitely
-    # downward (runaway artifact at cliff-base nodes that become subaqueous and
-    # receive warm ocean T_water BC). zb_hard is always ≥ this floor.
-    zb_hard_scour_floor::Vector{Float64}
-end
+# NOTE: ThermalState struct moved to thermal/thermal_types.jl so it can be
+# included before state.jl (lets CshoreState.thermal be typed concretely).
+# Field documentation lives in thermal_types.jl.
 
 """
     initialize_thermal_state(config, cstate) -> ThermalState

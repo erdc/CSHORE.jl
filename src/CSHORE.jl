@@ -32,6 +32,11 @@ using FFTW
 # Configuration (immutable inputs)
 include("config.jl")
 
+# ThermalState struct (needs to precede state.jl so CshoreState.thermal
+# can use the concrete Union{Nothing,ThermalState} type instead of Any).
+# Methods that operate on ThermalState live in thermal/thermal.jl below.
+include("thermal/thermal_types.jl")
+
 # Mutable simulation state
 include("state.jl")
 

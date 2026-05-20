@@ -286,9 +286,7 @@ mutable struct CshoreState
 
     # ----- Thermal / permafrost submodel (optional) -----
     # Populated by `initialize_state` when `config.thermal !== nothing`.
-    # Stored as `Any` here so state.jl can be included before thermal.jl;
-    # the true type is `Union{Nothing, ThermalState}` at use time.
-    thermal::Any
+    thermal::Union{Nothing, ThermalState}
 end
 
 """
