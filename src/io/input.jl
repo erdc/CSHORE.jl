@@ -745,6 +745,25 @@ function build_config(; dx::Float64, bathymetry_x::Vector{Float64},
     np = length(bathymetry_x)
     np == length(bathymetry_z) || throw(DimensionMismatch("bathymetry_x and bathymetry_z must match"))
 
+    # ── Wave-nonlinearity deprecation warnings (silent when wave_nonlinearity
+    # is the source of truth or all legacy fields are at their defaults) ──
+    if wave_nonlinearity === nothing
+        legacy_used = (facSK != 1.0) || (facAS != 0.0) || (ur_sk_ref != 0.20) ||
+                      (alpha_sk != 0.0) || (biphase_relax_L != 0.0) ||
+                      (asymm !== nothing) || (phase_lag !== nothing) ||
+                      (bailard !== nothing) ||
+                      (options.iasym != 0) || (options.iskew_spatial != 0)
+        if legacy_used
+            Base.depwarn(
+                "Legacy wave-nonlinearity kwargs (facSK / facAS / ur_sk_ref / " *
+                "alpha_sk / biphase_relax_L / asymm / phase_lag / bailard) and " *
+                "OptionFlags.iasym / iskew_spatial are deprecated. Pass " *
+                "`wave_nonlinearity = WaveNonlinearityConfig(...)` to build_config " *
+                "instead — see the WaveNonlinearityConfig docstring for fields.",
+                :build_config)
+        end
+    end
+
     # Convenience: auto-build PorousInput from simple vector kwargs
     if porous === nothing && porous_z !== nothing
         length(porous_z) == np ||

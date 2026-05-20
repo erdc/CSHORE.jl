@@ -1135,38 +1135,34 @@ function transform_waves!(state::CshoreState, config::CshoreConfig,
         state.usta[i]  = sigt > 1e-10 ? min(state.umean[i] / sigt, 1.0) : 0.0
 
         # Wave nonlinearity: always store Ursell; compute Sk/As by chosen
-        # method. Method selection precedence:
-        #   1. AsymmetryConfig (config.asymm) — preferred, allows :boussinesq_diss
-        #   2. Legacy options.iasym integer (1=Ruessink, 2=Stokes2)
-        # Transport coupling is gated by options.iasym in sedtra!.
+        # closure family. Method comes from WaveNonlinearityConfig.closure;
+        # fanned out from legacy AsymmetryConfig / iasym int when needed.
         # Note: use wkp_arr[i] (local wavenumber) — NOT wn[i] (Cg/Cp ratio).
         state.ursell[i] = ursell_number(state.hrms[i], state.wkp_arr[i], state.h[i])
-        sk_method = if config.asymm !== nothing
-            config.asymm.method
-        elseif config.options.iasym == 2
-            :stokes2
-        else
-            :ruessink
-        end
+        nl_d = nonlinearity(config)
+        sk_method = nl_d.closure
         sk, as_ = if sk_method == :stokes2 || sk_method == :boussinesq_diss
             # Sk from Stokes2 (zero-calibration); As filled by Ruessink as a
             # fallback so :stokes2 still has a non-zero As value if the user
-            # has facAS > 0. For :boussinesq_diss this gets overwritten in
+            # has asymmetry > 0. For :boussinesq_diss As gets overwritten in
             # a second pass below using the dissipation gradient.
             sk_s2, _ = stokes2_skewness(state.wkp_arr[i], state.h[i], state.hrms[i])
             _, as_r = ruessink_skewness_asymmetry(state.ursell[i])
             (sk_s2, sk_method == :boussinesq_diss ? 0.0 : as_r)
+        elseif sk_method == :linear
+            (0.0, 0.0)
         else
             # :ruessink (default) — Ursell-based Sk and As
             ruessink_skewness_asymmetry(state.ursell[i])
         end
 
-        # ── Feature 3: biphase relaxation along profile ───────────────────────
-        # When biphase_relax_L > 0, the Ruessink equilibrium biphase β_eq(Ur)
-        # is not applied instantaneously; instead it relaxes spatially:
+        # ── Biphase relaxation along the profile ──────────────────────────
+        # When biphase_relax_length > 0 (and the closure is :ruessink), the
+        # equilibrium biphase β_eq(Ur) is not applied instantaneously;
+        # instead it relaxes spatially:
         #   β[i] = β[i-1] + (β_eq[i] - β[i-1]) * dx / L_relax
         # The amplitude B is taken from the equilibrium value at each node.
-        if config.biphase_relax_L > 0.0 && config.options.iasym == 1
+        if nl_d.biphase_relax_length > 0.0 && sk_method == :ruessink
             ur_i   = state.ursell[i]
             if ur_i > 0.0
                 # Extract equilibrium B and β from Ruessink
@@ -1174,7 +1170,7 @@ function transform_waves!(state::CshoreState, config::CshoreConfig,
                 B_eq   = p1 + (p2 - p1) / (1.0 + exp((p3 - log(ur_i)) / p4))
                 β_eq   = -π / 2.0 * (1.0 - tanh(p5 / ur_i^p6))
                 β_prev = i == 1 ? β_eq : state.biphase[i - 1]
-                α      = min(1.0, dx / config.biphase_relax_L)
+                α      = min(1.0, dx / nl_d.biphase_relax_length)
                 β_i    = β_prev + α * (β_eq - β_prev)
                 state.biphase[i] = β_i
                 sk  = B_eq * cos(β_i)
@@ -1183,7 +1179,7 @@ function transform_waves!(state::CshoreState, config::CshoreConfig,
                 state.biphase[i] = 0.0
             end
         else
-            state.biphase[i] = config.options.iasym == 1 ?
+            state.biphase[i] = sk_method == :ruessink ?
                 atan(as_, sk) : 0.0   # store static biphase for diagnostics
         end
 
@@ -1309,8 +1305,8 @@ function transform_waves!(state::CshoreState, config::CshoreConfig,
     end
 
     # ── Boussinesq asymmetry from breaker-dissipation gradient ──────────────
-    # When config.asymm.method == :boussinesq_diss, override state.asymmetry
-    # with the Doering & Bowen (1995) / Reniers et al. (2004) closure:
+    # When closure == :boussinesq_diss, override state.asymmetry with the
+    # Doering & Bowen (1995) / Reniers et al. (2004) closure:
     #
     #   As(j) = -K_as · (∂Db/∂x · h) / (g · max(Hrms², ε) · ω)
     #
@@ -1319,10 +1315,11 @@ function transform_waves!(state::CshoreState, config::CshoreConfig,
     # acceleration-skewness signature that the Ursell-based Ruessink form
     # misses. Sk has already been set above (Stokes2). The result is clamped
     # to ±diss_grad_cap to prevent runaway in numerically rough zones.
-    if config.asymm !== nothing && config.asymm.method == :boussinesq_diss && jp1 ≥ 3
-        K_as = config.asymm.K_as
-        cap  = config.asymm.diss_grad_cap
-        win  = max(1, config.asymm.smooth_diss_window)
+    nl_bd = nonlinearity(config)
+    if nl_bd.closure == :boussinesq_diss && jp1 ≥ 3
+        K_as = nl_bd.K_as
+        cap  = nl_bd.diss_grad_cap
+        win  = max(1, nl_bd.smooth_diss_window)
 
         # Optional pre-smooth Db with a centered boxcar (helps numerical noise)
         Db_smooth = similar(state.dbsta, jp1)
@@ -1367,7 +1364,7 @@ function transform_waves!(state::CshoreState, config::CshoreConfig,
         smooth_tridiagonal!(view(state.dbsta,  1:jp1))
         # Smooth the Boussinesq-derived As alongside dbsta (consistent with
         # the smoothing applied to its source field).
-        if config.asymm !== nothing && config.asymm.method == :boussinesq_diss
+        if nl_bd.closure == :boussinesq_diss
             smooth_tridiagonal!(view(state.asymmetry, 1:jp1))
         end
         if iveg == 3
