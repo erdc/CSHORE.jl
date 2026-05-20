@@ -71,7 +71,26 @@ Genie.config.cdn_enabled = false
 # because nothing we persist depends on it; for a multi-user deploy you'd
 # want a stable token in a config file outside the repo.
 using Random
-Genie.Secrets.secret_token!(Random.randstring(64))
+# Persisted hex secret in web_gui/.secret_token so cookies survive across
+# restarts. Must be hex (64 chars) — Genie calls hex2bytes() downstream.
+# Gitignored. Delete the file to rotate.
+const _SECRET_FILE = joinpath(SCRIPT_DIR, ".secret_token")
+function _load_or_create_secret()
+    if isfile(_SECRET_FILE)
+        tok = String(strip(read(_SECRET_FILE, String)))
+        if length(tok) == 64 && all(c -> isdigit(c) || ('a' <= lowercase(c) <= 'f'), tok)
+            return tok
+        end
+    end
+    tok = bytes2hex(rand(UInt8, 32))
+    try
+        write(_SECRET_FILE, tok); chmod(_SECRET_FILE, 0o600)
+    catch e
+        @warn "web_gui: could not persist secret token" exception=e
+    end
+    return tok
+end
+Genie.Secrets.secret_token!(_load_or_create_secret())
 
 @genietools
 
@@ -375,9 +394,6 @@ end
 #   - The Quasar component names are q__* with double underscores
 # ---------------------------------------------------------------------------
 function ui()
-    # Wrap the whole layout in a top-level div so the @page handler gets
-    # one root element. `page()` in Stipple is a model-wrapper (expects a
-    # ReactiveModel), not a layout helper — don't use it here.
     Stipple.Html.div(class="q-pa-md", [
         Stipple.Html.h4("CSHORE.jl — Web GUI (scaffold)", class="q-mb-md"),
         row([
@@ -419,14 +435,11 @@ function ui()
               numberfield("Drag Cd (veg)",                   :nbs_cd,      dense=true, step="0.1"),
             ]),
 
-            # Validation banner — visibility tied to the reactive `validation`
-            # field via `v-show` (passed as a hyphenated NamedTuple kwarg).
-            Stipple.Html.div(
-                "⚠ ", Stipple.Html.span(@text(:validation));
-                class="q-pa-sm q-mb-sm bg-yellow-2 text-orange-9",
-                style="border-radius:4px;",
-                NamedTuple{(Symbol("v-show"),)}(("validation.length > 0",))...
-            ),
+            # Validation banner — simple <pre> instead of v-show'd div to
+            # avoid the hyphenated-attr kwarg splat that confuses Stipple.
+            # Just renders empty when validation is "".
+            Stipple.Html.pre(@text(:validation),
+                class="q-pa-sm q-mb-sm text-orange-9", style="color:#a36;"),
 
             # Run button — `@click(:run_clicked)` sets the field to true on
             # click; @onbutton handler picks it up and runs the sim.
@@ -451,9 +464,12 @@ function ui()
 
             card(class="q-pa-md q-mb-md", [
               Stipple.Html.div("Result", class="text-h6 q-mb-sm"),
+              # Always-mounted <img>; src bound to plot_url. Browser will
+              # show a "broken image" silently until plot_url is set, which
+              # is acceptable for the scaffold (and avoids the v-show kwarg
+              # splat that confuses Stipple).
               Stipple.Html.img(src=R"plot_url",
-                  style="max-width:100%; border:1px solid #ddd;",
-                  NamedTuple{(Symbol("v-show"),)}(("plot_url.length > 0",))...),
+                  style="max-width:100%; border:1px solid #ddd;"),
               Stipple.Html.pre(@text(:volume_text), class="text-mono q-mt-sm"),
             ]),
 
