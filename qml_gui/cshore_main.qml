@@ -21,8 +21,8 @@ import jlqml
 ApplicationWindow {
     id: root
     visible: true
-    width: 1080
-    height: 820
+    width: 1180
+    height: 880
     title: "CSHORE.jl — Quick Run (QML)"
 
     function fnum(v, digits) {
@@ -32,6 +32,37 @@ ApplicationWindow {
     function setNum(key, txt) {
         var n = parseFloat(txt);
         if (!isNaN(n)) params[key] = n;
+    }
+
+    // --------- Menu bar: File (Save / Load preset, Quit) ---------------
+    menuBar: MenuBar {
+        Menu {
+            title: "&File"
+            MenuItem { text: "Save preset…"; onTriggered: savePresetDialog.open() }
+            MenuItem { text: "Load preset…"; onTriggered: loadPresetDialog.open() }
+            MenuSeparator {}
+            MenuItem { text: "Open last output dir"
+                       enabled: ui.lastWorkdir.length > 0
+                       onTriggered: Julia.open_last_workdir() }
+            MenuSeparator {}
+            MenuItem { text: "Quit"; onTriggered: Qt.quit() }
+        }
+    }
+
+    FileDialog {
+        id: savePresetDialog
+        title: "Save preset as…"
+        fileMode: FileDialog.SaveFile
+        defaultSuffix: "json"
+        nameFilters: ["JSON preset (*.json)", "All files (*)"]
+        onAccepted: Julia.save_preset_path(selectedFile.toString())
+    }
+    FileDialog {
+        id: loadPresetDialog
+        title: "Load preset"
+        fileMode: FileDialog.OpenFile
+        nameFilters: ["JSON preset (*.json)", "All files (*)"]
+        onAccepted: Julia.load_preset_path(selectedFile.toString())
     }
 
     // --------- File dialogs (one each for bathy + waves) ---------------
@@ -373,6 +404,116 @@ ApplicationWindow {
                     }
                 }
 
+                // ---------- Nature-Based Solutions (NBS) ------------------
+                // Hybrid / natural infrastructure: vegetated marsh or dune
+                // grass, and porous structures like oyster reefs / submerged
+                // breakwaters. Each subsection has an on/off toggle plus an
+                // [x_start, x_end] band; outside the band the feature is
+                // inert. Maps to OptionFlags(iveg, iperm) + VegetationInput
+                // / PorousInput in the Julia side.
+                GroupBox {
+                    title: "Nature-Based Solutions (vegetation, reefs)"
+                    Layout.fillWidth: true
+                    ColumnLayout {
+                        anchors.fill: parent
+                        spacing: 6
+
+                        // --- Vegetation ---------------------------------
+                        CheckBox {
+                            text: "Vegetation (marsh / dune grass)"
+                            checked: params.veg_on
+                            onToggled: params.veg_on = checked
+                        }
+                        GridLayout {
+                            columns: 2
+                            Layout.fillWidth: true
+                            columnSpacing: 12
+                            enabled: params.veg_on
+
+                            Label { text: "Band x_start (m)" }
+                            TextField { Layout.fillWidth: true
+                                text: fnum(params.veg_x_start, 1)
+                                onEditingFinished: setNum("veg_x_start", text) }
+
+                            Label { text: "Band x_end (m)" }
+                            TextField { Layout.fillWidth: true
+                                text: fnum(params.veg_x_end, 1)
+                                onEditingFinished: setNum("veg_x_end", text) }
+
+                            Label { text: "Stem density (stems/m²)" }
+                            TextField { Layout.fillWidth: true
+                                text: fnum(params.veg_density, 1)
+                                onEditingFinished: setNum("veg_density", text) }
+
+                            Label { text: "Blade width (m)" }
+                            TextField { Layout.fillWidth: true
+                                text: fnum(params.veg_blade_w, 4)
+                                onEditingFinished: setNum("veg_blade_w", text) }
+
+                            Label { text: "Stem height (m)" }
+                            TextField { Layout.fillWidth: true
+                                text: fnum(params.veg_height, 2)
+                                onEditingFinished: setNum("veg_height", text) }
+
+                            Label { text: "Drag coefficient Cd" }
+                            TextField { Layout.fillWidth: true
+                                text: fnum(params.veg_cd, 2)
+                                onEditingFinished: setNum("veg_cd", text) }
+                        }
+
+                        Rectangle { Layout.fillWidth: true; height: 1; color: "#ddd" }
+
+                        // --- Porous reef / breakwater -------------------
+                        CheckBox {
+                            text: "Porous structure (oyster reef / breakwater)"
+                            checked: params.reef_on
+                            onToggled: params.reef_on = checked
+                        }
+                        GridLayout {
+                            columns: 2
+                            Layout.fillWidth: true
+                            columnSpacing: 12
+                            enabled: params.reef_on
+
+                            Label { text: "Band x_start (m)" }
+                            TextField { Layout.fillWidth: true
+                                text: fnum(params.reef_x_start, 1)
+                                onEditingFinished: setNum("reef_x_start", text) }
+
+                            Label { text: "Band x_end (m)" }
+                            TextField { Layout.fillWidth: true
+                                text: fnum(params.reef_x_end, 1)
+                                onEditingFinished: setNum("reef_x_end", text) }
+
+                            Label { text: "Crest elev. (m, rel. SWL)" }
+                            TextField { Layout.fillWidth: true
+                                text: fnum(params.reef_crest_z, 2)
+                                onEditingFinished: setNum("reef_crest_z", text) }
+
+                            Label { text: "Porosity (-)" }
+                            TextField { Layout.fillWidth: true
+                                text: fnum(params.reef_porosity, 2)
+                                onEditingFinished: setNum("reef_porosity", text) }
+
+                            Label { text: "Stone Dn50 (m)" }
+                            TextField { Layout.fillWidth: true
+                                text: fnum(params.reef_stone_d, 3)
+                                onEditingFinished: setNum("reef_stone_d", text) }
+                        }
+
+                        Label {
+                            Layout.fillWidth: true
+                            wrapMode: Text.Wrap
+                            font.pointSize: 9
+                            color: "#666"
+                            text: "Vegetation: density × blade-width controls drag; band defines " +
+                                  "the cross-shore extent of the planting. " +
+                                  "Reef: bed is elevated to the crest elevation within the band; " +
+                                  "porosity & stone size set wave dissipation through the structure."
+                        }
+                    }
+                }
+
                 // ---------- Free model parameters -------------------------
                 GroupBox {
                     title: "Free model parameters"
@@ -449,6 +590,17 @@ ApplicationWindow {
                     }
 
                     Button {
+                        id: cancelButton
+                        text: ui.cancelReq ? "Cancelling…" : "Cancel"
+                        enabled: ui.running && !ui.cancelReq
+                        Layout.preferredWidth: 100
+                        onClicked: {
+                            console.log("[qml] Cancel clicked");
+                            Julia.request_cancel();
+                        }
+                    }
+
+                    Button {
                         text: "Test"
                         Layout.preferredWidth: 70
                         onClicked: {
@@ -518,6 +670,38 @@ ApplicationWindow {
                     fillMode: Image.PreserveAspectFit
                     cache: false
                     asynchronous: true
+                }
+            }
+
+            // Run history -----------------------------------------------
+            GroupBox {
+                title: "Recent runs"
+                Layout.fillWidth: true
+                Layout.preferredHeight: 150
+                ColumnLayout {
+                    anchors.fill: parent
+                    spacing: 4
+
+                    ScrollView {
+                        Layout.fillWidth: true
+                        Layout.fillHeight: true
+                        TextArea {
+                            text: ui.history
+                            readOnly: true
+                            wrapMode: TextArea.NoWrap
+                            font.family: "Menlo, Consolas, monospace"
+                            font.pointSize: 9
+                        }
+                    }
+                    RowLayout {
+                        Layout.fillWidth: true
+                        Button {
+                            text: "Open last output dir"
+                            enabled: ui.lastWorkdir.length > 0
+                            onClicked: Julia.open_last_workdir()
+                        }
+                        Item { Layout.fillWidth: true }
+                    }
                 }
             }
 
