@@ -20,7 +20,17 @@ primary_region  = "iad"             # iad=Ashburn, sjc=San Jose, ams=Amsterdam, 
   # Build context defaults to the directory containing fly.toml — i.e.
   # the repo root — which is what we need so the Dockerfile can COPY
   # in both web_gui/ AND the top-level src/.
-  dockerfile = "web_gui/Dockerfile"
+  #
+  # Currently pointing at the LAZY variant: install-only at build time
+  # (no precompile), then let the first incoming HTTP request trigger
+  # compilation on the runtime VM. This avoids the OOM kill that the
+  # eager-precompile path triggers on Fly's 2-GB remote builder during
+  # the Makie/CairoMakie precompile.
+  #
+  # To switch back to eager precompile once we're sure the builder can
+  # handle it (e.g. after bumping to a larger build VM), change this to
+  # "web_gui/Dockerfile" or "web_gui/Dockerfile.chunked-precompile".
+  dockerfile = "web_gui/Dockerfile.lazy-precompile"
 
 [env]
   # Genie / Stipple environment. Overridden inside the Dockerfile too,
