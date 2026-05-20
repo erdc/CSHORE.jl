@@ -92,8 +92,14 @@ include("bmi.jl")
 # Quasi-2D transect-grid framework (must come after bmi.jl — uses CshoreBMI)
 include("q2d/transect_grid.jl")
 
-# High-level presets (must come after driver.jl + io/input.jl)
-include("presets.jl")
+# High-level presets (must come after driver.jl + io/input.jl).
+# Split by category — order matters: nbs.jl uses helpers from profiles.jl,
+# quick_run.jl uses everything else.
+include("presets/profiles.jl")    # planar_beach, beach_dune_profile, etc.
+include("presets/sediment.jl")    # sediment_fine_sand, …, spatially_varying_fractions
+include("presets/nbs.jl")         # nbs_eelgrass / kelp / breakwater / revetment / thermosyphon …
+include("presets/forcing.jl")     # constant_waves, storm_sequence, seasonal_*
+include("presets/quick_run.jl")   # quick_run — single-call simulation entry point
 
 # Visualization (CairoMakie-based plotting utilities)
 include("plotting.jl")
