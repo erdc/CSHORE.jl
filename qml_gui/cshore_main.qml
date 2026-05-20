@@ -674,6 +674,195 @@ ApplicationWindow {
                     }
                 }
 
+                // ---------- Second NBS slot (optional) --------------------
+                // Identical schema to slot 1; pick a DIFFERENT type and band
+                // to stack two features (e.g. marsh in the swash zone +
+                // offshore oyster reef in deeper water).
+                GroupBox {
+                    title: "Second NBS feature (optional)"
+                    Layout.fillWidth: true
+                    ColumnLayout {
+                        anchors.fill: parent
+                        spacing: 6
+
+                        RowLayout {
+                            Layout.fillWidth: true
+                            Label { text: "Feature type"; Layout.preferredWidth: 110 }
+                            ComboBox {
+                                id: nbs2TypeCombo
+                                Layout.fillWidth: true
+                                textRole: "label"
+                                valueRole: "value"
+                                model: [
+                                    { label: "(none)",                         value: "none" },
+                                    { label: "Marsh vegetation",               value: "marsh" },
+                                    { label: "Dune grass (backshore)",         value: "dune_grass" },
+                                    { label: "Kelp / seagrass (submerged)",    value: "kelp" },
+                                    { label: "Oyster reef (porous)",           value: "oyster_reef" },
+                                    { label: "Breakwater (impermeable)",       value: "breakwater" },
+                                    { label: "Snow cover (winter)",            value: "snow" }
+                                ]
+                                currentIndex: {
+                                    var v = params.nbs2_type;
+                                    for (var i = 0; i < model.length; i++) {
+                                        if (model[i].value === v) return i;
+                                    }
+                                    return 0;
+                                }
+                                onActivated: params.nbs2_type = model[currentIndex].value
+                            }
+                        }
+
+                        GridLayout {
+                            columns: 2
+                            Layout.fillWidth: true
+                            columnSpacing: 12
+                            visible: params.nbs2_type !== "none" && params.nbs2_type !== "snow"
+
+                            Label { text: "Band z_min (m, rel. SWL)" }
+                            TextField { Layout.fillWidth: true
+                                text: fnum(params.nbs2_z_min, 2)
+                                onEditingFinished: setNum("nbs2_z_min", text) }
+
+                            Label { text: "Band z_max (m, rel. SWL)" }
+                            TextField { Layout.fillWidth: true
+                                text: fnum(params.nbs2_z_max, 2)
+                                onEditingFinished: setNum("nbs2_z_max", text) }
+                        }
+
+                        GridLayout {
+                            columns: 2
+                            Layout.fillWidth: true
+                            columnSpacing: 12
+                            visible: params.nbs2_type === "marsh" ||
+                                     params.nbs2_type === "dune_grass" ||
+                                     params.nbs2_type === "kelp"
+
+                            Label { text: "Stem density (stems/m²)" }
+                            TextField { Layout.fillWidth: true
+                                text: fnum(params.nbs2_density, 1)
+                                onEditingFinished: setNum("nbs2_density", text) }
+                            Label { text: "Blade width (m)" }
+                            TextField { Layout.fillWidth: true
+                                text: fnum(params.nbs2_blade_w, 4)
+                                onEditingFinished: setNum("nbs2_blade_w", text) }
+                            Label { text: "Plant height (m)" }
+                            TextField { Layout.fillWidth: true
+                                text: fnum(params.nbs2_height, 2)
+                                onEditingFinished: setNum("nbs2_height", text) }
+                            Label { text: "Drag coefficient Cd" }
+                            TextField { Layout.fillWidth: true
+                                text: fnum(params.nbs2_cd, 2)
+                                onEditingFinished: setNum("nbs2_cd", text) }
+                        }
+
+                        GridLayout {
+                            columns: 2
+                            Layout.fillWidth: true
+                            columnSpacing: 12
+                            visible: params.nbs2_type === "oyster_reef"
+                            Label { text: "Crest elev. (m, rel. SWL)" }
+                            TextField { Layout.fillWidth: true
+                                text: fnum(params.nbs2_crest_z, 2)
+                                onEditingFinished: setNum("nbs2_crest_z", text) }
+                            Label { text: "Porosity (-)" }
+                            TextField { Layout.fillWidth: true
+                                text: fnum(params.nbs2_porosity, 2)
+                                onEditingFinished: setNum("nbs2_porosity", text) }
+                            Label { text: "Stone Dn50 (m)" }
+                            TextField { Layout.fillWidth: true
+                                text: fnum(params.nbs2_stone_d, 3)
+                                onEditingFinished: setNum("nbs2_stone_d", text) }
+                        }
+
+                        GridLayout {
+                            columns: 2
+                            Layout.fillWidth: true
+                            columnSpacing: 12
+                            visible: params.nbs2_type === "breakwater"
+                            Label { text: "Crest elev. (m, rel. SWL)" }
+                            TextField { Layout.fillWidth: true
+                                text: fnum(params.nbs2_crest_z, 2)
+                                onEditingFinished: setNum("nbs2_crest_z", text) }
+                        }
+
+                        GridLayout {
+                            columns: 2
+                            Layout.fillWidth: true
+                            columnSpacing: 12
+                            visible: params.nbs2_type === "snow"
+                            Label { text: "Snow depth (m, constant)" }
+                            TextField { Layout.fillWidth: true
+                                text: fnum(params.nbs2_snow_depth, 3)
+                                onEditingFinished: setNum("nbs2_snow_depth", text) }
+                            Label { text: "k_snow (W/m/K)" }
+                            TextField { Layout.fillWidth: true
+                                text: fnum(params.nbs2_k_snow, 3)
+                                onEditingFinished: setNum("nbs2_k_snow", text) }
+                            Label { text: "Max depth cap (m)" }
+                            TextField { Layout.fillWidth: true
+                                text: fnum(params.nbs2_max_depth, 2)
+                                onEditingFinished: setNum("nbs2_max_depth", text) }
+                        }
+                    }
+                }
+
+                // ---------- Forcing extras: SLR + sinusoidal tide ---------
+                GroupBox {
+                    title: "Forcing extras (SLR + tide overlay)"
+                    Layout.fillWidth: true
+                    ColumnLayout {
+                        anchors.fill: parent
+                        spacing: 4
+
+                        GridLayout {
+                            columns: 2
+                            Layout.fillWidth: true
+                            columnSpacing: 12
+
+                            Label { text: "Sea-level rise offset (m)" }
+                            TextField { Layout.fillWidth: true
+                                text: fnum(params.slr_m, 2)
+                                placeholderText: "0.0 = no SLR offset"
+                                onEditingFinished: setNum("slr_m", text)
+                                ToolTip.text: "Added to every SWL value (constant or CSV). Try +0.5 m for a moderate-future scenario."
+                                ToolTip.visible: hovered; ToolTip.delay: 400 }
+                        }
+
+                        CheckBox {
+                            text: "Sinusoidal tide overlay"
+                            checked: params.tide_on
+                            onToggled: params.tide_on = checked
+                        }
+                        GridLayout {
+                            columns: 2
+                            Layout.fillWidth: true
+                            columnSpacing: 12
+                            enabled: params.tide_on
+
+                            Label { text: "Tide amplitude (m)" }
+                            TextField { Layout.fillWidth: true
+                                text: fnum(params.tide_amp_m, 2)
+                                onEditingFinished: setNum("tide_amp_m", text) }
+
+                            Label { text: "Tide period (h)" }
+                            TextField { Layout.fillWidth: true
+                                text: fnum(params.tide_period_h, 2)
+                                placeholderText: "12.42 = M2 semi-diurnal"
+                                onEditingFinished: setNum("tide_period_h", text) }
+                        }
+
+                        Label {
+                            Layout.fillWidth: true
+                            wrapMode: Text.Wrap
+                            font.pointSize: 9
+                            color: "#666"
+                            text: "SLR offset is added to every SWL value. " +
+                                  "Tide overlay adds A·sin(2π t/T) on top — useful for marsh / intertidal runs."
+                        }
+                    }
+                }
+
                 // ---------- Free model parameters -------------------------
                 GroupBox {
                     title: "Free model parameters"

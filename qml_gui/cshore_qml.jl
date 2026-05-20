@@ -483,7 +483,12 @@ function _params_snapshot_dict()
                  "nbs_type","nbs_z_min","nbs_z_max",
                  "nbs_density","nbs_blade_w","nbs_height","nbs_cd",
                  "nbs_crest_z","nbs_porosity","nbs_stone_d",
-                 "nbs_snow_depth","nbs_k_snow","nbs_max_depth")
+                 "nbs_snow_depth","nbs_k_snow","nbs_max_depth",
+                 "nbs2_type","nbs2_z_min","nbs2_z_max",
+                 "nbs2_density","nbs2_blade_w","nbs2_height","nbs2_cd",
+                 "nbs2_crest_z","nbs2_porosity","nbs2_stone_d",
+                 "nbs2_snow_depth","nbs2_k_snow","nbs2_max_depth",
+                 "slr_m","tide_on","tide_amp_m","tide_period_h")
     d = Dict{String,Any}()
     for k in keys_list
         d[k] = PARAMS[k]
@@ -998,6 +1003,27 @@ function _snapshot_params()
     nbs_k_snow     = Float64(_read("nbs_k_snow"))
     nbs_max_depth  = Float64(_read("nbs_max_depth"))
 
+    # Second NBS slot (full duplicate of nbs_* schema; "none" disables).
+    nbs2_type       = String(_read("nbs2_type"))
+    nbs2_z_min      = Float64(_read("nbs2_z_min"))
+    nbs2_z_max      = Float64(_read("nbs2_z_max"))
+    nbs2_density    = Float64(_read("nbs2_density"))
+    nbs2_blade_w    = Float64(_read("nbs2_blade_w"))
+    nbs2_height     = Float64(_read("nbs2_height"))
+    nbs2_cd         = Float64(_read("nbs2_cd"))
+    nbs2_crest_z    = Float64(_read("nbs2_crest_z"))
+    nbs2_porosity   = Float64(_read("nbs2_porosity"))
+    nbs2_stone_d    = Float64(_read("nbs2_stone_d"))
+    nbs2_snow_depth = Float64(_read("nbs2_snow_depth"))
+    nbs2_k_snow     = Float64(_read("nbs2_k_snow"))
+    nbs2_max_depth  = Float64(_read("nbs2_max_depth"))
+
+    # Forcing extras.
+    slr_m         = Float64(_read("slr_m"))
+    tide_on       = Bool(_read("tide_on"))
+    tide_amp_m    = Float64(_read("tide_amp_m"))
+    tide_period_h = Float64(_read("tide_period_h"))
+
     return (; case_name, profile, slope_rr, depth_m, backshore_elev_m, dune_m, dx_m,
               hrms, tp, swl, duration_h,
               bc_dt_hours, output_interval_s,
@@ -1010,7 +1036,12 @@ function _snapshot_params()
               nbs_type, nbs_z_min, nbs_z_max,
               nbs_density, nbs_blade_w, nbs_height, nbs_cd,
               nbs_crest_z, nbs_porosity, nbs_stone_d,
-              nbs_snow_depth, nbs_k_snow, nbs_max_depth)
+              nbs_snow_depth, nbs_k_snow, nbs_max_depth,
+              nbs2_type, nbs2_z_min, nbs2_z_max,
+              nbs2_density, nbs2_blade_w, nbs2_height, nbs2_cd,
+              nbs2_crest_z, nbs2_porosity, nbs2_stone_d,
+              nbs2_snow_depth, nbs2_k_snow, nbs2_max_depth,
+              slr_m, tide_on, tide_amp_m, tide_period_h)
 end
 
 # The simulation body, factored out so it can run either inline or on a
@@ -1086,12 +1117,34 @@ function _do_run(p::NamedTuple)
                              dt_hours=p.bc_dt_hours)
         end
 
+        # ---- Forcing overlays: SLR offset + sinusoidal tide --------------
+        # SLR simply shifts every SWL value by p.slr_m. Tide adds a sine
+        # wave with amplitude tide_amp_m and period tide_period_h. Both
+        # apply on top of whatever swlbc is — constant or CSV.
+        if p.slr_m != 0.0 || p.tide_on
+            swl_extra = zeros(length(wf.timebc))
+            if p.slr_m != 0.0
+                swl_extra .+= p.slr_m
+            end
+            if p.tide_on && p.tide_period_h > 0
+                omega = 2π / (p.tide_period_h * 3600.0)
+                swl_extra .+= p.tide_amp_m .* sin.(omega .* wf.timebc)
+            end
+            wf = merge(wf, (; swlbc=wf.swlbc .+ swl_extra))
+            _set_status("Forcing overlays: SLR=+$(p.slr_m) m" *
+                        (p.tide_on ? ", tide A=$(p.tide_amp_m) m / T=$(p.tide_period_h) h" : ""))
+        end
+
         # ---- NBS dispatch (elevation-band based) --------------------------
-        # The user picks one NBS type from the QML dropdown; the band is
-        # defined by the BED elevation range [nbs_z_min, nbs_z_max] (m, rel.
-        # SWL). Outside the band, no feature is applied. This is more
-        # geometry-portable than picking by x-coordinate — the same preset
-        # places "marsh in the swash zone" on any profile.
+        # The user picks up to TWO NBS slots; each is configured by its own
+        # bed-elevation band [z_min, z_max] (m rel. SWL) plus type-specific
+        # parameters. Outside any band, no feature is applied. This is
+        # geometry-portable — the same preset places "marsh in the swash
+        # zone" on any profile.
+        #
+        # The two slots are processed sequentially. Vegetation results merge
+        # (combined VegetationInput); structural results merge cell-by-cell
+        # (take whichever crest is higher).
         veg_input         = nothing   # → VegetationInput (iveg=1)
         porous_z_vec      = nothing   # → porous floor (iperm=1)
         hardbottom_z_vec  = nothing   # → impermeable cap (isedav=1)
@@ -1105,117 +1158,125 @@ function _do_run(p::NamedTuple)
             (m, count(m))
         end
 
-        nbs_type = p.nbs_type
-        if nbs_type != "none"
-            mask, n_in = _elev_mask(z, p.nbs_z_min, p.nbs_z_max)
+        # ---- Per-slot processor ---------------------------------------
+        # Pulls the type + type-specific fields from `p` for the given
+        # slot prefix ("" for slot 1, "2" for slot 2). Updates the
+        # outer-scope structures.
+        function _apply_slot!(slot_label::String, nbs_type::String,
+                              z_min::Float64, z_max::Float64,
+                              density::Float64, blade_w::Float64,
+                              height::Float64, cd::Float64,
+                              crest_z::Float64, porosity::Float64,
+                              stone_d::Float64,
+                              snow_depth::Float64, k_snow::Float64,
+                              max_depth::Float64)
+            nbs_type == "none" && return
+            mask, n_in = _elev_mask(z, z_min, z_max)
             if n_in == 0 && nbs_type != "snow"
-                _set_status("NBS '$nbs_type': elevation band [" *
-                            "$(p.nbs_z_min), $(p.nbs_z_max)] m contains no nodes " *
-                            "(profile z ∈ [$(round(minimum(z); digits=2)), " *
-                            "$(round(maximum(z); digits=2))]) — skipping.")
-            else
-                np = length(x)
-                if nbs_type in ("marsh", "dune_grass", "kelp")
-                    # All vegetation types share the same VegetationInput
-                    # plumbing; only the typical Cd / height / density
-                    # ranges differ (and the elevation band).
-                    vegn  = zeros(np); vegb = zeros(np); vegd = zeros(np)
-                    vegh  = zeros(np); vegrd = zeros(np); vegrh = zeros(np)
-                    for j in 1:np
-                        if mask[j]
-                            vegn[j]  = p.nbs_density
-                            vegb[j]  = p.nbs_blade_w
-                            vegd[j]  = p.nbs_height
-                            vegh[j]  = p.nbs_height
-                            vegrd[j] = 0.10        # 10 cm root depth (rough default)
-                            vegrh[j] = 0.05
-                        end
-                    end
-                    veg_input = VegetationInput(;
-                        vegcd  = p.nbs_cd, vegcdm = p.nbs_cd,
-                        vegn   = reshape(vegn, np, 1),
-                        vegb   = reshape(vegb, np, 1),
-                        vegd   = reshape(vegd, np, 1),
-                        vegh   = reshape(vegh, np, 1),
-                        vegrd  = reshape(vegrd, np, 1),
-                        vegrh  = reshape(vegrh, np, 1))
-                    _set_status("NBS $nbs_type: $n_in nodes in z ∈ [" *
-                                "$(p.nbs_z_min), $(p.nbs_z_max)] m; " *
-                                "density=$(p.nbs_density)/m², h=$(p.nbs_height) m, " *
-                                "Cd=$(p.nbs_cd)")
-
-                elseif nbs_type == "oyster_reef"
-                    # Porous structure: raise the BED surface to crest_z
-                    # within the band, with the porous-layer floor sitting
-                    # at the original bed (so the structure thickness =
-                    # crest_z - z_original > 0 inside the band).
-                    # Outside the band, the porous floor is set FAR below
-                    # the bed (so layer thickness is "huge" and the BRF
-                    # supply check doesn't shut transport off). We use a
-                    # large finite offset rather than -Inf because
-                    # build_config interpolates onto the grid with linear
-                    # interp1, and -Inf minus -Inf is NaN — which the
-                    # simulator misreads as a hardbottom everywhere.
-                    z_orig  = copy(z)
-                    z_new   = copy(z)
-                    porous_z_vec = copy(z) .- 1.0e3   # 1 km below bed ≈ unconstrained
-                    for j in 1:np
-                        if mask[j]
-                            z_new[j]        = max(z_orig[j], p.nbs_crest_z)
-                            porous_z_vec[j] = z_orig[j]
-                        end
-                    end
-                    z = z_new
-                    z_was_modified = true
-                    _set_status("NBS oyster_reef: $n_in nodes, crest z=" *
-                                "$(p.nbs_crest_z) m, porosity=$(p.nbs_porosity), " *
-                                "Dn50=$(p.nbs_stone_d) m")
-
-                elseif nbs_type == "breakwater"
-                    # Impermeable conventional structure: raise the BED to
-                    # crest_z within the band AND pin hardbottom_z = crest_z
-                    # so the structure does not erode. Outside the band, the
-                    # hardbottom is set 1 km below the bed — a finite
-                    # sentinel that gives hp ≈ 1 km (effectively unlimited
-                    # sand supply) and survives build_config's linear
-                    # interp1 cleanly (the -Inf sentinel does NOT — it
-                    # interpolates to NaN at the grid).
-                    hardbottom_z_vec = copy(z) .- 1.0e3
-                    z_new = copy(z)
-                    for j in 1:np
-                        if mask[j]
-                            z_new[j]            = max(z[j], p.nbs_crest_z)
-                            hardbottom_z_vec[j] = p.nbs_crest_z
-                        end
-                    end
-                    z = z_new
-                    z_was_modified = true
-                    _set_status("NBS breakwater: $n_in nodes elevated to z=" *
-                                "$(p.nbs_crest_z) m, impermeable hardbottom enforced.")
-
-                elseif nbs_type == "snow"
-                    # Snow cover requires the thermal submodel. The user can
-                    # have explicitly enabled thermal on the form; if not, we
-                    # enable it here and use the existing constant T values.
-                    # snow_depth is broadcast across all BC windows.
-                    if !p.thermal_on
-                        _set_status("NBS snow: auto-enabling thermal model " *
-                                    "(uses T_air=$(p.T_air_const), T_water=" *
-                                    "$(p.T_water_const) constants).")
-                    end
-                    snow_cfg = SnowConfig(; k_snow=p.nbs_k_snow,
-                                            max_depth=p.nbs_max_depth)
-                    ntimes = length(wf.timebc)
-                    snow_extra_kwargs = (; snow=snow_cfg,
-                                           snow_depth=fill(p.nbs_snow_depth, ntimes))
-                    _set_status("NBS snow: constant depth $(p.nbs_snow_depth) m, " *
-                                "k_snow=$(p.nbs_k_snow) W/m/K, cap=$(p.nbs_max_depth) m")
-
-                else
-                    _set_status("NBS: unknown type '$nbs_type' — ignoring.")
-                end
+                _set_status("NBS '$nbs_type' (slot $slot_label): band " *
+                            "z ∈ [$z_min, $z_max] m contains no nodes — skipped.")
+                return
             end
+            np = length(x)
+            if nbs_type in ("marsh", "dune_grass", "kelp")
+                # Add to (or initialize) VegetationInput.
+                # When merging two veg slots into one input, take the
+                # per-node max so each band gets its own density.
+                vn  = veg_input === nothing ? zeros(np) : vec(veg_input.vegn[:,1])
+                vb  = veg_input === nothing ? zeros(np) : vec(veg_input.vegb[:,1])
+                vd  = veg_input === nothing ? zeros(np) : vec(veg_input.vegd[:,1])
+                vh  = veg_input === nothing ? zeros(np) : vec(veg_input.vegh[:,1])
+                vrd = veg_input === nothing ? zeros(np) : vec(veg_input.vegrd[:,1])
+                vrh = veg_input === nothing ? zeros(np) : vec(veg_input.vegrh[:,1])
+                for j in 1:np
+                    if mask[j]
+                        vn[j]  = max(vn[j],  density)
+                        vb[j]  = max(vb[j],  blade_w)
+                        vd[j]  = max(vd[j],  height)
+                        vh[j]  = max(vh[j],  height)
+                        vrd[j] = max(vrd[j], 0.10)
+                        vrh[j] = max(vrh[j], 0.05)
+                    end
+                end
+                veg_input = VegetationInput(;
+                    vegcd = cd, vegcdm = cd,
+                    vegn  = reshape(vn,  np, 1),
+                    vegb  = reshape(vb,  np, 1),
+                    vegd  = reshape(vd,  np, 1),
+                    vegh  = reshape(vh,  np, 1),
+                    vegrd = reshape(vrd, np, 1),
+                    vegrh = reshape(vrh, np, 1))
+                _set_status("NBS $nbs_type (slot $slot_label): $n_in nodes, " *
+                            "density=$density/m², h=$height m, Cd=$cd")
+
+            elseif nbs_type == "oyster_reef"
+                z_orig = copy(z)
+                if porous_z_vec === nothing
+                    porous_z_vec = copy(z) .- 1.0e3
+                end
+                z_new = copy(z)
+                for j in 1:np
+                    if mask[j]
+                        z_new[j]        = max(z[j], crest_z)
+                        # Use the LOWER porous floor between slots so
+                        # structure thickness is maximised when both are
+                        # active at the same node.
+                        porous_z_vec[j] = min(porous_z_vec[j], z_orig[j])
+                    end
+                end
+                z = z_new
+                z_was_modified = true
+                _set_status("NBS oyster_reef (slot $slot_label): $n_in nodes, " *
+                            "crest z=$crest_z m, porosity=$porosity, " *
+                            "Dn50=$stone_d m")
+
+            elseif nbs_type == "breakwater"
+                if hardbottom_z_vec === nothing
+                    hardbottom_z_vec = copy(z) .- 1.0e3
+                end
+                z_new = copy(z)
+                for j in 1:np
+                    if mask[j]
+                        z_new[j]            = max(z[j], crest_z)
+                        # Take the HIGHER crest if two breakwaters overlap.
+                        hardbottom_z_vec[j] = max(hardbottom_z_vec[j], crest_z)
+                    end
+                end
+                z = z_new
+                z_was_modified = true
+                _set_status("NBS breakwater (slot $slot_label): $n_in nodes, " *
+                            "elevated to z=$crest_z m, impermeable hardbottom.")
+
+            elseif nbs_type == "snow"
+                if !p.thermal_on && isempty(snow_extra_kwargs)
+                    _set_status("NBS snow (slot $slot_label): auto-enabling " *
+                                "thermal model.")
+                end
+                snow_cfg = SnowConfig(; k_snow=k_snow, max_depth=max_depth)
+                ntimes = length(wf.timebc)
+                snow_extra_kwargs = (; snow=snow_cfg,
+                                       snow_depth=fill(snow_depth, ntimes))
+                _set_status("NBS snow (slot $slot_label): depth=$snow_depth m, " *
+                            "k_snow=$k_snow W/m/K, cap=$max_depth m")
+            else
+                _set_status("NBS slot $slot_label: unknown type '$nbs_type'.")
+            end
+            return
         end
+
+        # Run both NBS slots through the same helper.
+        _apply_slot!("1", p.nbs_type, p.nbs_z_min, p.nbs_z_max,
+                     p.nbs_density, p.nbs_blade_w, p.nbs_height, p.nbs_cd,
+                     p.nbs_crest_z, p.nbs_porosity, p.nbs_stone_d,
+                     p.nbs_snow_depth, p.nbs_k_snow, p.nbs_max_depth)
+        _apply_slot!("2", p.nbs2_type, p.nbs2_z_min, p.nbs2_z_max,
+                     p.nbs2_density, p.nbs2_blade_w, p.nbs2_height, p.nbs2_cd,
+                     p.nbs2_crest_z, p.nbs2_porosity, p.nbs2_stone_d,
+                     p.nbs2_snow_depth, p.nbs2_k_snow, p.nbs2_max_depth)
+        # We also need a top-level `nbs_type` variable for the OptionFlags
+        # snow detection below — "snow" in either slot counts.
+        nbs_type = (p.nbs_type == "snow" || p.nbs2_type == "snow") ?
+                   "snow" : p.nbs_type
 
         # ---- Sediment + multifraction ------------------------------------
         sed = make_sediment(; d50=d50_m,
@@ -1507,6 +1568,34 @@ const PARAMS = JuliaPropertyMap(
     "nbs_snow_depth" => 0.10,    # constant snow depth (m)
     "nbs_k_snow"     => 0.15,    # thermal conductivity (W/m/K)
     "nbs_max_depth"  => 0.30,    # cap (m) for degree-day model
+
+    # ----- Second NBS slot (hybrid combinations) -------------------------
+    # Allows stacking a second feature in a different elevation band, e.g.
+    # marsh in the swash zone + offshore oyster reef. Same schema as
+    # nbs_* above; "none" disables.
+    "nbs2_type"       => "none",
+    "nbs2_z_min"      => -2.0,
+    "nbs2_z_max"      => -0.5,
+    "nbs2_density"    => 200.0,
+    "nbs2_blade_w"    => 0.006,
+    "nbs2_height"     => 0.30,
+    "nbs2_cd"         => 1.0,
+    "nbs2_crest_z"    => -0.5,
+    "nbs2_porosity"   => 0.40,
+    "nbs2_stone_d"    => 0.05,
+    "nbs2_snow_depth" => 0.10,
+    "nbs2_k_snow"     => 0.15,
+    "nbs2_max_depth"  => 0.30,
+
+    # ----- Forcing extras: sea-level rise + sinusoidal tide --------------
+    # slr_m simply offsets every SWL value (constant or CSV) by this
+    # amount — convenient "what-if +0.5 m SLR" slider.
+    # When tide_on=true, an additional sinusoidal tide is overlaid:
+    #   swl_extra(t) = tide_amp_m * sin(2π t / (tide_period_h * 3600))
+    "slr_m"           => 0.0,
+    "tide_on"         => false,
+    "tide_amp_m"      => 0.5,
+    "tide_period_h"   => 12.42,    # M2 semi-diurnal
 )
 
 const UI = JuliaPropertyMap(
