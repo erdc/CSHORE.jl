@@ -181,6 +181,14 @@ function wetdry!(state::CshoreState, config::CshoreConfig, itime::Int, l::Int, i
     jwd = state.jwd
     h1  = state.h1
     h1 = max(h1, 1e-6)
+    # IG Layer-3 coupling: augment swash-front depth by c_ig_swash · hrms_ig.
+    # Reads state.hrms_ig from the previous substep (zero on cold start);
+    # compute_ig_field! refreshes it at the end of each substep. The lag is
+    # acceptable because IG amplitude changes slowly relative to the
+    # adaptive morphodynamic Δt. No-op when config.ig === nothing.
+    if config.ig !== nothing && config.ig.c_ig_swash > 0.0 && jwd <= length(state.hrms_ig)
+        h1 += config.ig.c_ig_swash * state.hrms_ig[jwd]
+    end
     state.hwd[jwd] = h1
     bgh3 = bwd * GRAV * h1^3
 
