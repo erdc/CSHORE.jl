@@ -833,10 +833,63 @@ function ui()
 end
 
 # ---------------------------------------------------------------------------
-# Routes. `/public/*` is Genie's default static path — we save plot PNGs
-# into web_gui/public/ so they're served back automatically.
-# ---------------------------------------------------------------------------
-@page("/", ui)
+# Custom layout — drop Stipple's default `v-if="isready"` gating so the
+# form renders immediately even if the WebSocket subscription is slow to
+# establish or temporarily broken. Without this, a stalled WS handshake
+# in the browser shows up as an entirely blank page (Vue refuses to
+# render the gated content until isready=true, which is set by a JS
+# callback that only fires on successful WS subscription).
+#
+# Everything else mirrors Stipple's DEFAULT_LAYOUT — themes + asset
+# links via @yield, sesstoken, the Genie footer template, etc.
+const PAGE_LAYOUT = """<!DOCTYPE html>
+<html>
+  <head>
+    <meta charset="utf-8">
+    <% Stipple.sesstoken() %>
+    <title>CSHORE.jl — Web GUI</title>
+    <style>
+      ._genie_logo {
+        background:url('https://genieframework.com/logos/genie/logo-simple-with-padding.svg') no-repeat;
+        background-size:40px;
+        padding-top:22px;
+        padding-right:10px;
+        color:transparent !important;
+        font-size:9pt;
+      }
+      ._genie .row .col-12 { width:50%; margin:auto; }
+      [v-cloak] { display: none; }
+    </style>
+    <% join(Stipple.Layout.theme(; core_theme = true), "\\n    ") %>
+  </head>
+  <body>
+    <div class='container-fluid'>
+      <div class='row'>
+        <div class='col-12'>
+          <%  Stipple.page(model, partial = true, v__cloak = true,
+                [Stipple.Genie.Renderer.Html.@yield],
+                core_theme = true,
+                include_themes = false,
+                include_deps = true
+              )
+          %>
+        </div>
+      </div>
+    </div>
+    <footer class='_genie container'>
+      <div class='row'>
+        <div class='col-12'>
+          <p class='text-muted credit' style='text-align:center;color:#8d99ae;'>Built with
+            <a href='https://genieframework.com' target='_blank' class='_genie_logo' ref='nofollow'>Genie</a>
+          </p>
+        </div>
+      </div>
+    </footer>
+  </body>
+</html>
+"""
+
+@page("/", ui; layout = PAGE_LAYOUT)
 
 # Genie.up() blocks; use port from $PORT env (JuliaHub sets this) with
 # 8000 as the local default.
