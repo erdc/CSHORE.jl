@@ -344,8 +344,10 @@ function _make_plot(nc_path::AbstractString, png_path::AbstractString)
             dz = zb .- view(zb, :, 1)                        # (nx, nt)
             # symmetric color limits
             zlim = max(maximum(abs, dz), 1e-6)
+            # Reversed :balance so blue = deposition (Δz > 0), red = erosion
+            # (Δz < 0) — the convention requested for coastal change plots.
             hm = heatmap!(ax4, x, time_disp, dz;
-                colormap=:balance, colorrange=(-zlim, zlim))
+                colormap=Reverse(:balance), colorrange=(-zlim, zlim))
             Colorbar(fig[2, 3], hm; label="Δzb (m)", width=14)
         else
             text!(ax4, 0.5, 0.5; text="(only one time step)",
@@ -458,12 +460,11 @@ function _params_snapshot_dict()
                  "bathy_csv","waves_csv","thermal_csv",
                  "thermal_on","T_air_const","T_water_const",
                  "outdir",
-                 # NBS — vegetation
-                 "veg_on","veg_x_start","veg_x_end","veg_density",
-                 "veg_blade_w","veg_height","veg_cd",
-                 # NBS — porous (oyster reef / breakwater)
-                 "reef_on","reef_x_start","reef_x_end","reef_crest_z",
-                 "reef_porosity","reef_stone_d")
+                 # NBS — unified dropdown + elevation-band config
+                 "nbs_type","nbs_z_min","nbs_z_max",
+                 "nbs_density","nbs_blade_w","nbs_height","nbs_cd",
+                 "nbs_crest_z","nbs_porosity","nbs_stone_d",
+                 "nbs_snow_depth","nbs_k_snow","nbs_max_depth")
     d = Dict{String,Any}()
     for k in keys_list
         d[k] = PARAMS[k]
@@ -644,22 +645,20 @@ function _snapshot_params()
         gf = gf ./ sum(gf)
     end
 
-    # NBS — vegetation
-    veg_on        = Bool(_read("veg_on"))
-    veg_x_start   = Float64(_read("veg_x_start"))
-    veg_x_end     = Float64(_read("veg_x_end"))
-    veg_density   = Float64(_read("veg_density"))
-    veg_blade_w   = Float64(_read("veg_blade_w"))
-    veg_height    = Float64(_read("veg_height"))
-    veg_cd        = Float64(_read("veg_cd"))
-
-    # NBS — porous (oyster reef / breakwater)
-    reef_on       = Bool(_read("reef_on"))
-    reef_x_start  = Float64(_read("reef_x_start"))
-    reef_x_end    = Float64(_read("reef_x_end"))
-    reef_crest_z  = Float64(_read("reef_crest_z"))
-    reef_porosity = Float64(_read("reef_porosity"))
-    reef_stone_d  = Float64(_read("reef_stone_d"))
+    # NBS — unified dropdown, elevation-band based
+    nbs_type       = String(_read("nbs_type"))
+    nbs_z_min      = Float64(_read("nbs_z_min"))
+    nbs_z_max      = Float64(_read("nbs_z_max"))
+    nbs_density    = Float64(_read("nbs_density"))
+    nbs_blade_w    = Float64(_read("nbs_blade_w"))
+    nbs_height     = Float64(_read("nbs_height"))
+    nbs_cd         = Float64(_read("nbs_cd"))
+    nbs_crest_z    = Float64(_read("nbs_crest_z"))
+    nbs_porosity   = Float64(_read("nbs_porosity"))
+    nbs_stone_d    = Float64(_read("nbs_stone_d"))
+    nbs_snow_depth = Float64(_read("nbs_snow_depth"))
+    nbs_k_snow     = Float64(_read("nbs_k_snow"))
+    nbs_max_depth  = Float64(_read("nbs_max_depth"))
 
     return (; case_name, profile, slope_rr, depth_m, backshore_elev_m, dune_m, dx_m,
               hrms, tp, swl, duration_h,
@@ -670,10 +669,10 @@ function _snapshot_params()
               thermal_on, T_air_const, T_water_const,
               outdir,
               gs_mm, gf,
-              veg_on, veg_x_start, veg_x_end, veg_density,
-              veg_blade_w, veg_height, veg_cd,
-              reef_on, reef_x_start, reef_x_end, reef_crest_z,
-              reef_porosity, reef_stone_d)
+              nbs_type, nbs_z_min, nbs_z_max,
+              nbs_density, nbs_blade_w, nbs_height, nbs_cd,
+              nbs_crest_z, nbs_porosity, nbs_stone_d,
+              nbs_snow_depth, nbs_k_snow, nbs_max_depth)
 end
 
 # The simulation body, factored out so it can run either inline or on a
@@ -749,69 +748,117 @@ function _do_run(p::NamedTuple)
                              dt_hours=p.bc_dt_hours)
         end
 
-        # ---- NBS: vegetation (uniform within band [x_start, x_end]) -------
-        # Build constant-valued vegetation arrays the size of the bathymetry
-        # raw nodes (np). Inside the band → density/width/height from the
-        # form; outside → zero. build_config interpolates onto the uniform
-        # grid and precomputes vegfb. Sets iveg=1.
-        veg_input = nothing
-        if p.veg_on && p.veg_x_end > p.veg_x_start
-            np = length(x)
-            vegn  = zeros(np); vegb = zeros(np); vegd = zeros(np)
-            vegh  = zeros(np); vegrd = zeros(np); vegrh = zeros(np)
-            n_in = 0
-            for j in 1:np
-                if x[j] >= p.veg_x_start && x[j] <= p.veg_x_end
-                    vegn[j]  = p.veg_density
-                    vegb[j]  = p.veg_blade_w
-                    vegd[j]  = p.veg_height
-                    vegh[j]  = p.veg_height
-                    vegrd[j] = 0.1          # 10 cm root depth — typical Spartina
-                    vegrh[j] = 0.05
-                    n_in += 1
-                end
-            end
-            if n_in == 0
-                _set_status("NBS vegetation band [$(p.veg_x_start), $(p.veg_x_end)] m " *
-                            "contains no grid nodes — skipping.")
-            else
-                veg_input = VegetationInput(;
-                    vegcd  = p.veg_cd, vegcdm = p.veg_cd,
-                    vegn   = reshape(vegn, np, 1),
-                    vegb   = reshape(vegb, np, 1),
-                    vegd   = reshape(vegd, np, 1),
-                    vegh   = reshape(vegh, np, 1),
-                    vegrd  = reshape(vegrd, np, 1),
-                    vegrh  = reshape(vegrh, np, 1))
-                _set_status("NBS vegetation: $n_in nodes, density=$(p.veg_density) stems/m², " *
-                            "height=$(p.veg_height) m, Cd=$(p.veg_cd)")
-            end
+        # ---- NBS dispatch (elevation-band based) --------------------------
+        # The user picks one NBS type from the QML dropdown; the band is
+        # defined by the BED elevation range [nbs_z_min, nbs_z_max] (m, rel.
+        # SWL). Outside the band, no feature is applied. This is more
+        # geometry-portable than picking by x-coordinate — the same preset
+        # places "marsh in the swash zone" on any profile.
+        veg_input         = nothing   # → VegetationInput (iveg=1)
+        porous_z_vec      = nothing   # → porous floor (iperm=1)
+        hardbottom_z_vec  = nothing   # → impermeable cap (isedav=1)
+        snow_extra_kwargs = NamedTuple()  # → SnowConfig + snow_depth time series
+        z_was_modified    = false      # if true, also bump z before build_config
+
+        # Helper: mask of nodes whose BED elevation is inside [z_min, z_max].
+        # Returns (mask, n_inside).
+        _elev_mask(zvec, z_min, z_max) = begin
+            m = (zvec .>= z_min) .& (zvec .<= z_max)
+            (m, count(m))
         end
 
-        # ---- NBS: porous structure (oyster reef / breakwater) -------------
-        # Build a porous-layer floor by elevating the bed within
-        # [x_start, x_end] up to crest_z. Outside the band the porous floor
-        # tracks the existing bed (so no resistance is felt there).
-        # Passed to build_config via porous_z= which wraps PorousInput().
-        # Sets iperm=1.
-        porous_z_vec = nothing
-        if p.reef_on && p.reef_x_end > p.reef_x_start
-            np = length(x)
-            porous_z_vec = copy(z)
-            n_in = 0
-            for j in 1:np
-                if x[j] >= p.reef_x_start && x[j] <= p.reef_x_end
-                    porous_z_vec[j] = max(z[j], p.reef_crest_z)
-                    n_in += 1
-                end
-            end
-            if n_in == 0
-                _set_status("NBS reef band [$(p.reef_x_start), $(p.reef_x_end)] m " *
-                            "contains no grid nodes — skipping.")
-                porous_z_vec = nothing
+        nbs_type = p.nbs_type
+        if nbs_type != "none"
+            mask, n_in = _elev_mask(z, p.nbs_z_min, p.nbs_z_max)
+            if n_in == 0 && nbs_type != "snow"
+                _set_status("NBS '$nbs_type': elevation band [" *
+                            "$(p.nbs_z_min), $(p.nbs_z_max)] m contains no nodes " *
+                            "(profile z ∈ [$(round(minimum(z); digits=2)), " *
+                            "$(round(maximum(z); digits=2))]) — skipping.")
             else
-                _set_status("NBS reef: $n_in nodes, crest z=$(p.reef_crest_z) m, " *
-                            "porosity=$(p.reef_porosity), stone Dn50=$(p.reef_stone_d) m")
+                np = length(x)
+                if nbs_type in ("marsh", "dune_grass", "kelp")
+                    # All vegetation types share the same VegetationInput
+                    # plumbing; only the typical Cd / height / density
+                    # ranges differ (and the elevation band).
+                    vegn  = zeros(np); vegb = zeros(np); vegd = zeros(np)
+                    vegh  = zeros(np); vegrd = zeros(np); vegrh = zeros(np)
+                    for j in 1:np
+                        if mask[j]
+                            vegn[j]  = p.nbs_density
+                            vegb[j]  = p.nbs_blade_w
+                            vegd[j]  = p.nbs_height
+                            vegh[j]  = p.nbs_height
+                            vegrd[j] = 0.10        # 10 cm root depth (rough default)
+                            vegrh[j] = 0.05
+                        end
+                    end
+                    veg_input = VegetationInput(;
+                        vegcd  = p.nbs_cd, vegcdm = p.nbs_cd,
+                        vegn   = reshape(vegn, np, 1),
+                        vegb   = reshape(vegb, np, 1),
+                        vegd   = reshape(vegd, np, 1),
+                        vegh   = reshape(vegh, np, 1),
+                        vegrd  = reshape(vegrd, np, 1),
+                        vegrh  = reshape(vegrh, np, 1))
+                    _set_status("NBS $nbs_type: $n_in nodes in z ∈ [" *
+                                "$(p.nbs_z_min), $(p.nbs_z_max)] m; " *
+                                "density=$(p.nbs_density)/m², h=$(p.nbs_height) m, " *
+                                "Cd=$(p.nbs_cd)")
+
+                elseif nbs_type == "oyster_reef"
+                    # Porous structure: elevate the bed within the band up
+                    # to crest_z, treated as a permeable layer. Outside the
+                    # band the porous floor tracks the existing bed.
+                    porous_z_vec = copy(z)
+                    for j in 1:np
+                        if mask[j]
+                            porous_z_vec[j] = max(z[j], p.nbs_crest_z)
+                        end
+                    end
+                    _set_status("NBS oyster_reef: $n_in nodes, crest z=" *
+                                "$(p.nbs_crest_z) m, porosity=$(p.nbs_porosity), " *
+                                "Dn50=$(p.nbs_stone_d) m")
+
+                elseif nbs_type == "breakwater"
+                    # Impermeable conventional structure: raise the BED to
+                    # crest_z within the band AND pin hardbottom_z = crest_z
+                    # so the structure does not erode. Outside the band,
+                    # hardbottom is -Inf (no constraint).
+                    hardbottom_z_vec = fill(-Inf, np)
+                    z_new = copy(z)
+                    for j in 1:np
+                        if mask[j]
+                            z_new[j]            = max(z[j], p.nbs_crest_z)
+                            hardbottom_z_vec[j] = p.nbs_crest_z
+                        end
+                    end
+                    z = z_new
+                    z_was_modified = true
+                    _set_status("NBS breakwater: $n_in nodes elevated to z=" *
+                                "$(p.nbs_crest_z) m, impermeable hardbottom enforced.")
+
+                elseif nbs_type == "snow"
+                    # Snow cover requires the thermal submodel. The user can
+                    # have explicitly enabled thermal on the form; if not, we
+                    # enable it here and use the existing constant T values.
+                    # snow_depth is broadcast across all BC windows.
+                    if !p.thermal_on
+                        _set_status("NBS snow: auto-enabling thermal model " *
+                                    "(uses T_air=$(p.T_air_const), T_water=" *
+                                    "$(p.T_water_const) constants).")
+                    end
+                    snow_cfg = SnowConfig(; k_snow=p.nbs_k_snow,
+                                            max_depth=p.nbs_max_depth)
+                    ntimes = length(wf.timebc)
+                    snow_extra_kwargs = (; snow=snow_cfg,
+                                           snow_depth=fill(p.nbs_snow_depth, ntimes))
+                    _set_status("NBS snow: constant depth $(p.nbs_snow_depth) m, " *
+                                "k_snow=$(p.nbs_k_snow) W/m/K, cap=$(p.nbs_max_depth) m")
+
+                else
+                    _set_status("NBS: unknown type '$nbs_type' — ignoring.")
+                end
             end
         end
 
@@ -839,16 +886,18 @@ function _do_run(p::NamedTuple)
         # hardbottom-clamp pass is a no-op, ALT evolves but never cuts off
         # erosion — which is what the user observed.
         thermal_kwargs = NamedTuple()
-        # OptionFlags is rebuilt below as the union of all enabled submodels
-        # (thermal hardbottom, vegetation, porous reef).
-        isedav_flag = p.thermal_on ? 1 : 0
-        iveg_flag   = veg_input  !== nothing ? 1 : 0
+        # OptionFlags is rebuilt below as the union of all enabled submodels.
+        # Thermal hardbottom OR a breakwater hardbottom both set isedav=1.
+        # Snow NBS implicitly turns on the thermal submodel.
+        thermal_on_eff = p.thermal_on || nbs_type == "snow"
+        isedav_flag = (thermal_on_eff || hardbottom_z_vec !== nothing) ? 1 : 0
+        iveg_flag   = veg_input    !== nothing ? 1 : 0
         iperm_flag  = porous_z_vec !== nothing ? 1 : 0
         opts_kwargs = (; options=OptionFlags(isedav=isedav_flag,
                                               iveg=iveg_flag,
                                               iperm=iperm_flag))
 
-        if p.thermal_on
+        if thermal_on_eff
             tcfg = ThermalConfig()
 
             if !isempty(p.thermal_csv)
@@ -883,15 +932,18 @@ function _do_run(p::NamedTuple)
         end
         if porous_z_vec !== nothing
             nbs_kwargs = merge(nbs_kwargs, (; porous_z=porous_z_vec,
-                                              porosity=p.reef_porosity,
-                                              stone_diameter=p.reef_stone_d))
+                                              porosity=p.nbs_porosity,
+                                              stone_diameter=p.nbs_stone_d))
+        end
+        if hardbottom_z_vec !== nothing
+            nbs_kwargs = merge(nbs_kwargs, (; hardbottom_z=hardbottom_z_vec))
         end
 
         cfg = build_config(; bathymetry_x=x, bathymetry_z=z,
                              multifraction=mf, sediment=sed,
                              dx=dx, wf...,
                              opts_kwargs..., thermal_kwargs...,
-                             nbs_kwargs...)
+                             nbs_kwargs..., snow_extra_kwargs...)
 
         ncname = "$(case).nc"
         ncpath = joinpath(workdir, ncname)
@@ -1027,27 +1079,34 @@ const PARAMS = JuliaPropertyMap(
     "outdir"     => joinpath(REPO_DIR, "runs"),
 
     # ----- Nature-Based / Hybrid Infrastructure (NBS) ----------------------
-    # Vegetation (uniform marsh / dune grass within [x_start, x_end]).
-    # Maps to OptionFlags(iveg=1) + a VegetationInput with constant arrays
-    # inside the band and zero elsewhere.
-    "veg_on"        => false,
-    "veg_x_start"   => 0.0,
-    "veg_x_end"     => 0.0,
-    "veg_density"   => 200.0,   # stems / m²  (typical Spartina ~ 200–400)
-    "veg_blade_w"   => 0.006,   # m  (~6 mm blade width)
-    "veg_height"    => 0.3,     # m  above bed
-    "veg_cd"        => 1.0,     # drag coefficient
-
-    # Porous structure (oyster reef / submerged breakwater).
-    # Maps to OptionFlags(iperm=1) + a porous-layer floor that elevates
-    # the bed within [x_start, x_end] to z = reef_crest_z. Outside the
-    # band the porous floor sits at the existing bed (no effect).
-    "reef_on"       => false,
-    "reef_x_start"  => 0.0,
-    "reef_x_end"    => 0.0,
-    "reef_crest_z"  => -0.5,    # m relative to SWL
-    "reef_porosity" => 0.4,     # void fraction
-    "reef_stone_d"  => 0.05,    # nominal stone diameter Dn50 (m)
+    # One unified dropdown selects the NBS type; the band is defined by
+    # bed-elevation limits (z_min, z_max relative to SWL) rather than
+    # x-coordinates so the same preset works on any profile geometry.
+    #
+    # nbs_type values:
+    #   "none"       — disabled
+    #   "marsh"      — emergent vegetation (Spartina-style); VegetationInput
+    #   "dune_grass" — backshore/dune vegetation; VegetationInput
+    #   "kelp"       — submerged canopy in deeper water; VegetationInput
+    #   "oyster_reef"— porous structure with crest elevation; PorousInput
+    #   "breakwater" — impermeable hardbottom with crest elevation; hardbottom_z
+    #   "snow"       — winter snow cover (constant depth); SnowConfig + snow_depth
+    "nbs_type"       => "none",
+    "nbs_z_min"      => -0.5,
+    "nbs_z_max"      =>  1.0,
+    # Vegetation-type fields
+    "nbs_density"    => 200.0,
+    "nbs_blade_w"    => 0.006,
+    "nbs_height"     => 0.30,
+    "nbs_cd"         => 1.0,
+    # Porous / breakwater fields
+    "nbs_crest_z"    => -0.5,
+    "nbs_porosity"   => 0.40,
+    "nbs_stone_d"    => 0.05,
+    # Snow-cover fields
+    "nbs_snow_depth" => 0.10,    # constant snow depth (m)
+    "nbs_k_snow"     => 0.15,    # thermal conductivity (W/m/K)
+    "nbs_max_depth"  => 0.30,    # cap (m) for degree-day model
 )
 
 const UI = JuliaPropertyMap(

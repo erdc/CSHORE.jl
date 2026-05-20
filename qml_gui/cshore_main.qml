@@ -405,100 +405,154 @@ ApplicationWindow {
                 }
 
                 // ---------- Nature-Based Solutions (NBS) ------------------
-                // Hybrid / natural infrastructure: vegetated marsh or dune
-                // grass, and porous structures like oyster reefs / submerged
-                // breakwaters. Each subsection has an on/off toggle plus an
-                // [x_start, x_end] band; outside the band the feature is
-                // inert. Maps to OptionFlags(iveg, iperm) + VegetationInput
-                // / PorousInput in the Julia side.
+                // One dropdown selects the NBS feature; the relevant
+                // parameter group appears below. All features are placed
+                // by ELEVATION BAND (z_min, z_max relative to SWL) so the
+                // same preset works on any profile geometry.
                 GroupBox {
-                    title: "Nature-Based Solutions (vegetation, reefs)"
+                    title: "Nature-Based / Hybrid Infrastructure"
                     Layout.fillWidth: true
                     ColumnLayout {
                         anchors.fill: parent
                         spacing: 6
 
-                        // --- Vegetation ---------------------------------
-                        CheckBox {
-                            text: "Vegetation (marsh / dune grass)"
-                            checked: params.veg_on
-                            onToggled: params.veg_on = checked
+                        // --- Type dropdown ------------------------------
+                        RowLayout {
+                            Layout.fillWidth: true
+                            Label { text: "Feature type"; Layout.preferredWidth: 110 }
+                            ComboBox {
+                                id: nbsTypeCombo
+                                Layout.fillWidth: true
+                                // Keep textRole + valueRole separate so the
+                                // human label can be friendly while the
+                                // value passed to Julia is a stable key.
+                                textRole: "label"
+                                valueRole: "value"
+                                model: [
+                                    { label: "(none)",                         value: "none" },
+                                    { label: "Marsh vegetation",               value: "marsh" },
+                                    { label: "Dune grass (backshore)",         value: "dune_grass" },
+                                    { label: "Kelp / seagrass (submerged)",    value: "kelp" },
+                                    { label: "Oyster reef (porous)",           value: "oyster_reef" },
+                                    { label: "Breakwater (impermeable)",       value: "breakwater" },
+                                    { label: "Snow cover (winter)",            value: "snow" }
+                                ]
+                                currentIndex: {
+                                    var v = params.nbs_type;
+                                    for (var i = 0; i < model.length; i++) {
+                                        if (model[i].value === v) return i;
+                                    }
+                                    return 0;
+                                }
+                                onActivated: params.nbs_type = model[currentIndex].value
+                            }
                         }
+
+                        // --- Elevation band (shown for everything except snow + none)
                         GridLayout {
                             columns: 2
                             Layout.fillWidth: true
                             columnSpacing: 12
-                            enabled: params.veg_on
+                            visible: params.nbs_type !== "none" && params.nbs_type !== "snow"
 
-                            Label { text: "Band x_start (m)" }
+                            Label { text: "Band z_min (m, rel. SWL)" }
                             TextField { Layout.fillWidth: true
-                                text: fnum(params.veg_x_start, 1)
-                                onEditingFinished: setNum("veg_x_start", text) }
+                                text: fnum(params.nbs_z_min, 2)
+                                onEditingFinished: setNum("nbs_z_min", text) }
 
-                            Label { text: "Band x_end (m)" }
+                            Label { text: "Band z_max (m, rel. SWL)" }
                             TextField { Layout.fillWidth: true
-                                text: fnum(params.veg_x_end, 1)
-                                onEditingFinished: setNum("veg_x_end", text) }
+                                text: fnum(params.nbs_z_max, 2)
+                                onEditingFinished: setNum("nbs_z_max", text) }
+                        }
+
+                        // --- Vegetation parameter group -----------------
+                        GridLayout {
+                            columns: 2
+                            Layout.fillWidth: true
+                            columnSpacing: 12
+                            visible: params.nbs_type === "marsh" ||
+                                     params.nbs_type === "dune_grass" ||
+                                     params.nbs_type === "kelp"
 
                             Label { text: "Stem density (stems/m²)" }
                             TextField { Layout.fillWidth: true
-                                text: fnum(params.veg_density, 1)
-                                onEditingFinished: setNum("veg_density", text) }
+                                text: fnum(params.nbs_density, 1)
+                                onEditingFinished: setNum("nbs_density", text) }
 
                             Label { text: "Blade width (m)" }
                             TextField { Layout.fillWidth: true
-                                text: fnum(params.veg_blade_w, 4)
-                                onEditingFinished: setNum("veg_blade_w", text) }
+                                text: fnum(params.nbs_blade_w, 4)
+                                onEditingFinished: setNum("nbs_blade_w", text) }
 
-                            Label { text: "Stem height (m)" }
+                            Label { text: "Plant height (m)" }
                             TextField { Layout.fillWidth: true
-                                text: fnum(params.veg_height, 2)
-                                onEditingFinished: setNum("veg_height", text) }
+                                text: fnum(params.nbs_height, 2)
+                                onEditingFinished: setNum("nbs_height", text) }
 
                             Label { text: "Drag coefficient Cd" }
                             TextField { Layout.fillWidth: true
-                                text: fnum(params.veg_cd, 2)
-                                onEditingFinished: setNum("veg_cd", text) }
+                                text: fnum(params.nbs_cd, 2)
+                                onEditingFinished: setNum("nbs_cd", text) }
                         }
 
-                        Rectangle { Layout.fillWidth: true; height: 1; color: "#ddd" }
-
-                        // --- Porous reef / breakwater -------------------
-                        CheckBox {
-                            text: "Porous structure (oyster reef / breakwater)"
-                            checked: params.reef_on
-                            onToggled: params.reef_on = checked
-                        }
+                        // --- Oyster reef parameter group ----------------
                         GridLayout {
                             columns: 2
                             Layout.fillWidth: true
                             columnSpacing: 12
-                            enabled: params.reef_on
-
-                            Label { text: "Band x_start (m)" }
-                            TextField { Layout.fillWidth: true
-                                text: fnum(params.reef_x_start, 1)
-                                onEditingFinished: setNum("reef_x_start", text) }
-
-                            Label { text: "Band x_end (m)" }
-                            TextField { Layout.fillWidth: true
-                                text: fnum(params.reef_x_end, 1)
-                                onEditingFinished: setNum("reef_x_end", text) }
+                            visible: params.nbs_type === "oyster_reef"
 
                             Label { text: "Crest elev. (m, rel. SWL)" }
                             TextField { Layout.fillWidth: true
-                                text: fnum(params.reef_crest_z, 2)
-                                onEditingFinished: setNum("reef_crest_z", text) }
+                                text: fnum(params.nbs_crest_z, 2)
+                                onEditingFinished: setNum("nbs_crest_z", text) }
 
                             Label { text: "Porosity (-)" }
                             TextField { Layout.fillWidth: true
-                                text: fnum(params.reef_porosity, 2)
-                                onEditingFinished: setNum("reef_porosity", text) }
+                                text: fnum(params.nbs_porosity, 2)
+                                onEditingFinished: setNum("nbs_porosity", text) }
 
                             Label { text: "Stone Dn50 (m)" }
                             TextField { Layout.fillWidth: true
-                                text: fnum(params.reef_stone_d, 3)
-                                onEditingFinished: setNum("reef_stone_d", text) }
+                                text: fnum(params.nbs_stone_d, 3)
+                                onEditingFinished: setNum("nbs_stone_d", text) }
+                        }
+
+                        // --- Breakwater (impermeable) parameter group ---
+                        GridLayout {
+                            columns: 2
+                            Layout.fillWidth: true
+                            columnSpacing: 12
+                            visible: params.nbs_type === "breakwater"
+
+                            Label { text: "Crest elev. (m, rel. SWL)" }
+                            TextField { Layout.fillWidth: true
+                                text: fnum(params.nbs_crest_z, 2)
+                                onEditingFinished: setNum("nbs_crest_z", text) }
+                        }
+
+                        // --- Snow cover parameter group -----------------
+                        GridLayout {
+                            columns: 2
+                            Layout.fillWidth: true
+                            columnSpacing: 12
+                            visible: params.nbs_type === "snow"
+
+                            Label { text: "Snow depth (m, constant)" }
+                            TextField { Layout.fillWidth: true
+                                text: fnum(params.nbs_snow_depth, 3)
+                                onEditingFinished: setNum("nbs_snow_depth", text) }
+
+                            Label { text: "k_snow (W/m/K)" }
+                            TextField { Layout.fillWidth: true
+                                text: fnum(params.nbs_k_snow, 3)
+                                onEditingFinished: setNum("nbs_k_snow", text) }
+
+                            Label { text: "Max depth cap (m)" }
+                            TextField { Layout.fillWidth: true
+                                text: fnum(params.nbs_max_depth, 2)
+                                onEditingFinished: setNum("nbs_max_depth", text) }
                         }
 
                         Label {
@@ -506,10 +560,23 @@ ApplicationWindow {
                             wrapMode: Text.Wrap
                             font.pointSize: 9
                             color: "#666"
-                            text: "Vegetation: density × blade-width controls drag; band defines " +
-                                  "the cross-shore extent of the planting. " +
-                                  "Reef: bed is elevated to the crest elevation within the band; " +
-                                  "porosity & stone size set wave dissipation through the structure."
+                            visible: params.nbs_type !== "none"
+                            text: {
+                                var t = params.nbs_type;
+                                if (t === "marsh")
+                                    return "Marsh: emergent vegetation (e.g. Spartina) placed where bed elevation is in the band; typically z ∈ [-0.5, +1.0] m, density ~ 200–400 stems/m².";
+                                if (t === "dune_grass")
+                                    return "Dune grass: backshore vegetation (e.g. Ammophila) above SWL; typically z ∈ [+1.0, +5.0] m. Adds drag during overwash.";
+                                if (t === "kelp")
+                                    return "Kelp / seagrass: submerged canopy in deeper water; typically z ∈ [-6, -2] m. Tall (1–3 m) but sparse drag.";
+                                if (t === "oyster_reef")
+                                    return "Oyster reef: porous structure with crest elevation; submerged or breaking, dissipates waves via internal flow resistance.";
+                                if (t === "breakwater")
+                                    return "Conventional breakwater: impermeable hardbottom enforced at crest elevation; bed is elevated within the band and cannot erode.";
+                                if (t === "snow")
+                                    return "Snow cover: constant snow depth applied at all BC windows; insulates the bed thermally (auto-enables the thermal model).";
+                                return "";
+                            }
                         }
                     }
                 }
