@@ -82,6 +82,7 @@ include("io/output.jl")               # write_obprof, write_osetup (FORTRAN ASCI
 include("io/netcdf.jl")               # NetcdfWriter — CF-1.10 output
 include("io/xbeach.jl")               # read_xbeach_params — XBeach params.txt → CshoreConfig
 include("io/cshorejl.jl")             # read_cshorejl — native TOML .cshore format
+include("io/read_config.jl")          # read_config — format-dispatched single entry point
 
 # Top-level driver (must come after io/netcdf.jl so it can use open_netcdf)
 include("driver.jl")
@@ -129,6 +130,7 @@ export ThermalConfig, ThermalBoundaryTimeSeries, ThermalState, SnowConfig
 export read_infile, write_outputs, make_sediment, build_config
 export read_xbeach_params    # XBeach params.txt reader
 export read_cshorejl          # Native CSHORE.jl TOML format reader
+export read_config            # Format-dispatched single entry point
 export run_simulation!, initialize_state, step_bc_window!
 # Provenance tracking
 export ProvenanceConfig, ProvenanceState
