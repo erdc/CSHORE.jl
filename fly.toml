@@ -63,12 +63,14 @@ primary_region  = "iad"             # iad=Ashburn, sjc=San Jose, ams=Amsterdam, 
     soft_limit  = 20
     hard_limit  = 50
 
-# VM size. The minimum that comfortably runs Julia + Stipple + CSHORE
-# + CairoMakie + NCDatasets is roughly 2 vCPU + 2 GB RAM. If you bump
-# duration_h or finer grids, scale memory up first (`fly scale memory 4096`).
+# VM size. CairoMakie's lazy-compile pass peaks around 3 GB during
+# Makie/CairoMakie load, so 4 GB is the safe minimum — anything less
+# risks an OOM kill on the very first request that triggers the
+# CairoMakie cold-compile path. The +$5/mo over the 2-GB tier buys
+# meaningful safety.
 [[vm]]
   size         = "shared-cpu-2x"
-  memory_mb    = 2048
+  memory_mb    = 4096
 
 # Optional: pin a custom domain via `fly certs add cshore.example.org`
 # and add a CNAME or A record per Fly's instructions. Not required —
