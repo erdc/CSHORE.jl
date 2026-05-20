@@ -102,6 +102,9 @@ include("presets/nbs.jl")         # nbs_eelgrass / kelp / breakwater / revetment
 include("presets/forcing.jl")     # constant_waves, storm_sequence, seasonal_*
 include("presets/quick_run.jl")   # quick_run — single-call simulation entry point
 
+# Ensemble / scenario sweep runner (parallel run_simulation! over a population)
+include("ensemble.jl")
+
 # Visualization (CairoMakie-based plotting utilities)
 include("plotting.jl")
 
@@ -132,6 +135,8 @@ export read_xbeach_params    # XBeach params.txt reader
 export read_cshorejl          # Native CSHORE.jl TOML format reader
 export read_config            # Format-dispatched single entry point
 export run_simulation!, initialize_state, step_bc_window!
+# Ensemble runner
+export EnsembleResult, ensemble_run, successes, failures
 # Provenance tracking
 export ProvenanceConfig, ProvenanceState
 export init_provenance, step_provenance!, provenance_fractions
