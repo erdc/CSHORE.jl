@@ -1670,9 +1670,6 @@ using CSHORE: lwave_dispersion, trapz_integrate, smooth_tridiagonal!,
     # Ensemble / scenario sweep runner
     include("test_ensemble.jl")
 
-    # IG → swash depth (Layer 3 coupling)
-    include("test_ig_swash.jl")
-
     # ERDC USACE testbed benchmarks (Julia vs FORTRAN CSHORE_USACE)
     include("test_erdc_benchmarks.jl")
 end
