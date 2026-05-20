@@ -47,6 +47,7 @@ include("physics/vegetation.jl")      # vegetation drag and wave dissipation
 include("physics/overtopping.jl")     # overtopping flux, runup, wave transmission
 include("physics/erosion.jl")         # grassed dike erosion + sand-over-clay
 include("physics/diffusion.jl")       # hillslope diffusion (non-wave mass wasting)
+include("physics/avalanche.jl")       # underwater angle-of-repose enforcement
 include("physics/wind_shear.jl")      # Kroy shear perturbation over topography + lee mask
 include("physics/aeolian.jl")         # wind-driven sediment transport (DRT-style)
 include("physics/infragravity.jl")   # infragravity wave energy (IgConfig)
@@ -101,6 +102,7 @@ export DikeErosionInput, ClayInput, TidalInput, CurrentInput
 export AeolianConfig, AeolianVegetationModel, ContourVegetation, DensityVegetation
 export IgConfig, compute_ig_field!
 export UndertowConfig, AsymmetryConfig, PhaseLagConfig, BailardConfig
+export WaveNonlinearityConfig
 export GroundwaterConfig, step_groundwater!
 export VegetationSpecies, MultiSpeciesVegetation
 export species_dune_grass, species_shrub, species_forb

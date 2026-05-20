@@ -72,6 +72,25 @@ end
 
 default_transport(nf::Int) = OriginalCshoreTransport()
 
+@inline function _extrapo_ramp!(F::AbstractMatrix{Float64},
+                                 j_start::Int, j_end::Int,
+                                 n_extrap::Int, nf::Int)
+    j_start < j_end || return
+    j_ramp_end = min(j_start + n_extrap, j_end)
+    n_ramp = j_ramp_end - j_start
+    @inbounds for k in 1:nf
+        y = F[j_start, k]
+        dely = y / (n_extrap + 1)
+        for j in 1:n_ramp
+            F[j_start + j, k] = y - dely * j
+        end
+        for j in (j_ramp_end + 1):j_end
+            F[j, k] = 0.0
+        end
+    end
+    return
+end
+
 """
     sedtra!(state, config, l; method=OriginalCshoreTransport())
 
@@ -218,17 +237,18 @@ function sedtra!(state::CshoreState, config::CshoreConfig, l::Int;
     #
     # Then recompute qsx[j,k] = aslope · U_bed · v_s,lag · comp_k, replacing
     # the equilibrium qsx the kernel just wrote.  Bedload qbx is unchanged.
-    if config.phase_lag !== nothing && config.phase_lag.enabled && jr ≥ 3
+    nl = nonlinearity(config)
+    if nl.phase_lag_enabled && jr ≥ 3
         _apply_phase_lag!(state, config, jr, nf, sporo1, qraw_total)
     end
 
     # ─── Bailard (1981) velocity-moment correction ────────────────────────────
-    # When BailardConfig is supplied, add (or replace) qsx with the wave-current
-    # cross term `K · u_rms³ · U` and the skewness term `K · u_rms⁴ · Sk`
-    # (and optionally asymmetry term `K · u_rms⁴ · As`).  These two terms have
+    # When bailard_enabled, add (or replace) qsx with the wave-current cross
+    # term `K · u_rms³ · U` and the skewness term `K · u_rms⁴ · Sk` (and
+    # optionally asymmetry term `K · u_rms⁴ · As`). These two terms have
     # *opposite signs* across the breakpoint and produce the sharp ∂q/∂x that
     # equilibrium closures lack.
-    if config.bailard !== nothing && config.bailard.enabled && jr ≥ 3
+    if nl.bailard_enabled && jr ≥ 3
         _apply_bailard!(state, config, jr, nf, sporo1, qraw_total)
     end
 
@@ -401,17 +421,25 @@ function sedtra!(state::CshoreState, config::CshoreConfig, l::Int;
             end
         end
 
-        # Flat-extrapolation past jdry to jmax (if jdry < jmax)
         jd = min(jdry, jmax_l)
         if jd < jmax_l
-            @inbounds for k in 1:nf
-                qb_jd = state.qbx[jd, k]; qs_jd = state.qsx[jd, k]; q_jd = state.q[jd, k]
-                for j in (jd + 1):jmax_l
-                    state.qbx[j, k] = qb_jd; state.qsx[j, k] = qs_jd; state.q[j, k] = q_jd
-                end
+            hrms_max = maximum(config.boundary.hrmsbc)
+            n_extrap = 1 + round(Int, hrms_max / (2.0 * config.grid.dx))
+            _extrapo_ramp!(view(state.qbx, :, :), jd, jmax_l, n_extrap, nf)
+            _extrapo_ramp!(view(state.qsx, :, :), jd, jmax_l, n_extrap, nf)
+            if iangle == 1
+                _extrapo_ramp!(view(state.qby, :, :), jd, jmax_l, n_extrap, nf)
+                _extrapo_ramp!(view(state.qsy, :, :), jd, jmax_l, n_extrap, nf)
             end
-            q_jd_total = qraw_total[jd]
-            @inbounds for j in (jd + 1):jmax_l; qraw_total[j] = q_jd_total; end
+            @inbounds for j in (jd + 1):jmax_l
+                acc = 0.0
+                for k in 1:nf
+                    qk = (state.qbx[j, k] + state.qsx[j, k]) / sporo1
+                    state.q[j, k] = qk
+                    acc += qk
+                end
+                qraw_total[j] = acc
+            end
         end
 
         # Recompute qraw_total for the swash zone from scratch (clean sum)
@@ -422,21 +450,23 @@ function sedtra!(state::CshoreState, config::CshoreConfig, l::Int;
         end
 
     else
-        # No swash transport — flat extrapolation past the runup node
         if jr < jmax_l
-            @inbounds for k in 1:nf
-                qb_jr = state.qbx[jr, k]
-                qs_jr = state.qsx[jr, k]
-                q_jr  = state.q[jr, k]
-                for j in (jr + 1):jmax_l
-                    state.qbx[j, k] = qb_jr
-                    state.qsx[j, k] = qs_jr
-                    state.q[j, k]   = q_jr
-                end
+            hrms_max = maximum(config.boundary.hrmsbc)
+            n_extrap = 1 + round(Int, hrms_max / (2.0 * config.grid.dx))
+            _extrapo_ramp!(view(state.qbx, :, :), jr, jmax_l, n_extrap, nf)
+            _extrapo_ramp!(view(state.qsx, :, :), jr, jmax_l, n_extrap, nf)
+            if iangle == 1
+                _extrapo_ramp!(view(state.qby, :, :), jr, jmax_l, n_extrap, nf)
+                _extrapo_ramp!(view(state.qsy, :, :), jr, jmax_l, n_extrap, nf)
             end
-            q_jr_total = qraw_total[jr]
             @inbounds for j in (jr + 1):jmax_l
-                qraw_total[j] = q_jr_total
+                acc = 0.0
+                for k in 1:nf
+                    qk = (state.qbx[j, k] + state.qsx[j, k]) / sporo1
+                    state.q[j, k] = qk
+                    acc += qk
+                end
+                qraw_total[j] = acc
             end
         end
     end
@@ -521,9 +551,10 @@ corrections by the outer `sedtra!` preamble.
 #   facSK from over-driving transport far offshore.
 # ---------------------------------------------------------------------------
 @inline function _skew_coupling(config::CshoreConfig, ur::Float64)
-    config.options.iskew_spatial == 0 && return config.facSK, config.facAS
-    w = tanh(ur / config.ur_sk_ref)
-    return config.facSK * w, config.facAS * w
+    nl = nonlinearity(config)
+    nl.spatial_weighting || return nl.skewness, nl.asymmetry
+    w = tanh(ur / nl.ur_reference)
+    return nl.skewness * w, nl.asymmetry * w
 end
 
 # ---------------------------------------------------------------------------
@@ -576,10 +607,11 @@ end
 function _apply_phase_lag!(state::CshoreState, config::CshoreConfig,
                            jr::Int, nf::Int, sporo1::Float64,
                            qraw_total::Vector{Float64})
-    pl = config.phase_lag
+    nl = nonlinearity(config)
     dx = config.grid.dx
-    L_min = pl.L_min
-    cap_α = pl.cap_alpha
+    L_min = nl.phase_lag_L_min
+    cap_α = nl.phase_lag_cap
+    tau_cfg = nl.phase_lag_tau
 
     # Save equilibrium values (we'll overwrite state.vs with lagged values)
     vs_eq = copy(view(state.vs, 1:jr, 1:nf))
@@ -600,7 +632,7 @@ function _apply_phase_lag!(state::CshoreState, config::CshoreConfig,
         for j in 2:jr
             U_j = Ubed[j]
             U_j > 0 || continue   # skip when undertow / no flow this direction
-            τ = isnan(pl.tau_lag) ? max(state.h[j], 0.05) / max(ws_k, 1e-6) : pl.tau_lag
+            τ = isnan(tau_cfg) ? max(state.h[j], 0.05) / max(ws_k, 1e-6) : tau_cfg
             L_lag = max(abs(U_j) * τ, L_min)
             α = clamp(dx / L_lag, 0.0, cap_α)
             state.vs[j, k] = state.vs[j-1, k] + α * (vs_eq[j, k] - state.vs[j-1, k])
@@ -613,7 +645,7 @@ function _apply_phase_lag!(state::CshoreState, config::CshoreConfig,
         for j in (jr-1):-1:1
             U_j = Ubed[j]
             U_j < 0 || continue
-            τ = isnan(pl.tau_lag) ? max(state.h[j], 0.05) / max(ws_k, 1e-6) : pl.tau_lag
+            τ = isnan(tau_cfg) ? max(state.h[j], 0.05) / max(ws_k, 1e-6) : tau_cfg
             L_lag = max(abs(U_j) * τ, L_min)
             α = clamp(dx / L_lag, 0.0, cap_α)
             # Upstream = j+1 (further landward = where the cloud originated)
@@ -670,9 +702,12 @@ end
 function _apply_bailard!(state::CshoreState, config::CshoreConfig,
                          jr::Int, nf::Int, sporo1::Float64,
                          qraw_total::Vector{Float64})
-    bcfg = config.bailard
+    nl   = nonlinearity(config)
     sed  = config.sediment
     sgm1 = sed.sg - 1.0
+    # Note: nl.skewness / nl.asymmetry already absorb the old Bailard
+    # gamma_sk / gamma_as factors (see fanout in nonlinearity()), so they
+    # multiply u_rms⁴·Sk / u_rms⁴·As directly here.
 
     # Per-cell undertow-corrected velocity (consistent with phase-lag use)
     Ubed = Vector{Float64}(undef, jr)
@@ -695,19 +730,19 @@ function _apply_bailard!(state::CshoreState, config::CshoreConfig,
         for k in 1:nf
             ws_k = state.ws_fractions[k]
             ws_k <= 1e-6 && continue
-            K_s = bcfg.eps_s / (sgm1 * GRAV * ws_k)
+            K_s = nl.bailard_eps_s / (sgm1 * GRAV * ws_k)
 
             comp_k = state.active_frac[j, k]
             if comp_k ≤ 0 && sum(view(state.active_frac, j, :)) ≤ 0
                 comp_k = config.multifraction.initial_fractions[k]
             end
 
-            q_xc = bcfg.gamma_xc * u_rms3 * U
-            q_sk = bcfg.gamma_sk * u_rms4 * Sk_j
-            q_as = bcfg.gamma_as * u_rms4 * As_j
+            q_xc = nl.bailard_gamma_xc * u_rms3 * U
+            q_sk = nl.skewness  * u_rms4 * Sk_j
+            q_as = nl.asymmetry * u_rms4 * As_j
             q_bailard = K_s * (q_xc + q_sk + q_as) * aslope * comp_k
 
-            if bcfg.additive
+            if nl.bailard_additive
                 state.qsx[j, k] += q_bailard
             else
                 state.qsx[j, k] = q_bailard
@@ -824,8 +859,8 @@ surf zone this formula produces little grain-size discrimination because
     # (acceleration skewness, sawtooth wave shape).
     # Sk drives steady onshore transport in the shoaling zone;
     # As captures the "boundary-layer streaming" acceleration effect.
-    # When iskew_spatial=1, facSK/facAS are weighted by tanh(Ur/ur_sk_ref).
-    if config.options.iasym > 0
+    # Gated by WaveNonlinearityConfig.enabled (or legacy iasym>0 via fanout).
+    if nonlinearity(config).enabled
         fsk_j, fas_j = _skew_coupling(config, state.ursell[j])
         qbx_k += bq * pb_k * state.gslope[j] * ustd_eff^3 *
                  (fsk_j * state.skewness[j] + fas_j * state.asymmetry[j])
@@ -998,8 +1033,8 @@ Key equations:
 
     # Nonlinear wave asymmetry (Ruessink 2012): positive Sk biases bedload
     # onshore; applied as an additive term scaled by bedload magnitude.
-    # When iskew_spatial=1, coupling is weighted by tanh(Ur/ur_sk_ref).
-    if config.options.iasym > 0
+    # Gated by WaveNonlinearityConfig.enabled (or legacy iasym>0 via fanout).
+    if nonlinearity(config).enabled
         fsk_j, fas_j = _skew_coupling(config, state.ursell[j])
         qbx_k += qb_mag * state.gslope[j] *
                  (fsk_j * state.skewness[j] + fas_j * state.asymmetry[j])
@@ -1096,8 +1131,8 @@ Oblique-incidence sediment transport kernel for IANGLE=1. Returns a 7-tuple:
 
     # Nonlinear wave asymmetry (Ruessink 2012): onshore-biased bedload
     # from velocity skewness and acceleration asymmetry.
-    # When iskew_spatial=1, coupling is weighted by tanh(Ur/ur_sk_ref).
-    if config.options.iasym > 0
+    # Gated by WaveNonlinearityConfig.enabled (or legacy iasym>0 via fanout).
+    if nonlinearity(config).enabled
         fsk_j, fas_j = _skew_coupling(config, state.ursell[j])
         qbx_k += dum * state.gslope[j] *
                  (fsk_j * state.skewness[j] + fas_j * state.asymmetry[j])

@@ -1576,6 +1576,89 @@ using CSHORE: lwave_dispersion, trapz_integrate, smooth_tridiagonal!,
         @test !any(isnan, st.zb[1:jmax, 1])
     end
 
+    @testset "WaveNonlinearityConfig presets + fanout" begin
+        # Presets construct without error and have the expected defaults.
+        off  = WaveNonlinearityConfig(:off)
+        ruess = WaveNonlinearityConfig(:ruessink)
+        rasym = WaveNonlinearityConfig(:ruessink_asym)
+        stoks = WaveNonlinearityConfig(:stokes2)
+        ball  = WaveNonlinearityConfig(:bailard)
+
+        @test off.enabled == false
+        @test off.closure == :linear
+        @test ruess.enabled && ruess.closure == :ruessink
+        @test rasym.enabled && rasym.closure == :ruessink && rasym.asymmetry == 1.0
+        @test stoks.enabled && stoks.closure == :stokes2
+        @test ball.enabled && ball.closure == :ruessink && ball.bailard_enabled
+
+        # Override a preset's defaults via kwargs.
+        custom = WaveNonlinearityConfig(:ruessink; skewness = 0.5,
+                                                    spatial_weighting = true,
+                                                    ur_reference = 0.15)
+        @test custom.skewness == 0.5
+        @test custom.spatial_weighting == true
+        @test custom.ur_reference == 0.15
+        @test custom.closure == :ruessink
+
+        # Unknown preset throws a useful error.
+        @test_throws ArgumentError WaveNonlinearityConfig(:does_not_exist)
+
+        # ── nonlinearity() fanout: when wave_nonlinearity is unset, the
+        # legacy fields are translated into an equivalent struct so old
+        # scripts keep working untouched.
+        x = collect(0.0:1.0:300.0)
+        z = range(-3.0, 1.0; length=length(x)) |> collect
+        t = collect(range(0.0, 3600.0; length=4))
+        mf = MultifractionConfig(grain_sizes=[0.3e-3], initial_fractions=[1.0])
+        sed = make_sediment(d50=0.3e-3)
+
+        # (a) Pure legacy: iasym=1 with non-default facSK
+        cfg_legacy = build_config(dx=1.0, bathymetry_x=x, bathymetry_z=copy(z),
+            friction=0.002, timebc=t, tpbc=fill(8.0, 4), hrmsbc=fill(0.8, 4),
+            swlbc=fill(0.0, 4), options=OptionFlags(iprofl=0, iasym=1),
+            sediment=sed, multifraction=mf, facSK=0.7, facAS=0.3)
+        nl = CSHORE.nonlinearity(cfg_legacy)
+        @test nl.enabled                         # iasym=1 → enabled
+        @test nl.closure == :ruessink
+        @test nl.skewness  ≈ 0.7
+        @test nl.asymmetry ≈ 0.3
+        @test nl.spatial_weighting == false      # iskew_spatial=0
+
+        # (b) Modern path: explicit wave_nonlinearity overrides legacy.
+        cfg_new = build_config(dx=1.0, bathymetry_x=x, bathymetry_z=copy(z),
+            friction=0.002, timebc=t, tpbc=fill(8.0, 4), hrmsbc=fill(0.8, 4),
+            swlbc=fill(0.0, 4), options=OptionFlags(iprofl=0),
+            sediment=sed, multifraction=mf,
+            wave_nonlinearity = WaveNonlinearityConfig(:ruessink_asym;
+                                                       skewness = 0.6))
+        nl2 = CSHORE.nonlinearity(cfg_new)
+        @test nl2 === cfg_new.wave_nonlinearity   # passes through verbatim
+        @test nl2.enabled
+        @test nl2.skewness == 0.6
+        @test nl2.asymmetry == 1.0
+        @test nl2.closure == :ruessink
+
+        # (c) Off preset on a morphodynamic run — wave nonlinearity disabled
+        # produces a finite, finite-energy bed-change pattern (no NaN).
+        cfg_off = build_config(dx=1.0, bathymetry_x=x, bathymetry_z=copy(z),
+            friction=0.002, timebc=t, tpbc=fill(8.0, 4), hrmsbc=fill(0.8, 4),
+            swlbc=fill(0.0, 4), options=OptionFlags(iprofl=1),
+            sediment=sed, multifraction=mf,
+            wave_nonlinearity = WaveNonlinearityConfig(:off))
+        st_off = run_simulation!(cfg_off)
+        jm = st_off.jmax[1]
+        @test !any(isnan, st_off.zb[1:jm, 1])
+
+        # (d) :bailard preset on a morphodynamic run also stays finite.
+        cfg_bal = build_config(dx=1.0, bathymetry_x=x, bathymetry_z=copy(z),
+            friction=0.002, timebc=t, tpbc=fill(8.0, 4), hrmsbc=fill(0.8, 4),
+            swlbc=fill(0.0, 4), options=OptionFlags(iprofl=1),
+            sediment=sed, multifraction=mf,
+            wave_nonlinearity = WaveNonlinearityConfig(:bailard))
+        st_bal = run_simulation!(cfg_bal)
+        @test !any(isnan, st_bal.zb[1:jm, 1])
+    end
+
     # Phase 5 prep: I/O and BMI compliance
     include("test_netcdf.jl")
     include("test_bmi.jl")

@@ -268,10 +268,11 @@ function dbreak!(state::CshoreState, config::CshoreConfig,
     # lower Hrms. Reduce hm proportionally to local Sk (Ruessink 2012):
     #   hm_eff = hm / (1 + alpha_sk · max(0, Sk))
     # Sk computed directly from the local Ursell (no extra state needed).
-    if config.alpha_sk > 0.0 && config.options.iasym >= 1 && whrms > 1e-6
+    nl_w = nonlinearity(config)
+    if nl_w.alpha_crest > 0.0 && nl_w.enabled && whrms > 1e-6
         ur_loc = ursell_number(whrms, state.wkp, wd)
         sk_loc, _ = ruessink_skewness_asymmetry(ur_loc)
-        hm = hm / (1.0 + config.alpha_sk * max(0.0, sk_loc))
+        hm = hm / (1.0 + nl_w.alpha_crest * max(0.0, sk_loc))
     end
 
     # Fraction of breaking waves: Newton iteration on
