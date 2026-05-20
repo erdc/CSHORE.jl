@@ -197,6 +197,11 @@ isdir(PUBLIC_DIR) || mkpath(PUBLIC_DIR)
     @in slp     = 0.20
     @in tanphi  = 0.63
 
+    # ---- Tabbed-form active section ---------------------------------
+    # The form's six input groups are arranged as q-tab-panels driven by
+    # this string; switching tabs is purely client-side (Vue).
+    @in active_tab   = "case"
+
     # ---- Run trigger + status feedback -------------------------------
     @in run_clicked  = false
     @in export_clicked = false
@@ -585,16 +590,28 @@ isdir(PUBLIC_DIR) || mkpath(PUBLIC_DIR)
                     axislegend(axA; position=:rt, framevisible=false,
                                labelsize=11)
 
-                    # pcolor of the finest fraction's surface mass over time
+                    # pcolor of surface d50 (mass-weighted mean grain
+                    # size at the surface layer) over time. More
+                    # interpretable than a single fraction's mass —
+                    # tracks armouring as the bed coarsens.
                     if nt > 1
                         axB = Axis(mixfig[1, 2];
                             xlabel="Cross-shore distance (m)",
                             ylabel="Time (h)",
-                            title="Finest-fraction surface mass vs. time")
-                        finest = bm[:, 1, 1, :]          # (nx, nt)
-                        hm2 = heatmap!(axB, xs, time_h, finest;
+                            title="Surface d50 vs. time (mm)")
+                        bm_surf = bm[:, 1, :, :]           # (nx, nf, nt)
+                        tot_t   = sum(bm_surf; dims=2)
+                        tot_t[tot_t .<= 0] .= 1.0
+                        # d50 in mm: Σ (mass_fraction_i · diameter_mm_i)
+                        gs_mm_vec = gs_m .* 1e3
+                        d50_surf = dropdims(
+                            sum(bm_surf .* reshape(gs_mm_vec, 1, :, 1);
+                                dims=2) ./ tot_t;
+                            dims=2)                         # (nx, nt)
+                        hm2 = heatmap!(axB, xs, time_h, d50_surf;
                             colormap=:plasma)
-                        Colorbar(mixfig[1, 3], hm2; label="kg/m²", width=14)
+                        Colorbar(mixfig[1, 3], hm2;
+                                 label="d50 (mm)", width=14)
                     end
                     save(mix_path, mixfig)
                     mixing_url = "data:image/png;base64," * base64encode(read(mix_path))
@@ -686,94 +703,115 @@ function ui()
             style="color:#0d47a1;"),
 
         row([
-          # ============= LEFT: parameter form ===========================
+          # ============= LEFT: tabbed parameter form ====================
+          # All input groups live inside q-tab-panels; the user clicks a
+          # tab to reveal the corresponding fields. This collapses a
+          # ~1200-px-tall scrolling form into ~400 px of vertical space.
           cell(class="col-lg-5 col-md-6 col-sm-12 q-pr-sm", [
 
             compact_card([
-              section("Case & geometry"),
-              textfield("Case name", :case_name, dense=true),
-              Stipple.select(:profile,
-                  options=["planar_beach","beach_dune"],
-                  label="Profile preset", dense=true,
-                  emitvalue=true, mapoptions=true),
-              numberfield("Depth (m below SWL)",   :depth_m,          dense=true, step="0.1"),
-              numberfield("Slope (rise/run)",      :slope_rr,         dense=true, step="0.01"),
-              numberfield("Backshore elev. (m)",   :backshore_elev_m, dense=true, step="0.1"),
-              numberfield("Dune height (m)",       :dune_m,           dense=true, step="0.1"),
-              numberfield("Grid dx (m)",           :dx_m,             dense=true, step="0.1"),
+              # --- Tab bar --------------------------------------------
+              q__tabs(var"v-model"="active_tab",
+                      dense=true, align="left",
+                      indicator__color="primary",
+                      active__color="primary",
+                      class="text-grey-8 q-mb-xs", [
+                  q__tab(name="case",    label="Case",     dense=true, no__caps=true),
+                  q__tab(name="env",     label="Env",      dense=true, no__caps=true),
+                  q__tab(name="mfx",     label="Sediment", dense=true, no__caps=true),
+                  q__tab(name="thermal", label="Thermal",  dense=true, no__caps=true),
+                  q__tab(name="nbs",     label="Infra",    dense=true, no__caps=true),
+                  q__tab(name="params",  label="Params",   dense=true, no__caps=true),
+              ]),
+              Stipple.Html.hr(class="q-my-none",
+                              style="border:0;border-top:1px solid #e0e0e0;"),
+
+              # --- Tab panels -----------------------------------------
+              q__tab__panels(var"v-model"="active_tab",
+                             animated=true,
+                             class="q-pa-none", [
+
+                  q__tab__panel(name="case", class="q-pa-sm", [
+                      textfield("Case name", :case_name, dense=true),
+                      Stipple.select(:profile,
+                          options=["planar_beach","beach_dune"],
+                          label="Profile preset", dense=true,
+                          emitvalue=true, mapoptions=true),
+                      numberfield("Depth (m below SWL)",   :depth_m,          dense=true, step="0.1"),
+                      numberfield("Slope (rise/run)",      :slope_rr,         dense=true, step="0.01"),
+                      numberfield("Backshore elev. (m)",   :backshore_elev_m, dense=true, step="0.1"),
+                      numberfield("Dune height (m)",       :dune_m,           dense=true, step="0.1"),
+                      numberfield("Grid dx (m)",           :dx_m,             dense=true, step="0.1"),
+                  ]),
+
+                  q__tab__panel(name="env", class="q-pa-sm", [
+                      numberfield("Hrms (m)",     :hrms,       dense=true, step="0.1"),
+                      numberfield("Tp (s)",       :tp,         dense=true, step="0.5"),
+                      numberfield("SWL (m)",      :swl,        dense=true, step="0.1"),
+                      numberfield("Duration (h)", :duration_h, dense=true, step="0.5"),
+                      q__toggle(label="Sinusoidal tide overlay",
+                                var"v-model"="tide_on", dense=true),
+                      numberfield("Tide amplitude (m)",  :tide_amp_m,    dense=true, step="0.05"),
+                      numberfield("Tide period (h)",     :tide_period_h, dense=true, step="0.01"),
+                      q__toggle(label="Storm envelope on Hrms",
+                                var"v-model"="storm_on", dense=true),
+                      numberfield("Storm Hrms peak (m)", :storm_hrms_peak, dense=true, step="0.1"),
+                      numberfield("Storm ramp (h)",      :storm_ramp_h,    dense=true, step="0.25"),
+                  ]),
+
+                  q__tab__panel(name="mfx", class="q-pa-sm", [
+                      textfield("Grain sizes (mm, comma-sep)",  :grain_sizes_mm,  dense=true),
+                      textfield("Mass fractions (comma-sep)",   :grain_fractions, dense=true),
+                      Stipple.Html.div(
+                          "d50 = mass-weighted mean. Fractions " *
+                          "auto-normalize to sum 1.",
+                          class="text-caption text-grey-7 q-mt-xs"),
+                  ]),
+
+                  q__tab__panel(name="thermal", class="q-pa-sm", [
+                      q__toggle(label="Enable thermal model",
+                                var"v-model"="thermal_on", dense=true),
+                      numberfield("Air temp (°C)",     :T_air_C,   dense=true, step="0.5"),
+                      numberfield("Water temp (°C)",   :T_water_C, dense=true, step="0.5"),
+                      numberfield("Initial T (°C)",    :T_init_C,  dense=true, step="0.5"),
+                  ]),
+
+                  q__tab__panel(name="nbs", class="q-pa-sm", [
+                      Stipple.select(:nbs_type,
+                          options=["none","marsh","dune_grass","oyster_reef","breakwater"],
+                          label="Feature", dense=true,
+                          emitvalue=true, mapoptions=true),
+                      numberfield("Band z_min (m rel SWL)", :nbs_z_min,    dense=true, step="0.1"),
+                      numberfield("Band z_max (m rel SWL)", :nbs_z_max,    dense=true, step="0.1"),
+                      numberfield("Crest elev. (m)",        :nbs_crest_z,  dense=true, step="0.1"),
+                      numberfield("Density (stems/m²)",     :nbs_density,  dense=true, step="10"),
+                      numberfield("Height (m)",             :nbs_height,   dense=true, step="0.05"),
+                      numberfield("Drag Cd",                :nbs_cd,       dense=true, step="0.1"),
+                      numberfield("Porosity (reef)",        :nbs_porosity, dense=true, step="0.05"),
+                      numberfield("Stone Dn50 (m, reef)",   :nbs_stone_d,  dense=true, step="0.01"),
+                  ]),
+
+                  q__tab__panel(name="params", class="q-pa-sm", [
+                      numberfield("effb (breaking diss. eff.)", :effb,   dense=true, step="0.001"),
+                      numberfield("efff (friction diss. eff.)", :efff,   dense=true, step="0.001"),
+                      numberfield("blp (bedload param)",        :blp,    dense=true, step="0.001"),
+                      numberfield("slp (suspended param)",      :slp,    dense=true, step="0.05"),
+                      numberfield("tanphi (friction angle)",    :tanphi, dense=true, step="0.05"),
+                  ]),
+              ]),
+
+              # --- Validation banner (always visible) ----------------
+              Stipple.Html.pre(@text(:validation),
+                  class="q-pa-sm q-mt-xs bg-orange-1 text-orange-9 rounded-borders",
+                  style="font-size:11px;margin:0;"),
+
+              # --- Run button (always visible) -----------------------
+              btn("Run simulation",
+                  @click(:run_clicked),
+                  color="primary", size="md", class="q-mt-sm full-width",
+                  loading=R"running", disable=R"running"),
             ]),
 
-            compact_card([
-              section("Environmental Conditions"),
-              numberfield("Hrms (m)",     :hrms,       dense=true, step="0.1"),
-              numberfield("Tp (s)",       :tp,         dense=true, step="0.5"),
-              numberfield("SWL (m)",      :swl,        dense=true, step="0.1"),
-              numberfield("Duration (h)", :duration_h, dense=true, step="0.5"),
-              # Tide controls — q-toggle is the compact on/off + a couple
-              # of fields. We use q__toggle with a v-model binding.
-              q__toggle(label="Sinusoidal tide overlay",
-                        var"v-model"="tide_on", dense=true),
-              numberfield("Tide amplitude (m)",  :tide_amp_m,    dense=true, step="0.05"),
-              numberfield("Tide period (h)",     :tide_period_h, dense=true, step="0.01"),
-              q__toggle(label="Storm envelope on Hrms",
-                        var"v-model"="storm_on", dense=true),
-              numberfield("Storm Hrms peak (m)", :storm_hrms_peak, dense=true, step="0.1"),
-              numberfield("Storm ramp (h)",      :storm_ramp_h,    dense=true, step="0.25"),
-            ]),
-
-            compact_card([
-              section("Multifraction sediment"),
-              textfield("Grain sizes (mm, comma-sep)",  :grain_sizes_mm,  dense=true),
-              textfield("Mass fractions (comma-sep)",   :grain_fractions, dense=true),
-              Stipple.Html.div("d50 is computed as the mass-weighted mean. " *
-                               "Fractions auto-normalize to sum=1.",
-                  class="text-caption text-grey-7"),
-            ]),
-
-            compact_card([
-              section("Thermal / permafrost"),
-              q__toggle(label="Enable thermal model",
-                        var"v-model"="thermal_on", dense=true),
-              numberfield("Air temp (°C)",     :T_air_C,   dense=true, step="0.5"),
-              numberfield("Water temp (°C)",   :T_water_C, dense=true, step="0.5"),
-              numberfield("Initial T (°C)",    :T_init_C,  dense=true, step="0.5"),
-            ]),
-
-            compact_card([
-              section("Natural, Hybrid, and Conventional Infrastructure"),
-              Stipple.select(:nbs_type,
-                  options=["none","marsh","dune_grass","oyster_reef","breakwater"],
-                  label="Feature type", dense=true,
-                  emitvalue=true, mapoptions=true),
-              numberfield("Band z_min (m rel SWL)", :nbs_z_min,   dense=true, step="0.1"),
-              numberfield("Band z_max (m rel SWL)", :nbs_z_max,   dense=true, step="0.1"),
-              numberfield("Crest elev. (m)",        :nbs_crest_z, dense=true, step="0.1"),
-              numberfield("Density (stems/m²)",     :nbs_density, dense=true, step="10"),
-              numberfield("Height (m)",             :nbs_height,  dense=true, step="0.05"),
-              numberfield("Drag Cd",                :nbs_cd,      dense=true, step="0.1"),
-              numberfield("Porosity (reef)",        :nbs_porosity,dense=true, step="0.05"),
-              numberfield("Stone Dn50 (m, reef)",   :nbs_stone_d, dense=true, step="0.01"),
-            ]),
-
-            compact_card([
-              section("Free model parameters"),
-              numberfield("effb (breaking diss. eff.)", :effb,   dense=true, step="0.001"),
-              numberfield("efff (friction diss. eff.)", :efff,   dense=true, step="0.001"),
-              numberfield("blp (bedload param)",        :blp,    dense=true, step="0.001"),
-              numberfield("slp (suspended param)",      :slp,    dense=true, step="0.05"),
-              numberfield("tanphi (friction angle)",    :tanphi, dense=true, step="0.05"),
-            ]),
-
-            # Validation banner — plain <pre>; empty when valid.
-            Stipple.Html.pre(@text(:validation),
-                class="q-pa-sm q-mb-sm bg-orange-1 text-orange-9 rounded-borders",
-                style="font-size:11px;"),
-
-            # Run button — large primary action.
-            btn("Run simulation",
-                @click(:run_clicked),
-                color="primary", size="md", class="q-mt-sm full-width",
-                loading=R"running", disable=R"running"),
           ]),
 
           # ============= RIGHT: status / plots / history ===============
