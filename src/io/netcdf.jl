@@ -10,7 +10,9 @@ Writes a single self-describing NetCDF-4 file per simulation with:
   - `x` (cross-shore) coordinate dimension
   - `fraction` and `layer` dimensions for multifraction runs
   - 2D time-series fields: zb(time,x), hrms, h, wsetup, umean, ustd, q_total,
-                           hrms_ig (infragravity RMS height; zeros when IgConfig absent)
+                           hrms_ig (infragravity RMS height; zeros when IgConfig absent),
+                           cohesive_bed_mass / cohesive_concentration (mud;
+                           zeros when CohesiveSedimentConfig absent)
   - 1D scalar time-series: runup_x, runup_z (= TWL), overtopping_flux
   - 3D per-fraction fields: qbx(time,x,fraction), qsx, bed_mass
   - CF-1.10 Conventions and provenance attrs
@@ -187,6 +189,19 @@ function open_netcdf(path::AbstractString, config::CshoreConfig, state::CshoreSt
                         "zero everywhere when config.groundwater is nothing",
         "_FillValue" => NaN,
     ])
+    defVar(ds, "cohesive_bed_mass", Float64, ("x", "time"); attrib = [
+        "units"      => "kg m-2",
+        "long_name"  => "cohesive (mud) bed mass per unit area " *
+                        "(CohesiveSedimentConfig Partheniades-Krone); " *
+                        "zero everywhere when config.cohesive is nothing",
+        "_FillValue" => NaN,
+    ])
+    defVar(ds, "cohesive_concentration", Float64, ("x", "time"); attrib = [
+        "units"      => "kg m-3",
+        "long_name"  => "depth-averaged suspended cohesive (mud) concentration; " *
+                        "zero everywhere when config.cohesive is nothing",
+        "_FillValue" => NaN,
+    ])
 
     # --- Runup / total water level (scalar per time step) ---
     # runup_x / runup_z locate the landward limit of the swash zone.
@@ -343,9 +358,11 @@ function write_step!(w::NetcdfWriter, state::CshoreState, t::Float64;
     w.ds["vmean"][:, it]   = view(state.vmean,   1:nn)
     w.ds["qbreak"][:, it]  = view(state.qbreak,  1:nn)
     w.ds["q_total"][:, it]  = view(state.q_total, 1:nn)
-    w.ds["hrms_ig"][:, it]  = view(state.hrms_ig, 1:nn)
-    w.ds["gw_eta"][:, it]   = view(state.gw_eta,  1:nn, 1)
-    w.ds["theta"][:, it]    = view(state.theta,    1:nn, 1)
+    w.ds["hrms_ig"][:, it]                = view(state.hrms_ig,                1:nn)
+    w.ds["gw_eta"][:, it]                 = view(state.gw_eta,                  1:nn, 1)
+    w.ds["theta"][:, it]                  = view(state.theta,                    1:nn, 1)
+    w.ds["cohesive_bed_mass"][:, it]      = view(state.cohesive_bed_mass,       1:nn)
+    w.ds["cohesive_concentration"][:, it] = view(state.cohesive_concentration,  1:nn)
 
     # Runup / TWL: prefer jdry (swash limit, iover=1), fall back to jswl
     # (still-water shoreline proxy, iover=0).  Both are 0 at t=0 before

@@ -167,6 +167,16 @@ function _register_bmi_vars!()
     _register_bmi_var!("bed_mass", m -> view(m.state.bed_mass, 1:m.state.jmax[1], 1, :),
                        "kg m-2",  "")
 
+    # ── Cohesive (mud) sediment (CohesiveSedimentConfig) ─────────────────────
+    # Zero-filled vectors when config.cohesive === nothing, so couplers can
+    # always read them unconditionally.
+    _register_bmi_var!("cohesive_bed_mass",
+                       m -> view(m.state.cohesive_bed_mass, 1:m.state.jmax[1]),
+                       "kg m-2",  "")
+    _register_bmi_var!("cohesive_concentration",
+                       m -> view(m.state.cohesive_concentration, 1:m.state.jmax[1]),
+                       "kg m-3",  "")
+
     # ── Settable boundary forcing (Q2D angle + SWL injection) ─────────────────
     # These expose the *full* time series stored in BoundaryTimeSeries as
     # mutable Vector views. The Q2D orchestrator can overwrite individual
