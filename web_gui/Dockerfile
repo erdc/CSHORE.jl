@@ -14,17 +14,29 @@
 # Julia version must match the resolved Manifest (web_gui/Manifest.toml).
 FROM julia:1.12-bookworm
 
-# System deps:
-#   - ffmpeg                     : CairoMakie record() for MP4 export
-#   - libxcb-render0 / libxext6  : Cairo's optional X dependencies (some
-#                                  Cairo JLLs link against these)
-#   - ca-certificates / curl     : TLS for any HTTP fetches at runtime
-#   - libstdc++6 / libgomp1      : OpenMP runtime for NCDatasets + HDF5
+# System deps. Makie's "headless docker" stack — CairoMakie's
+# Cairo/Pango precompile path needs all of these present on the host
+# even though Julia bundles JLL versions, because Pango touches
+# fontconfig at compile time and fontconfig requires system fonts +
+# its own cache. Without these you'll see:
+#
+#   "Failed to precompile Makie / CairoMakie"
+#
+# with an underlying "Fontconfig error: Cannot load default config"
+# or "could not load library libpango-1.0.so.0".
 RUN apt-get update && apt-get install -y --no-install-recommends \
         ffmpeg \
         ca-certificates curl \
-        libxcb-render0 libxext6 \
         libstdc++6 libgomp1 \
+        # --- Cairo / Pango / Fontconfig stack required by CairoMakie ---
+        libcairo2 libpango-1.0-0 libpangocairo-1.0-0 \
+        libfreetype6 libharfbuzz0b libfontconfig1 \
+        libgdk-pixbuf-2.0-0 \
+        # X libs Cairo's surface backends link against
+        libxcb-render0 libxext6 libxrender1 libx11-6 \
+        # System fonts so fontconfig has something to enumerate
+        fontconfig fonts-dejavu-core fonts-liberation \
+    && fc-cache -fv \
     && rm -rf /var/lib/apt/lists/*
 
 # Set up the project. Build context is the repo root (set in fly.toml's

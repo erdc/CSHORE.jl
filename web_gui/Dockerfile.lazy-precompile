@@ -30,11 +30,19 @@
 
 FROM julia:1.12-bookworm
 
+# Even though we defer precompile to runtime, CairoMakie still needs
+# fontconfig + system fonts when it first runs — so install them here
+# too. Otherwise the first request will compile-fail the same way.
 RUN apt-get update && apt-get install -y --no-install-recommends \
         ffmpeg \
         ca-certificates curl \
-        libxcb-render0 libxext6 \
         libstdc++6 libgomp1 \
+        libcairo2 libpango-1.0-0 libpangocairo-1.0-0 \
+        libfreetype6 libharfbuzz0b libfontconfig1 \
+        libgdk-pixbuf-2.0-0 \
+        libxcb-render0 libxext6 libxrender1 libx11-6 \
+        fontconfig fonts-dejavu-core fonts-liberation \
+    && fc-cache -fv \
     && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /app
