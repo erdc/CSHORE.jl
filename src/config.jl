@@ -857,6 +857,99 @@ Base.@kwdef struct BailardConfig
     additive::Bool     = true     # add to existing qsx (true) or replace (false)
 end
 
+#=============================================================================
+WaveNonlinearityConfig — unified configuration for every wave-nonlinearity
+mechanism in the model. Owns the closure family (Sk/As), coupling strengths,
+spatial weighting, crest-height correction, biphase relaxation, phase-lag
+on suspended sediment, and Bailard velocity-moment cross/skew terms.
+
+Replaces the older scattered surfaces:
+  - `OptionFlags.iasym` / `OptionFlags.iskew_spatial`
+  - top-level `facSK`, `facAS`, `ur_sk_ref`, `alpha_sk`, `biphase_relax_L`
+  - the standalone `AsymmetryConfig`, `PhaseLagConfig`, `BailardConfig`
+    structs (kept as deprecated aliases — emit a warning when passed to
+    `build_config`; their fields are mirrored as flat fields below).
+
+Recommended usage:
+
+    cfg = build_config(...; wave_nonlinearity = WaveNonlinearityConfig(
+        enabled = true,
+        closure = :ruessink,
+        skewness = 1.0,
+        asymmetry = 0.0,
+        spatial_weighting = false,
+    ))
+
+For Bailard velocity-moment cross/skew terms, set `bailard_enabled = true`
+and pick `bailard_eps_s`, `bailard_gamma_xc`, etc.  For phase-lag on
+suspended sediment, set `phase_lag_enabled = true`.
+
+All fields default to "wave-nonlinearity disabled" — equivalent to the
+pre-commit behavior with `iasym=0`.
+=============================================================================#
+Base.@kwdef struct WaveNonlinearityConfig
+    # ── Master enable + closure family ──────────────────────────────────────
+    enabled::Bool      = false               # master toggle for the whole module
+    # Closure family for skewness Sk and asymmetry As:
+    #   :linear            — no nonlinearity (Sk=As=0; same as enabled=false)
+    #   :ruessink          — Ruessink et al. 2012 (Ursell-based)
+    #   :stokes2           — Stokes 2nd-order
+    #   :boussinesq_diss   — Stokes2 Sk + dissipation-gradient As
+    closure::Symbol    = :ruessink
+
+    # ── Coupling strengths ──────────────────────────────────────────────────
+    skewness::Float64  = 1.0                 # was facSK / Bailard gamma_sk
+    asymmetry::Float64 = 0.0                 # was facAS / Bailard gamma_as
+
+    # ── Spatial weighting (Ursell-based shoaling-zone taper) ────────────────
+    spatial_weighting::Bool = false          # was OptionFlags.iskew_spatial > 0
+    ur_reference::Float64   = 0.20           # was ur_sk_ref
+
+    # ── Wave-form corrections ───────────────────────────────────────────────
+    alpha_crest::Float64           = 0.0     # was alpha_sk (crest-height taper)
+    biphase_relax_length::Float64  = 0.0     # was biphase_relax_L (0 = static)
+
+    # ── :boussinesq_diss closure parameters (formerly AsymmetryConfig) ──────
+    K_as::Float64           = 0.4            # gradient coefficient
+    smooth_diss_window::Int = 3              # boxcar window over Db
+    diss_grad_cap::Float64  = 0.8            # |As| cap from gradient term
+
+    # ── Phase-lag on suspended sediment (formerly PhaseLagConfig) ───────────
+    phase_lag_enabled::Bool   = false
+    phase_lag_tau::Float64    = NaN          # NaN → derive from h/w_s per cell
+    phase_lag_L_min::Float64  = 0.5
+    phase_lag_cap::Float64    = 1.0
+
+    # ── Bailard velocity-moment closure (formerly BailardConfig) ────────────
+    bailard_enabled::Bool     = false
+    bailard_eps_s::Float64    = 0.025
+    bailard_gamma_xc::Float64 = 1.0          # wave-current cross term weight
+    bailard_additive::Bool    = true         # add to qsx (true) or replace
+end
+
+# Convenient constructor that accepts a single preset symbol.
+#   WaveNonlinearityConfig(:off)       — equivalent to enabled=false
+#   WaveNonlinearityConfig(:ruessink)  — typical default-on configuration
+#   WaveNonlinearityConfig(:bailard)   — Bailard cross + skewness terms
+function WaveNonlinearityConfig(preset::Symbol; kwargs...)
+    if preset === :off || preset === :linear
+        return WaveNonlinearityConfig(; enabled = false, closure = :linear, kwargs...)
+    elseif preset === :ruessink
+        return WaveNonlinearityConfig(; enabled = true,  closure = :ruessink, kwargs...)
+    elseif preset === :ruessink_asym
+        return WaveNonlinearityConfig(; enabled = true,  closure = :ruessink,
+                                        asymmetry = 1.0, kwargs...)
+    elseif preset === :stokes2
+        return WaveNonlinearityConfig(; enabled = true,  closure = :stokes2, kwargs...)
+    elseif preset === :bailard
+        return WaveNonlinearityConfig(; enabled = true,  closure = :ruessink,
+                                        bailard_enabled = true, kwargs...)
+    else
+        throw(ArgumentError("Unknown WaveNonlinearityConfig preset: $preset. " *
+                            "Try :off, :ruessink, :ruessink_asym, :stokes2, :bailard."))
+    end
+end
+
 """
     ThermalConfig
 
@@ -1483,9 +1576,16 @@ Base.@kwdef struct CshoreConfig
     windshear::Union{Nothing, WindShearConfig} = nothing
     ig::Union{Nothing, IgConfig} = nothing    # infragravity wave energy (Layer 1/2/3)
     undertow::Union{Nothing, UndertowConfig}  = nothing  # near-bed return-flow amplification
-    asymm::Union{Nothing, AsymmetryConfig}    = nothing  # explicit Sk/As closure (overrides iasym integer)
-    phase_lag::Union{Nothing, PhaseLagConfig} = nothing  # non-equilibrium suspended sediment
-    bailard::Union{Nothing, BailardConfig}    = nothing  # velocity-moment cross/skewness transport
+    asymm::Union{Nothing, AsymmetryConfig}    = nothing  # DEPRECATED — use wave_nonlinearity
+    phase_lag::Union{Nothing, PhaseLagConfig} = nothing  # DEPRECATED — use wave_nonlinearity
+    bailard::Union{Nothing, BailardConfig}    = nothing  # DEPRECATED — use wave_nonlinearity
+    # Unified wave-nonlinearity surface (recommended). When set, this
+    # overrides every legacy field — `facSK`, `facAS`, `ur_sk_ref`,
+    # `alpha_sk`, `biphase_relax_L`, `OptionFlags.iasym`,
+    # `OptionFlags.iskew_spatial`, and the `asymm` / `phase_lag` /
+    # `bailard` sub-structs above. Access via `nonlinearity(config)` from
+    # consumer code so the fallback path stays compatible with old infiles.
+    wave_nonlinearity::Union{Nothing, WaveNonlinearityConfig} = nothing
     groundwater::Union{Nothing, GroundwaterConfig} = nothing  # beach aquifer + surface moisture
     swash::SwashConfig = SwashConfig()
     thermal::Union{Nothing, ThermalConfig} = nothing
@@ -1576,6 +1676,89 @@ Base.@kwdef struct CshoreConfig
     # 5 iterations typically converges in 2-3 sweeps for usual conditions.
     iwcint_along_tol::Float64    = 5e-3   # m/s; max |Δvmean| across nodes
     iwcint_along_maxite::Int     = 5
+end
+
+"""
+    nonlinearity(config::CshoreConfig) -> WaveNonlinearityConfig
+
+Return the effective wave-nonlinearity configuration for a `CshoreConfig`.
+
+If `config.wave_nonlinearity` is set, returns it unchanged. Otherwise, fans
+the legacy scattered fields (`OptionFlags.iasym`, `OptionFlags.iskew_spatial`,
+top-level `facSK` / `facAS` / `ur_sk_ref` / `alpha_sk` / `biphase_relax_L`,
+and the `asymm` / `phase_lag` / `bailard` sub-structs) into a single
+`WaveNonlinearityConfig`. The fanout preserves the original behavior:
+old infiles and scripts continue to work without modification.
+
+All consumers (transport.jl, waves.jl, driver.jl) should read through
+this helper rather than touching the legacy fields directly.
+"""
+function nonlinearity(config::CshoreConfig)
+    config.wave_nonlinearity === nothing || return config.wave_nonlinearity
+
+    # ── Fanout from legacy fields ──
+    iasym = config.options.iasym
+    closure_legacy = if config.asymm !== nothing
+        config.asymm.method
+    elseif iasym == 2
+        :stokes2
+    elseif iasym == 1
+        :ruessink
+    else
+        :linear
+    end
+    enabled_legacy = (iasym >= 1) || (config.asymm !== nothing) ||
+                     (config.bailard !== nothing && config.bailard.enabled) ||
+                     (config.phase_lag !== nothing && config.phase_lag.enabled)
+
+    # Sub-config field passthrough (use sub-struct values when present,
+    # otherwise the defaults from WaveNonlinearityConfig).
+    K_as = config.asymm !== nothing ? config.asymm.K_as : 0.4
+    smooth_diss_window = config.asymm !== nothing ? config.asymm.smooth_diss_window : 3
+    diss_grad_cap = config.asymm !== nothing ? config.asymm.diss_grad_cap : 0.8
+
+    pl_en  = config.phase_lag !== nothing && config.phase_lag.enabled
+    pl_tau = config.phase_lag !== nothing ? config.phase_lag.tau_lag   : NaN
+    pl_lm  = config.phase_lag !== nothing ? config.phase_lag.L_min     : 0.5
+    pl_cap = config.phase_lag !== nothing ? config.phase_lag.cap_alpha : 1.0
+
+    ba_en  = config.bailard !== nothing && config.bailard.enabled
+    ba_eps = config.bailard !== nothing ? config.bailard.eps_s    : 0.025
+    ba_xc  = config.bailard !== nothing ? config.bailard.gamma_xc : 1.0
+    ba_add = config.bailard !== nothing ? config.bailard.additive : true
+    # Bailard's gamma_sk / gamma_as carry their own multipliers separate from
+    # the global skewness/asymmetry strengths. When a BailardConfig is present
+    # AND a legacy facSK/facAS are also set, the consumer code currently
+    # multiplies them together; the fanout preserves that by leaving global
+    # skewness/asymmetry as the configured top-level values.
+    skew_strength  = config.facSK
+    asym_strength  = config.facAS
+    if config.bailard !== nothing
+        skew_strength *= config.bailard.gamma_sk
+        asym_strength *= config.bailard.gamma_as
+    end
+
+    return WaveNonlinearityConfig(;
+        enabled              = enabled_legacy,
+        closure              = closure_legacy,
+        skewness             = skew_strength,
+        asymmetry            = asym_strength,
+        spatial_weighting    = config.options.iskew_spatial >= 1,
+        ur_reference         = config.ur_sk_ref,
+        alpha_crest          = config.alpha_sk,
+        biphase_relax_length = config.biphase_relax_L,
+        K_as                 = K_as,
+        smooth_diss_window   = smooth_diss_window,
+        diss_grad_cap        = diss_grad_cap,
+        phase_lag_enabled    = pl_en,
+        phase_lag_tau        = pl_tau,
+        phase_lag_L_min      = pl_lm,
+        phase_lag_cap        = pl_cap,
+        bailard_enabled      = ba_en,
+        bailard_eps_s        = ba_eps,
+        bailard_gamma_xc     = ba_xc,
+        bailard_additive     = ba_add,
+    )
 end
 
 function validate(c::CshoreConfig)
