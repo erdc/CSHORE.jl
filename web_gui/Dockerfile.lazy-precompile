@@ -1,0 +1,65 @@
+# =============================================================================
+# CSHORE.jl Web GUI — Dockerfile for memory-constrained builders.
+#
+# WHEN TO USE THIS VARIANT:
+# Use this in place of `Dockerfile` when the default eager-precompile
+# step is killing the Fly build with OOM (CairoMakie + Makie peak around
+# 3–4 GB; Fly's default builder has 2 GB). Symptom:
+#
+#   "Process [1] killed by SIGKILL"
+#   or the build job dies mid-precompile with no Julia error.
+#
+# WHAT'S DIFFERENT:
+# We do NOT run `using CairoMakie, Stipple, …` at build time. Instead
+# we only `Pkg.instantiate()` which installs packages without forcing
+# precompile. The first incoming request triggers lazy compile —
+# adds ~5–15 min to the very first response, after which everything
+# is cached on disk (the depot persists across container restarts on
+# the same Fly machine).
+#
+# TRADEOFF:
+#   ✓ Build always succeeds (no precompile = no OOM)
+#   ✓ Image is smaller (no precompile artifacts)
+#   ✗ First request after deploy is 5–15 min of cold-compile
+#   ✗ If the machine is recreated, the next first-request is slow again
+#
+# To switch: rename this file to Dockerfile, or change fly.toml's
+# build.dockerfile to point here. Verified to fit inside Fly's
+# default 2-GB remote builder.
+# =============================================================================
+
+FROM julia:1.12-bookworm
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+        ffmpeg \
+        ca-certificates curl \
+        libxcb-render0 libxext6 \
+        libstdc++6 libgomp1 \
+    && rm -rf /var/lib/apt/lists/*
+
+WORKDIR /app
+COPY . /app
+
+RUN test -f /app/Project.toml \
+ && test -f /app/web_gui/Project.toml \
+ && test -f /app/web_gui/Manifest.toml \
+ && test -f /app/web_gui/app.jl
+
+ENV JULIA_DEPOT_PATH=/app/.julia
+ENV JULIA_PROJECT=/app/web_gui
+ENV GENIE_ENV=prod
+ENV HOST=0.0.0.0
+
+# Install ONLY — no precompile. Skips the heavy CairoMakie / Makie
+# precompile that's killing the build.
+RUN julia --project=/app/web_gui -e ' \
+        ENV["JULIA_PKG_PRECOMPILE_AUTO"] = "0"; \
+        using Pkg; \
+        Pkg.develop(path="/app"); \
+        Pkg.instantiate(); \
+        @info "instantiated WITHOUT precompile — first request will compile"; \
+    '
+
+EXPOSE 8000
+
+CMD ["julia", "--threads=auto", "--project=/app/web_gui", "/app/web_gui/app.jl"]

@@ -153,6 +153,40 @@ If you'll publish the link beyond a few trusted users:
 | "fatal: lookup app: Could not find App" | App name not registered | `fly apps create cshore-yourname` |
 | "Error: failed to fetch an image" | Builder ran out of disk | `fly machine create --region iad`, retry |
 | Build hangs on "Pkg.instantiate" for > 25 min | Network slow | Wait. First-time precompile is genuinely slow. |
+| **Build killed at "Precompiling CairoMakie"** / SIGKILL / no Julia error | **OOM on remote builder** — CairoMakie peaks at 3-4 GB | **Use one of the alternate Dockerfiles below** |
+| `Failed to precompile [Pkg]` with a real Julia error | Genuine compatibility issue | Pin a different version in `Manifest.toml` |
 | HTTP 500 on every request after deploy | App crashed at boot | `fly logs` — look for ERROR / LoadError near the top |
 | Page loads but is blank | WebSocket blocked by proxy | Check `fly logs` for HTTP 101 (Switching Protocols). If absent, file an issue. |
-| OOMKilled | Default 2 GB too small | `fly scale memory 4096` |
+| OOMKilled at runtime | Runtime 2 GB too small | `fly scale memory 4096` |
+
+## Alternate Dockerfiles for build-memory issues
+
+The default `Dockerfile` precompiles every dep at build time in one
+shot, which peaks at 3-4 GB of memory. Fly's default remote builder
+has only 2 GB, so on a fresh deploy you may see the build job killed
+without a clear error message.
+
+Two alternates are provided in this directory:
+
+| File | When to use | Cost |
+|---|---|---|
+| `Dockerfile.chunked-precompile` | **Try this first.** Splits precompile into 5 sequential chunks so peak memory stays ~1.5 GB per chunk. Image still has fully-precompiled deps. | Build is ~2-3 min slower than the default; first request is fast. |
+| `Dockerfile.lazy-precompile` | **Fallback if chunked also OOMs.** Skips precompile entirely; the first incoming request triggers all the compile work. | Build is ~10 min faster; first request after deploy takes 5-15 min, every subsequent request is fast. |
+
+To switch, either:
+
+```bash
+# Option 1: replace the default Dockerfile
+cp web_gui/Dockerfile.chunked-precompile web_gui/Dockerfile
+fly deploy
+
+# Option 2: point fly.toml at the alternate
+# Edit fly.toml's [build] section:
+#   dockerfile = "web_gui/Dockerfile.chunked-precompile"
+fly deploy
+```
+
+If even the chunked version fails, use the lazy one. The first request
+to the deployed app will hang for 5-15 minutes while Julia compiles in
+the background, but after that the app is fully responsive and stays
+warm as long as the machine doesn't restart.
