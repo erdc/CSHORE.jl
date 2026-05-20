@@ -39,6 +39,16 @@ catch e
     Pkg.resolve(); Pkg.instantiate()
 end
 
+# Default to production environment — disables Genie's file-system watcher
+# and code-autoreload. With the watcher on, Genie scans the ENTIRE repo
+# tree on every iteration (src/, runs/, .julia/dev/CSHORE, …), which on
+# a repo this size locks up the server for many minutes at a time and is
+# essentially never what a user wants. Setting GENIE_ENV BEFORE the
+# @genietools macro runs prevents `autoreload(pwd())` from being launched.
+# If you actually want autoreload while iterating on app.jl, set
+# GENIE_ENV=dev before launching:  GENIE_ENV=dev bash web_gui/run_web.sh
+get!(ENV, "GENIE_ENV", "prod")
+
 using GenieFramework
 using Stipple, StippleUI
 using Dates
