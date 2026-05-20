@@ -69,7 +69,6 @@ include("sediment/exner.jl")                # Exner equation + limiter
 include("sediment/erosion.jl")              # grassed dike erosion + sand-over-clay
 include("sediment/diffusion.jl")            # hillslope diffusion (non-wave mass wasting)
 include("sediment/avalanche.jl")            # underwater angle-of-repose enforcement
-include("sediment/cohesive.jl")             # minimal-viable mud / Partheniades-Krone
 
 # Provenance tracking (optional; included before driver.jl so driver can use types)
 include("utils/provenance.jl")
@@ -126,7 +125,6 @@ export IgConfig, compute_ig_field!
 export UndertowConfig, AsymmetryConfig, PhaseLagConfig, BailardConfig
 export WaveNonlinearityConfig
 export GroundwaterConfig, step_groundwater!
-export CohesiveSedimentConfig, cohesive_step!, initial_cohesive_bed_mass
 export VegetationSpecies, MultiSpeciesVegetation
 export species_dune_grass, species_shrub, species_forb
 export step_aeolian!, update_vegetation_density!

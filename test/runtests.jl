@@ -1673,9 +1673,6 @@ using CSHORE: lwave_dispersion, trapz_integrate, smooth_tridiagonal!,
     # IG → swash depth (Layer 3 coupling)
     include("test_ig_swash.jl")
 
-    # Cohesive (mud) sediment — Partheniades-Krone
-    include("test_cohesive.jl")
-
     # ERDC USACE testbed benchmarks (Julia vs FORTRAN CSHORE_USACE)
     include("test_erdc_benchmarks.jl")
 end

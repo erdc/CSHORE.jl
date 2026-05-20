@@ -98,13 +98,6 @@ mutable struct CshoreState
     hrms_ig::Vector{Float64}    # (nn,) RMS IG wave height (m)
     ustd_ig::Vector{Float64}    # (nn,) RMS IG orbital velocity (m/s) ≈ hrms_ig·√(g/h)/2
 
-    # ----- Cohesive (mud) sediment (CohesiveSedimentConfig) -----
-    # Tracked separately from the sand multifraction stack. Zero when
-    # config.cohesive === nothing. Single line (l=1) for v1 — extend to
-    # (nn, nl) when q2d cohesive coupling is needed.
-    cohesive_bed_mass::Vector{Float64}      # (nn,) kg/m² of mud on the bed
-    cohesive_concentration::Vector{Float64} # (nn,) kg/m³ depth-averaged suspended C
-
     # ----- /GWMODEL/ beach groundwater + surface moisture (GroundwaterConfig) -----
     # Populated by step_groundwater! each BC window when config.groundwater !== nothing.
     # gw_eta is initialized to SWL on the first call; theta is always ∈ [theta_res, theta_sat].
@@ -353,9 +346,6 @@ function initialize_state(config::CshoreConfig)
         # IGWAVE
         zeros_nn(), zeros_nn(),   # hrms_ig, ustd_ig
 
-        # COHESIVE (mud) — bed_mass seeded by initialize_state below.
-        zeros_nn(), zeros_nn(),   # cohesive_bed_mass, cohesive_concentration
-
         # GWMODEL
         zeros_nn_nl(),            # gw_eta  (seeded from SWL on first step_groundwater! call)
         zeros_nn_nl(),            # theta   (Van Genuchten moisture; 0 until first GW step)
@@ -502,13 +492,6 @@ function initialize_state(config::CshoreConfig)
         state.theta_cr_fractions[k] = critical_shields(d_k, config)
         state.gsd50s_fractions[k]   = (s - 1) * GRAV * d_k * state.theta_cr_fractions[k]
         state.tadapt_fractions[k]   = 1.0  # placeholder; recomputed in driver with mean h
-    end
-
-    # Seed cohesive (mud) bed mass with uniform initial_bed_mass when configured.
-    # Callers that want spatial variation should overwrite state.cohesive_bed_mass
-    # in place between initialize_state and the first transport step.
-    if config.cohesive !== nothing
-        fill!(state.cohesive_bed_mass, config.cohesive.initial_bed_mass)
     end
 
     return state

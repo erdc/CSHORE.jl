@@ -467,12 +467,6 @@ function _morphodynamic_substep!(state::CshoreState, config::CshoreConfig,
         check_vegetation_uprooting!(state, config, l)
     end
 
-    # 6. Cohesive (mud) sediment Partheniades-Krone step. Operates on a
-    # separate bed-mass / concentration pool from the sand multifraction
-    # stack and does not feed back to zb in v1. No-op when
-    # config.cohesive === nothing.
-    cohesive_step!(state, config, l, result.delt)
-
     state.time += result.delt
     return result.iend
 end
