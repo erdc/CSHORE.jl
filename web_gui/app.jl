@@ -64,6 +64,15 @@ using NCDatasets
 # anyway, which is fine for a self-hosted GUI).
 Genie.config.cdn_enabled = false
 
+# Seed Genie's secret token so the cookie/session subsystem doesn't print
+# its "No secret token is defined" warning on every boot. We don't use
+# cookies or sessions in this GUI, but the warning is loud enough that
+# users think something is broken. A per-process random token is fine
+# because nothing we persist depends on it; for a multi-user deploy you'd
+# want a stable token in a config file outside the repo.
+using Random
+Genie.Secrets.secret_token!(Random.randstring(64))
+
 @genietools
 
 # ---------------------------------------------------------------------------
