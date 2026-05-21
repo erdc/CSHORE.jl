@@ -63,16 +63,29 @@ ENV HOST=0.0.0.0
 # Pre-resolve + precompile the full dep tree at build time. This is the
 # slow step (~10–15 min) but it means the first request after deploy
 # doesn't have to wait for Julia to warm up.
-# NOTE on Pkg.develop: do NOT call it here. The committed
-# web_gui/Manifest.toml already has CSHORE pinned via `path = ".."`
-# which resolves to /app inside the container. Calling
-# Pkg.develop(path="/app") on top of that triggers a manifest
-# re-resolve that fails with "could not find entry with uuid …"
-# (Crayons / REPL transitive mismatch) when the running Julia's
-# stdlib pins disagree with the manifest's. Pkg.instantiate() alone
-# downloads packages without version negotiation.
+# Bootstrap the project: dev-install CSHORE from its path, instantiate
+# the manifest, then force-precompile the dep tree by `using` every
+# top-level dep.
+#
+# About Pkg.develop: we wrap it in try/catch because on Fly's REMOTE
+# builder (Julia stdlib pins disagree slightly with our manifest) it
+# raises "could not find entry with uuid … (Crayons)" mid-resolve.
+# Locally — where the docker image's Julia matches the one used to
+# generate web_gui/Manifest.toml — Pkg.develop is harmless and is
+# REQUIRED so that the CSHORE source at /app/src/CSHORE.jl gets
+# properly registered for the extension precompile pass. Without it
+# Julia errors out on:
+#   ERROR: Precompiling: failed to find source of parent package CSHORE
+# when CSHOREMakieExt / CSHOREDataExt try to precompile.
+#
+# This RUN step assumes you're using `fly deploy --local-only` (not
+# Fly's remote builder). If you ever switch to the remote builder,
+# swap to web_gui/Dockerfile.lazy-precompile or .chunked-precompile.
 RUN julia --project=/app/web_gui -e ' \
         using Pkg; \
+        try Pkg.develop(path="/app") catch e \
+            @warn "Pkg.develop raised — continuing; check the manifest is consistent with the Julia stdlib pins" exception=e \
+        end; \
         Pkg.instantiate(verbose=true); \
         @info "instantiated"; \
         using GenieFramework, Stipple, StippleUI, CSHORE, \
