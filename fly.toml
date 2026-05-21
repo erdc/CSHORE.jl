@@ -13,14 +13,15 @@ app = 'cshore-jl'
 primary_region = 'yyz'
 
 [build]
-  # Eager-precompile Dockerfile. Builds in ~30-60 min the first time on
-  # local Docker (Makie/CairoMakie precompile is the slow step), but the
-  # resulting image starts instantly — no first-request compile penalty.
-  # If you switch to fly's remote builder you'll need one of the
-  # memory-bounded alternates: web_gui/Dockerfile.lazy-precompile (no
-  # build-time precompile) or .chunked-precompile (serial precompile
-  # chunks under 1.5 GB peak).
-  dockerfile = 'web_gui/Dockerfile'
+  # Memory-bounded chunked Dockerfile — required for Fly's REMOTE
+  # builder (2 GB RAM). Splits Makie/CairoMakie precompile into
+  # serial chunks so peak memory stays ~1.5 GB per chunk. Use this
+  # when deploying via Fly's GitHub integration or plain `fly deploy`.
+  #
+  # For LOCAL builds (`fly deploy --local-only`) on a laptop with
+  # 8+ GB RAM, swap to web_gui/Dockerfile for a faster one-shot
+  # precompile (peak ~4 GB).
+  dockerfile = 'web_gui/Dockerfile.chunked-precompile'
 
 [env]
   GENIE_ENV = 'prod'
