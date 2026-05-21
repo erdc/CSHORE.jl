@@ -63,10 +63,17 @@ ENV HOST=0.0.0.0
 # Pre-resolve + precompile the full dep tree at build time. This is the
 # slow step (~10–15 min) but it means the first request after deploy
 # doesn't have to wait for Julia to warm up.
+# NOTE on Pkg.develop: do NOT call it here. The committed
+# web_gui/Manifest.toml already has CSHORE pinned via `path = ".."`
+# which resolves to /app inside the container. Calling
+# Pkg.develop(path="/app") on top of that triggers a manifest
+# re-resolve that fails with "could not find entry with uuid …"
+# (Crayons / REPL transitive mismatch) when the running Julia's
+# stdlib pins disagree with the manifest's. Pkg.instantiate() alone
+# downloads packages without version negotiation.
 RUN julia --project=/app/web_gui -e ' \
         using Pkg; \
-        Pkg.develop(path="/app"); \
-        Pkg.instantiate(); \
+        Pkg.instantiate(verbose=true); \
         @info "instantiated"; \
         using GenieFramework, Stipple, StippleUI, CSHORE, \
               CairoMakie, NCDatasets, JSON3, CSV, DataFrames, Dates; \

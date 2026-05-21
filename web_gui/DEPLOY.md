@@ -34,33 +34,66 @@ From the repo root:
 fly launch --copy-config --no-deploy
 ```
 
-This reads your `fly.toml`, registers the app, and prepares a remote
-builder. Don't let it overwrite the config — that's what `--copy-config`
-is for. When prompted to "Would you like to set up a database?" choose
-**No**. Set the region to whatever's closest to your users (`iad` =
-Virginia, `sjc` = San Jose, `ams` = Amsterdam).
+This reads your `fly.toml`, registers the app, and stages a build
+configuration. Don't let it overwrite the config — that's what
+`--copy-config` is for. When prompted to "Would you like to set up a
+database?" choose **No**. Set the region to whatever's closest to your
+users (`iad` = Virginia, `sjc` = San Jose, `ams` = Amsterdam,
+`yyz` = Toronto).
 
-Then:
+You then have two ways to build the Docker image.
+
+### Local Docker build (recommended)
+
+Fly's free-tier remote builder caps at ~2 GB RAM. The full Makie /
+CairoMakie precompile peaks around 6-8 GB during compile and SIGKILL-
+crashes inside that builder. The reliable workflow is to build the
+image **on your laptop** (where you have plenty of RAM) and push the
+finished image to Fly's registry:
 
 ```bash
-fly deploy
+fly deploy --local-only
 ```
 
-The first deploy takes 15–25 minutes — most of that is Julia + Stipple
-+ CSHORE precompiling inside the container. Subsequent deploys are
-much faster because Docker layer-caches the precompile step.
+Prereqs:
+- **Docker Desktop running locally** (or any Docker daemon)
+- **At least ~10 GB free disk** for the build artifacts
+- **At least ~8 GB free RAM** during the build
+- ~30-60 min for the first build (Julia + every transitive package
+  resolving and precompiling). Subsequent builds reuse Docker layer
+  cache and finish in 5-10 min.
 
-When it finishes you'll see something like:
+On Apple Silicon (M-series Macs), Docker will cross-build for the
+linux/amd64 architecture Fly runs. That's slower than a native build
+(maybe 50 % overhead) but works fine — `fly deploy --local-only`
+sets the platform flag automatically.
+
+When the build finishes locally it pushes the image and tells Fly
+to deploy it. The output ends with the app URL:
 
 ```
-==> Verifying deployment...
-==> Monitoring deployment
+==> Building image with Docker
+…  ~30-60 min …
+==> Pushing image to fly: registry.fly.io/cshore-jl:deployment-xxxxxxx
+==> Verifying deployment
 ✔ Machine 1a2b3c started
-
-App URL:  https://cshore-yourname.fly.dev
+App URL: https://cshore-jl.fly.dev
 ```
 
-Open the URL. The form should render the same as your local install.
+### Remote builder (only with the memory-bounded Dockerfiles)
+
+If you can't run Docker locally, switch `fly.toml`'s
+`build.dockerfile` to either:
+
+- `web_gui/Dockerfile.lazy-precompile` — installs packages only, no
+  precompile. Build succeeds easily on the 2-GB builder. First HTTP
+  request takes 10–20 min while Julia lazily compiles on the runtime
+  VM (which you've already scaled to 4 GB).
+- `web_gui/Dockerfile.chunked-precompile` — precompiles in 5
+  memory-bounded chunks (1 worker per chunk). Slower build than
+  lazy but the runtime warm-start is instant.
+
+Then plain `fly deploy` works.
 
 ## Day-to-day operations
 

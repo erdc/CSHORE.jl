@@ -1,13 +1,26 @@
-# fly.toml app configuration file generated for cshore-jl on 2026-05-20T20:16:36Z
+# fly.toml app configuration file for cshore-jl
 #
-# See https://fly.io/docs/reference/configuration/ for information about how to use this file.
+# Deploy with LOCAL Docker build (recommended — bypasses Fly's 2-GB
+# remote builder so the eager Makie/CairoMakie precompile doesn't get
+# OOM-killed). Requires Docker Desktop running locally and ~8 GB free
+# RAM during the build:
+#   $ fly deploy --local-only
 #
+# See web_gui/DEPLOY.md "Local Docker build (recommended)" for the full
+# walkthrough, including the Apple-Silicon cross-build note.
 
 app = 'cshore-jl'
 primary_region = 'yyz'
 
 [build]
-  dockerfile = 'web_gui/Dockerfile.lazy-precompile'
+  # Eager-precompile Dockerfile. Builds in ~30-60 min the first time on
+  # local Docker (Makie/CairoMakie precompile is the slow step), but the
+  # resulting image starts instantly — no first-request compile penalty.
+  # If you switch to fly's remote builder you'll need one of the
+  # memory-bounded alternates: web_gui/Dockerfile.lazy-precompile (no
+  # build-time precompile) or .chunked-precompile (serial precompile
+  # chunks under 1.5 GB peak).
+  dockerfile = 'web_gui/Dockerfile'
 
 [env]
   GENIE_ENV = 'prod'
@@ -19,16 +32,25 @@ primary_region = 'yyz'
 [http_service]
   internal_port = 8000
   force_https = true
+  # Cold-start is multi-minute even with everything precompiled into the
+  # image (Julia still has to load the depot). Don't let the machine
+  # auto-stop or every visitor after an idle period gets a stalled page.
   auto_stop_machines = 'off'
   auto_start_machines = true
   min_machines_running = 1
   processes = ['app']
 
   [http_service.concurrency]
+    # Stipple holds one Vue model per connected client; the Julia
+    # process is single-process / multi-thread. Concurrent users share
+    # CPU. Keep concurrency moderate to avoid GC pressure.
     type = 'requests'
     hard_limit = 50
     soft_limit = 20
 
+# VM size. CairoMakie's mounted-state peak is ~3 GB; 4 GB gives ~1 GB
+# of headroom for ~5 concurrent simulating users. Bump with
+# `fly scale memory 8192` if you see OOMs in runtime logs.
 [[vm]]
   size = 'shared-cpu-2x'
   cpu_kind = 'shared'
