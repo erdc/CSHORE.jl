@@ -127,12 +127,61 @@ function _beach_dune(depth, slope, backshore_elev, dune_height, dx)
     return xs, zs
 end
 
-# Public dir for served-back PNGs. Created next to app.jl.
+# Public dir for served-back files. Created next to app.jl.
 const PUBLIC_DIR = joinpath(SCRIPT_DIR, "public")
 isdir(PUBLIC_DIR) || mkpath(PUBLIC_DIR)
-# Point Genie's static-file root at our public/ so generated PNGs are
-# auto-served. Default is "public" relative to CWD which is the wrong
-# directory when the launcher cd's to the repo root.
+# Sub-dir for downloadable NetCDFs. Files written here are served via
+# Genie's static-file handler at URL /downloads/<filename>.nc. We keep
+# them short-lived: see _cleanup_old_downloads() below.
+const DOWNLOAD_DIR = joinpath(PUBLIC_DIR, "downloads")
+isdir(DOWNLOAD_DIR) || mkpath(DOWNLOAD_DIR)
+
+# Point Genie's static-file root at our public/ so anything written
+# under PUBLIC_DIR is auto-served. Without this Genie's default is
+# "public" relative to CWD, which is the wrong directory when the
+# launcher cd's to the repo root.
+Genie.config.server_document_root = PUBLIC_DIR
+
+# Storage hygiene: delete NetCDFs older than the configured TTL so the
+# downloads dir doesn't grow without bound. Default 30 min — long
+# enough for the user to actually download, short enough that an
+# unattended deploy doesn't fill its disk.
+const DOWNLOAD_TTL_S = 30 * 60     # 30 minutes
+function _cleanup_old_downloads()
+    isdir(DOWNLOAD_DIR) || return 0
+    deleted = 0
+    cutoff = time() - DOWNLOAD_TTL_S
+    for name in readdir(DOWNLOAD_DIR)
+        path = joinpath(DOWNLOAD_DIR, name)
+        try
+            if isfile(path) && stat(path).mtime < cutoff
+                rm(path)
+                deleted += 1
+            end
+        catch
+        end
+    end
+    # Also delete old per-run workdirs under REPO_DIR/runs/.
+    # These were created by the simulation pipeline as a working
+    # directory; the NetCDF is what we copy to DOWNLOAD_DIR for
+    # serving — the working copy + everything else in workdir is
+    # disposable.
+    runs_dir = joinpath(REPO_DIR, "runs")
+    if isdir(runs_dir)
+        for name in readdir(runs_dir)
+            endswith(name, "_web") || continue
+            path = joinpath(runs_dir, name)
+            try
+                if isdir(path) && stat(path).mtime < cutoff
+                    rm(path; recursive=true)
+                    deleted += 1
+                end
+            catch
+            end
+        end
+    end
+    return deleted
+end
 
 # ---------------------------------------------------------------------------
 # Reactive app model.
@@ -162,20 +211,27 @@ isdir(PUBLIC_DIR) || mkpath(PUBLIC_DIR)
     @in tide_on          = false
     @in tide_amp_m       = 0.5
     @in tide_period_h    = 12.42        # M2 semi-diurnal default
-    @in storm_on         = false
-    @in storm_hrms_peak  = 3.0          # peak Hrms during the storm
-    @in storm_ramp_h     = 3.0          # ramp-up / ramp-down hours
+    # Periodic storms: when on, an additional ramp-peak-ramp envelope is
+    # overlaid on Hrms at every `storm_period_days` interval (centered
+    # within each period). `storm_ramp_h` is the half-width of each
+    # storm (so a 24-h storm = 24 h ramp up + 24 h plateau-ish ramp down).
+    @in storm_on            = false
+    @in storm_period_days   = 30.0       # how often storms recur
+    @in storm_hrms_peak     = 3.0        # peak Hrms during each storm
+    @in storm_ramp_h        = 12.0       # ramp half-width in hours
 
     # ---- Multifraction sediment -------------------------------------
     # Comma-separated grain sizes (mm) and matching mass fractions.
     # nf > 1 enables the mixing plot.
-    @in grain_sizes_mm   = "0.30"
-    @in grain_fractions  = "1.0"
+    # 5-class default sand mixture (well-graded fine to coarse). Mass
+    # fractions sum to 1.0 with a slight bias toward medium sand.
+    @in grain_sizes_mm   = "0.10, 0.20, 0.35, 0.60, 1.00"
+    @in grain_fractions  = "0.10, 0.25, 0.30, 0.25, 0.10"
 
     # ---- Thermal / permafrost ----------------------------------------
     @in thermal_on       = false
-    @in T_air_C          = -5.0
-    @in T_water_C        =  0.0
+    @in T_air_C          = 5.0          # ambient air temperature (°C)
+    @in T_water_C        = 0.0
     @in T_init_C         = -2.0         # initial soil/ground temperature
 
     # ---- Natural / Hybrid / Conventional Infrastructure --------------
@@ -215,14 +271,26 @@ isdir(PUBLIC_DIR) || mkpath(PUBLIC_DIR)
     @out has_mixing  = false            # show/hide mixing card
 
     # ---- Run history --------------------------------------------------
-    @out history       = "(no runs yet)"
-    @out last_workdir  = ""             # absolute path to most-recent output dir
-    @out last_ncpath   = ""
+    @out history          = "(no runs yet)"
+    @out last_workdir     = ""          # absolute path to most-recent output dir
+    @out last_ncpath      = ""
+    @out download_filename = ""         # set after a run; used by /download/<filename>
     @out last_mp4path  = ""
 
     # ===================================================================
     # Validation: re-run any time an @in changes that we care about.
     # ===================================================================
+    # When the user changes the structure type, pre-fill the crest
+    # elevation with a sensible default for that feature. The user can
+    # still override after.
+    @onchange nbs_type begin
+        if nbs_type == "breakwater"
+            nbs_crest_z = 2.0           # crest stands above SWL
+        elseif nbs_type == "oyster_reef"
+            nbs_crest_z = -0.5          # submerged reef
+        end
+    end
+
     @onchange duration_h, dx_m, depth_m, nbs_type, nbs_z_min, nbs_z_max,
               grain_sizes_mm, grain_fractions begin
         msgs = String[]
@@ -288,6 +356,16 @@ isdir(PUBLIC_DIR) || mkpath(PUBLIC_DIR)
             return
         end
 
+        # Storage hygiene: every new run sweeps old NetCDFs and
+        # workdirs from disk before generating new ones. Cheap and
+        # keeps the deployed instance from filling its filesystem.
+        try
+            n = _cleanup_old_downloads()
+            n > 0 && @info "web_gui: cleaned $n stale downloads / workdirs"
+        catch e
+            @warn "web_gui: cleanup pass raised — continuing" exception=e
+        end
+
         running     = true
         progress    = 0.0
         status      = "Run started: $case_name ($profile)"
@@ -312,9 +390,10 @@ isdir(PUBLIC_DIR) || mkpath(PUBLIC_DIR)
         tide_on_    = tide_on
         tide_amp_   = tide_amp_m
         tide_per_   = tide_period_h
-        storm_on_   = storm_on
-        storm_hrms_ = storm_hrms_peak
-        storm_ramp_ = storm_ramp_h
+        storm_on_     = storm_on
+        storm_period_ = storm_period_days
+        storm_hrms_   = storm_hrms_peak
+        storm_ramp_   = storm_ramp_h
         gs_str_     = grain_sizes_mm
         gf_str_     = grain_fractions
         thermal_on_ = thermal_on
@@ -408,20 +487,29 @@ isdir(PUBLIC_DIR) || mkpath(PUBLIC_DIR)
                 omega = 2π / (tide_per_ * 3600.0)
                 swlbc .+= tide_amp_ .* sin.(omega .* timebc)
             end
-            if storm_on_
-                # Symmetric ramp: 0 at edges, peak at middle, baseline Hrms
-                # outside ramp. ramp_s + peak_s + ramp_s = total — clamp.
-                total_s = timebc[end] - timebc[1]
-                ramp_s  = clamp(storm_ramp_ * 3600.0, 0.0, total_s/2)
-                mid_s   = total_s / 2
+            if storm_on_ && storm_period_ > 0 && storm_ramp_ > 0
+                # Periodic storms. Storm centers are placed at t =
+                # period_s/2, period_s + period_s/2, 2·period_s +
+                # period_s/2, ... within the simulation window so the
+                # very first storm doesn't truncate at t=0. Each storm
+                # has a symmetric triangular ramp of half-width
+                # `storm_ramp_h` hours; outside the ramp the baseline
+                # Hrms is unchanged, at the center it reaches
+                # `storm_hrms_peak`.
+                total_s  = timebc[end] - timebc[1]
+                period_s = storm_period_ * 86400.0
+                ramp_s   = storm_ramp_ * 3600.0
+                # Storm peak times (relative to the simulation start)
+                centers = collect(period_s/2 : period_s : total_s)
                 for (i, t) in enumerate(timebc)
                     rel = t - timebc[1]
-                    env = if ramp_s > 0 && rel < ramp_s
-                        rel / ramp_s
-                    elseif ramp_s > 0 && rel > total_s - ramp_s
-                        (total_s - rel) / ramp_s
-                    else
-                        1.0
+                    # Find nearest storm center; contribution falls off
+                    # linearly to zero at ±ramp_s.
+                    env = 0.0
+                    for c in centers
+                        d = abs(rel - c)
+                        d < ramp_s || continue
+                        env = max(env, 1.0 - d / ramp_s)
                     end
                     hrmsbc[i] = hrms_ + (storm_hrms_ - hrms_) * env
                 end
@@ -623,6 +711,22 @@ isdir(PUBLIC_DIR) || mkpath(PUBLIC_DIR)
             last_workdir = workdir
             last_ncpath  = ncpath
 
+            # Stage the NetCDF for browser-side download. We copy it
+            # into PUBLIC_DIR/downloads/ (Genie's server_document_root)
+            # so a GET to /downloads/<filename>.nc is auto-served by
+            # Genie's static-file handler — no custom route needed.
+            # The browser shows its native save-as dialog because of
+            # the `download` attribute on the <a> tag.
+            try
+                dl_name = "$(case_)_$(stamp).nc"
+                dl_path = joinpath(DOWNLOAD_DIR, dl_name)
+                cp(ncpath, dl_path; force=true)
+                download_filename = "/downloads/$dl_name"
+            catch e
+                @warn "web_gui: could not stage NetCDF for download" exception=e
+                download_filename = ""
+            end
+
             # ---- Best-effort MP4 of bed evolution -------------------
             # CairoMakie's record() shells out to ffmpeg. If ffmpeg
             # isn't on PATH the call throws; we just log and continue
@@ -720,7 +824,7 @@ function ui()
                   q__tab(name="env",     label="Env",      dense=true, no__caps=true),
                   q__tab(name="mfx",     label="Sediment", dense=true, no__caps=true),
                   q__tab(name="thermal", label="Thermal",  dense=true, no__caps=true),
-                  q__tab(name="nbs",     label="Infra",    dense=true, no__caps=true),
+                  q__tab(name="nbs",     label="Structures", dense=true, no__caps=true),
                   q__tab(name="params",  label="Params",   dense=true, no__caps=true),
               ]),
               Stipple.Html.hr(class="q-my-none",
@@ -753,10 +857,11 @@ function ui()
                                 var"v-model"="tide_on", dense=true),
                       numberfield("Tide amplitude (m)",  :tide_amp_m,    dense=true, step="0.05"),
                       numberfield("Tide period (h)",     :tide_period_h, dense=true, step="0.01"),
-                      q__toggle(label="Storm envelope on Hrms",
+                      q__toggle(label="Periodic storms",
                                 var"v-model"="storm_on", dense=true),
-                      numberfield("Storm Hrms peak (m)", :storm_hrms_peak, dense=true, step="0.1"),
-                      numberfield("Storm ramp (h)",      :storm_ramp_h,    dense=true, step="0.25"),
+                      numberfield("Storm frequency (days)", :storm_period_days, dense=true, step="1"),
+                      numberfield("Peak Hrms (m)",          :storm_hrms_peak,   dense=true, step="0.1"),
+                      numberfield("Storm half-width (h)",   :storm_ramp_h,      dense=true, step="0.5"),
                   ]),
 
                   q__tab__panel(name="mfx", class="q-pa-sm", [
@@ -781,14 +886,45 @@ function ui()
                           options=["none","marsh","dune_grass","oyster_reef","breakwater"],
                           label="Feature", dense=true,
                           emitvalue=true, mapoptions=true),
-                      numberfield("Band z_min (m rel SWL)", :nbs_z_min,    dense=true, step="0.1"),
-                      numberfield("Band z_max (m rel SWL)", :nbs_z_max,    dense=true, step="0.1"),
-                      numberfield("Crest elev. (m)",        :nbs_crest_z,  dense=true, step="0.1"),
-                      numberfield("Density (stems/m²)",     :nbs_density,  dense=true, step="10"),
-                      numberfield("Height (m)",             :nbs_height,   dense=true, step="0.05"),
-                      numberfield("Drag Cd",                :nbs_cd,       dense=true, step="0.1"),
-                      numberfield("Porosity (reef)",        :nbs_porosity, dense=true, step="0.05"),
-                      numberfield("Stone Dn50 (m, reef)",   :nbs_stone_d,  dense=true, step="0.01"),
+                      # Feature-specific fields: nested tab-panels keyed
+                      # on nbs_type so only the relevant inputs appear.
+                      # The same q-tab-panels mechanism the main form
+                      # uses — no Vue v-show splat (which breaks
+                      # Stipple's kwarg parser).
+                      q__tab__panels(var"v-model"="nbs_type",
+                                     animated=true, class="q-pa-none", [
+                          q__tab__panel(name="none", class="q-pa-sm", [
+                              Stipple.Html.div(
+                                  "Select a feature above to configure it.",
+                                  class="text-caption text-grey-7"),
+                          ]),
+                          q__tab__panel(name="marsh", class="q-pa-sm", [
+                              numberfield("Band z_min (m rel SWL)", :nbs_z_min,   dense=true, step="0.1"),
+                              numberfield("Band z_max (m rel SWL)", :nbs_z_max,   dense=true, step="0.1"),
+                              numberfield("Density (stems/m²)",     :nbs_density, dense=true, step="10"),
+                              numberfield("Height (m)",             :nbs_height,  dense=true, step="0.05"),
+                              numberfield("Drag Cd",                :nbs_cd,      dense=true, step="0.1"),
+                          ]),
+                          q__tab__panel(name="dune_grass", class="q-pa-sm", [
+                              numberfield("Band z_min (m rel SWL)", :nbs_z_min,   dense=true, step="0.1"),
+                              numberfield("Band z_max (m rel SWL)", :nbs_z_max,   dense=true, step="0.1"),
+                              numberfield("Density (stems/m²)",     :nbs_density, dense=true, step="10"),
+                              numberfield("Height (m)",             :nbs_height,  dense=true, step="0.05"),
+                              numberfield("Drag Cd",                :nbs_cd,      dense=true, step="0.1"),
+                          ]),
+                          q__tab__panel(name="oyster_reef", class="q-pa-sm", [
+                              numberfield("Band z_min (m rel SWL)", :nbs_z_min,    dense=true, step="0.1"),
+                              numberfield("Band z_max (m rel SWL)", :nbs_z_max,    dense=true, step="0.1"),
+                              numberfield("Crest elev. (m)",        :nbs_crest_z,  dense=true, step="0.1"),
+                              numberfield("Porosity",               :nbs_porosity, dense=true, step="0.05"),
+                              numberfield("Stone Dn50 (m)",         :nbs_stone_d,  dense=true, step="0.01"),
+                          ]),
+                          q__tab__panel(name="breakwater", class="q-pa-sm", [
+                              numberfield("Band z_min (m rel SWL)", :nbs_z_min,    dense=true, step="0.1"),
+                              numberfield("Band z_max (m rel SWL)", :nbs_z_max,    dense=true, step="0.1"),
+                              numberfield("Crest elev. (m)",        :nbs_crest_z,  dense=true, step="0.1"),
+                          ]),
+                      ]),
                   ]),
 
                   q__tab__panel(name="params", class="q-pa-sm", [
@@ -849,7 +985,21 @@ function ui()
               row([
                 cell(class="col", [section("Recent runs")]),
                 cell(class="col-auto", [
-                  btn("Export…", @click(:export_clicked),
+                  # Browser-side download. The <a> tag with `download`
+                  # attr triggers the OS save-as dialog so the user
+                  # chooses where the file lands. Hidden until a run
+                  # has staged a downloadable NetCDF (v-show only).
+                  Stipple.Html.a("⬇ Download NetCDF",
+                      href=R"download_filename",
+                      download="cshore_result.nc",
+                      style="font-size:0.85rem;margin-right:0.6rem;",
+                      class="q-px-sm q-py-xs",
+                      NamedTuple{(Symbol("v-show"),)}(("download_filename.length > 0",))...),
+                  # The local-OS "open output dir" button only works
+                  # when running on the user's own machine — on a
+                  # deployed Fly instance there's no desktop, so it'll
+                  # print an error to status. Kept for local-dev mode.
+                  btn("Open dir", @click(:export_clicked),
                       color="secondary", size="sm", dense=true,
                       disable=R"last_workdir.length === 0",
                       icon="folder_open"),
