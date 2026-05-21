@@ -55,6 +55,16 @@ RUN test -f /app/Project.toml \
 ENV JULIA_DEPOT_PATH=/app/.julia
 ENV JULIA_PROJECT=/app/web_gui
 
+# Force Julia single-threaded during the build. We're typically running
+# `fly deploy --local-only` from Apple Silicon, which means Docker is
+# emulating linux/amd64 under QEMU. Julia's threaded Task scheduler and
+# Pkg's parallel artifact downloads are known to segfault under that
+# emulation (signal 11 in Pkg.Operations.download_artifacts). Pinning
+# to 1 thread during the build sidesteps the entire class of crashes
+# at the cost of slightly slower downloads. The runtime CMD below
+# still uses --threads=auto, so the deployed server gets multi-thread.
+ENV JULIA_NUM_THREADS=1
+
 # Run Stipple / Genie in production mode by default (disables autoreload
 # + cdn rewrite). Bind to 0.0.0.0 so Fly's proxy can reach the port.
 ENV GENIE_ENV=prod
