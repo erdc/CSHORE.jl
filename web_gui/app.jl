@@ -1084,8 +1084,58 @@ const PAGE_LAYOUT = """<!DOCTYPE html>
 
 @page("/", ui; layout = PAGE_LAYOUT)
 
-# Genie.up() blocks; use port from $PORT env (JuliaHub sets this) with
-# 8000 as the local default.
+# ---------------------------------------------------------------------------
+# Warmup: run a tiny synthetic simulation before HTTP.serve listens. This
+# forces JIT specialization of every method in the pipeline (build_config,
+# run_simulation!, the NetCDF reader, the plot-data extractor). After this
+# the first real user request hits already-compiled code — no multi-minute
+# "the simulation just hangs" experience.
+#
+# Cost: ~30–90 s of additional container-startup time on cold boot. Fly's
+# default health-check grace period (~60 s) may need to be extended (see
+# fly.toml) so the proxy doesn't declare the machine dead while warmup is
+# still running.
+#
+# Set ENV WEBGUI_SKIP_WARMUP=1 in local dev to skip this and start the
+# server immediately — useful for "I'm just iterating on the UI" work.
+# ---------------------------------------------------------------------------
+function _warmup_pipeline()
+    @info "web_gui: warming up the simulation pipeline (one-time JIT pass)…"
+    t0 = Base.time()
+    try
+        # Tiny synthetic case — half-hour run, planar beach, default sand.
+        # Single grain class so we ALSO hit the bed_mass / fraction loops
+        # exactly once; multifraction is rare and not on the critical
+        # path for first-request latency.
+        x_w = collect(0.0:1.0:80.0)
+        z_w = [-4.0 + 0.05 * xi for xi in x_w]
+        wf_w = constant_waves(; duration_days=0.02, hrms=0.5, tp=6.0, swl=0.0, dt_hours=0.25)
+        sed_w = make_sediment(; d50=3.0e-4, effb=0.005, efff=0.005, blp=0.002, slp=0.2, tanphi=0.63)
+        mf_w  = MultifractionConfig(grain_sizes=[3.0e-4], initial_fractions=[1.0])
+        cfg_w = build_config(; bathymetry_x=x_w, bathymetry_z=z_w,
+                              multifraction=mf_w, sediment=sed_w, dx=1.0, wf_w...,
+                              options=OptionFlags(isedav=0, iveg=0, iperm=0))
+        warmdir = mktempdir()
+        run_simulation!(cfg_w; outdir=warmdir, outfile="warmup.nc",
+                        output_interval_s=300.0, progress_callback=nothing)
+        # Round-trip through NCDatasets so its reader is also JIT'd
+        NCDataset(joinpath(warmdir, "warmup.nc"), "r") do ds
+            _ = Array(ds["x"])
+            _ = Array(ds["zb"])
+        end
+        try rm(warmdir; recursive=true) catch end
+        @info "web_gui: warmup complete in $(round(Base.time()-t0; digits=1)) s"
+    catch e
+        @warn "web_gui: warmup raised — server will start anyway; first user request may be slow" exception=e
+    end
+end
+
+if get(ENV, "WEBGUI_SKIP_WARMUP", "") != "1"
+    _warmup_pipeline()
+end
+
+# Genie.up() blocks; use port from $PORT env (Fly sets this) with 8000
+# as the local default.
 const PORT = parse(Int, get(ENV, "PORT", "8000"))
 const HOST = get(ENV, "HOST", "127.0.0.1")
 @info "web_gui: starting Genie on $HOST:$PORT (threads=$(Threads.nthreads()))"

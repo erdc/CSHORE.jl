@@ -159,6 +159,12 @@ operational hassle of starting and stopping.
 4. **Auto-stop is disabled on purpose.** Julia cold-start under our
    stack is 60–120 seconds; scaling to zero means every visitor after
    an idle period sees a totally broken-looking page. Leave it running.
+   On top of Julia's depot load, the app runs a `_warmup_pipeline()`
+   on boot that executes a tiny synthetic CSHORE simulation so the
+   first real user request doesn't trigger 30–90 s of JIT compile.
+   Total cold-start is ~2–3 min; `fly.toml`'s health check uses a
+   `grace_period = '5m0s'` so Fly doesn't kill the machine mid-warmup.
+   Set env `WEBGUI_SKIP_WARMUP=1` to bypass (useful in local dev).
 
 5. **One process, multi-thread.** Stipple holds reactive state in
    process memory, so you can't horizontally scale to multiple
