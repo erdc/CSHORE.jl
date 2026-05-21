@@ -1,0 +1,58 @@
+# fly.toml for the `cshore-online` TEST app.
+#
+# This is a parallel deployment of the same code as the production
+# `cshore-jl` app, for A/B testing changes against the running site.
+# Identical to fly.toml in every respect except the app name.
+#
+# Deploy with:
+#   $ fly deploy -c fly.cshore-online.toml
+#
+# First-time setup (one-time):
+#   $ fly apps create cshore-online --org <your-org>
+#   $ fly deploy -c fly.cshore-online.toml
+#
+# After this, both apps live independently:
+#   - https://cshore-jl.fly.dev      (production, served by fly.toml)
+#   - https://cshore-online.fly.dev  (test, served by this file)
+#
+# To retire the test app:
+#   $ fly apps destroy cshore-online
+
+app = 'cshore-online'
+primary_region = 'yyz'
+
+[build]
+  dockerfile = 'web_gui/Dockerfile.chunked-precompile'
+
+[env]
+  GENIE_ENV = 'prod'
+  HOST = '0.0.0.0'
+  JULIA_DEPOT_PATH = '/app/.julia'
+  JULIA_PROJECT = '/app/web_gui'
+  PORT = '8000'
+
+[http_service]
+  internal_port = 8000
+  force_https = true
+  auto_stop_machines = 'off'
+  auto_start_machines = true
+  min_machines_running = 1
+  processes = ['app']
+
+  [http_service.concurrency]
+    type = 'requests'
+    hard_limit = 50
+    soft_limit = 20
+
+  [[http_service.checks]]
+    interval = '30s'
+    timeout = '10s'
+    grace_period = '5m0s'
+    method = 'GET'
+    path = '/'
+
+[[vm]]
+  size = 'shared-cpu-2x'
+  cpu_kind = 'shared'
+  cpus = 2
+  memory_mb = 4096
