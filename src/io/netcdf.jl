@@ -69,6 +69,12 @@ function _attrs(units::String, longname::String, standard::String="")
     return a
 end
 
+# libhdf5 (behind NCDatasets) is not thread-safe. All NetCDF create/write/
+# close operations from run_simulation! acquire this global lock so threaded
+# ensembles (ensemble_run, Q2D transect grids) can safely write concurrent
+# member outputs. Simulation compute is NOT serialized — only the I/O slices.
+const NETCDF_IO_LOCK = ReentrantLock()
+
 """
     open_netcdf(path, config, state; output_interval_s=0.0) -> NetcdfWriter
 

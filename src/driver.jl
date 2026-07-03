@@ -73,20 +73,26 @@ function run_simulation!(config::CshoreConfig;
     prov_state = provenance === nothing ? nothing :
                  init_provenance(provenance, state, config)
 
-    # Optional NetCDF recorder (opt-in via `outfile` kwarg)
+    # Optional NetCDF recorder (opt-in via `outfile` kwarg). All NetCDF ops
+    # are serialized behind NETCDF_IO_LOCK — libhdf5 is not thread-safe, and
+    # threaded ensembles write concurrent member outputs.
     writer = outfile === nothing ? nothing :
-             open_netcdf(joinpath(outdir, outfile), config, state;
-                         output_interval_s=output_interval_s,
-                         write_composition=write_composition,
-                         write_T_profile=write_T_profile,
-                         write_transport=write_transport,
-                         provenance=provenance,
-                         prov_state=prov_state)
+             lock(NETCDF_IO_LOCK) do
+                 open_netcdf(joinpath(outdir, outfile), config, state;
+                             output_interval_s=output_interval_s,
+                             write_composition=write_composition,
+                             write_T_profile=write_T_profile,
+                             write_transport=write_transport,
+                             provenance=provenance,
+                             prov_state=prov_state)
+             end
 
     try
         # Record the initial state at t=0 (before any BC window advances)
         if writer !== nothing
-            write_step!(writer, state, state.time; prov_state=prov_state)
+            lock(NETCDF_IO_LOCK) do
+                write_step!(writer, state, state.time; prov_state=prov_state)
+            end
         end
 
         ntimes = ntime(config.boundary)
@@ -98,7 +104,9 @@ function run_simulation!(config::CshoreConfig;
             step_bc_window!(state, config, itime; prov_state=prov_state,
                             prov_cfg=provenance)
             if writer !== nothing
-                maybe_write_step!(writer, state, state.time; prov_state=prov_state)
+                lock(NETCDF_IO_LOCK) do
+                    maybe_write_step!(writer, state, state.time; prov_state=prov_state)
+                end
             end
             # Optional progress hook — used by the GUIs to update a progress
             # bar between BC windows. Wrapped in a try/catch so a misbehaving
@@ -113,7 +121,9 @@ function run_simulation!(config::CshoreConfig;
             end
         end
     finally
-        writer !== nothing && close_netcdf!(writer)
+        writer !== nothing && lock(NETCDF_IO_LOCK) do
+            close_netcdf!(writer)
+        end
     end
 
     return state
