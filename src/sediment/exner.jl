@@ -305,7 +305,7 @@ function compute_timestep!(state::CshoreState, config::CshoreConfig, l::Int,
         # A steep frozen scarp re-radiates most incident energy, so only
         # (1 − Kr²) of the transport capacity survives near the wall.
         # Applied to q_face BEFORE the divergence → mass-conservative by
-        # construction (telescoping). Kr_max via CSHORE_FACE_REFLECT_KRMAX
+        # construction (telescoping). Kr_max via env "Kr_max"
         # (default 0.95). Influence tapers over N_INFL faces seaward.
         # Env unset = original behavior. Reversible.
         if get(ENV, "CSHORE_FACE_REFLECT", "0") == "1"
@@ -323,7 +323,7 @@ function compute_timestep!(state::CshoreState, config::CshoreConfig, l::Int,
                     hr_wall = max(state.hrms[jr_refl], 1e-3)
                     xi = tanb / sqrt(hr_wall / L0)
                     kr_max = parse(Float64,
-                        get(ENV, "CSHORE_FACE_REFLECT_KRMAX", "0.95"))
+                        get(ENV, "Kr_max", "0.95"))
                     kr = min(0.1 * xi^2, kr_max)
                     fac_base = 1.0 - kr^2
                     n_infl = 5
