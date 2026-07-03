@@ -453,6 +453,29 @@ function compute_timestep!(state::CshoreState, config::CshoreConfig, l::Int,
                 end
             end
 
+            # --- TUK DIAGNOSTIC (2026-06): optional wet-gating ------------
+            # When CSHORE_PICKUP_WETGATE=1, zero the smoother weight for DRY
+            # cells (pwet < pw_thresh) beyond a small buffer past the
+            # landward-most wet cell. Keeps the legitimate few-cell interface
+            # regularization in the wet/swash zone but blocks the (unphysical)
+            # spreading of pickup into the dry bluff face. Env unset = original
+            # behavior. Reversible.
+            if get(ENV, "CSHORE_PICKUP_WETGATE", "0") == "1"
+                wetgate_buffer = 2
+                jwet_max = 0
+                @inbounds for j in 1:jmax_l
+                    if state.pwet[j] >= pw_thresh
+                        jwet_max = j
+                    end
+                end
+                cutoff = jwet_max + wetgate_buffer
+                @inbounds for j in 1:jmax_l
+                    if j > cutoff
+                        w[j] = 0.0
+                    end
+                end
+            end
+
             # Smooth all fractions in lockstep PER PASS so the per-cell
             # hardbottom-aware redistribute (which sees the TOTAL across
             # fractions) can run after each pass.

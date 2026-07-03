@@ -386,7 +386,7 @@ function sedtra!(state::CshoreState, config::CshoreConfig, l::Int;
                     qbxwd[j] *= brf
                 end
 
-                qsxwd[j] = state.aslope[j] * state.umean[j] * vswd[j]
+                qsxwd[j] = state.aslope[j] * _tuk_cap_current(state.umean[j]) * _tuk_swash_taper(state, j) * vswd[j]
 
                 # SLPOT: overtopping-driven onshore suspended transport.
                 # This is the primary mechanism for overwash sedimentation
@@ -755,8 +755,50 @@ function _apply_bailard!(state::CshoreState, config::CshoreConfig,
     return state
 end
 
+# --- TUK DIAGNOSTIC (2026-06): absolute max-current limiter --------------
+# Set CSHORE_MAX_CURRENT=<m/s> to cap |U| used in sediment transport. Bounds the
+# unphysical near-bed current blowup as depth→0 at the wet/dry interface (the
+# thin-water continuity spike that drives the interface scour pit). Default
+# (env unset) = ∞ = original behavior. Read once, cached. Reversible.
+const _TUK_MAXCUR = Ref{Float64}(-1.0)
+@inline function _tuk_max_current()
+    if _TUK_MAXCUR[] < 0.0
+        v = get(ENV, "CSHORE_MAX_CURRENT", "")
+        _TUK_MAXCUR[] = isempty(v) ? Inf : parse(Float64, v)
+    end
+    return _TUK_MAXCUR[]
+end
+@inline _tuk_cap_current(U::Float64) =
+    (umax = _tuk_max_current(); isfinite(umax) ? clamp(U, -umax, umax) : U)
+
+# --- TUK DIAGNOSTIC (2026-06): swash-zone current taper ------------------
+# Set CSHORE_SWASH_TAPER=1 to taper the transport-facing current by the
+# wetting probability pwet (1→0 across the swash). Makes the suspended-load
+# current go smoothly to zero at the wet/dry boundary instead of dropping in
+# one cell, removing the transport-divergence that drives the interface scour
+# pit. No-op in the fully-wet zone (pwet=1). Env unset = original. Reversible.
+# Depth-based taper: current × clamp(h/h_taper, 0, 1) so the transport current
+# shoals smoothly to zero as depth → 0 across the inner surf/swash, instead of
+# carrying full magnitude up to the last wet cell then dropping. h_taper (m) set
+# by CSHORE_SWASH_TAPER (e.g. =1.5). Unset/0 = off. Depth (not pwet) because the
+# pit cells are fully wet (pwet≈1) but shoaling.
+const _TUK_TAPER_H = Ref{Float64}(-1.0)
+@inline function _tuk_taper_h()
+    if _TUK_TAPER_H[] < 0.0
+        v = get(ENV, "CSHORE_SWASH_TAPER", "0")
+        _TUK_TAPER_H[] = (v == "0" || isempty(v)) ? 0.0 : parse(Float64, v)
+    end
+    return _TUK_TAPER_H[]
+end
+@inline function _tuk_swash_taper(state::CshoreState, j::Int)
+    ht = _tuk_taper_h()
+    ht <= 0.0 && return 1.0
+    return clamp(state.h[j] / ht, 0.0, 1.0)
+end
+
 @inline function _undertow_bed(config::CshoreConfig, state::CshoreState,
                                j::Int, U_mean::Float64)
+    U_mean = _tuk_cap_current(U_mean) * _tuk_swash_taper(state, j)   # cap + swash taper (diagnostic)
     config.undertow === nothing && return U_mean
     und = config.undertow
     und.enabled || return U_mean
