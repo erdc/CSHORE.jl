@@ -58,6 +58,12 @@ function read_cshorejl(path::AbstractString)
     # ── [grid] ─────────────────────────────────────────────────────────────
     grid_d = get(d, "grid", Dict())
     dx = Float64(_req(grid_d, "dx", "grid.dx"))
+    # Telescoping (non-uniform) grid: refinement window + transition ramp.
+    # dx stays the coarse/background spacing; dx_fine = 0 keeps the uniform grid.
+    dx_fine           = Float64(get(grid_d, "dx_fine", 0.0))
+    refine_x0         = Float64(get(grid_d, "refine_x0", NaN))
+    refine_x1         = Float64(get(grid_d, "refine_x1", NaN))
+    transition_length = Float64(get(grid_d, "transition_length", 50.0))
 
     # ── [bathymetry] ───────────────────────────────────────────────────────
     bathy_d = get(d, "bathymetry", Dict())
@@ -167,6 +173,10 @@ function read_cshorejl(path::AbstractString)
 
     build_config(;
         dx=dx,
+        dx_fine=dx_fine,
+        refine_x0=refine_x0,
+        refine_x1=refine_x1,
+        transition_length=transition_length,
         bathymetry_x=x_bathy,
         bathymetry_z=z_bathy,
         friction=friction_arg,

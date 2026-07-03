@@ -75,8 +75,9 @@ function apply_underwater_avalanche!(state::CshoreState, config::CshoreConfig,
     jmax = state.jmax[l]
     jmax >= 2 || return nothing
 
-    dx = config.grid.dx
-    max_face_dz = tanphi * dx
+    dxf = state.dxf   # per-face spacing (== config.grid.dx on uniform grids)
+    dxc = state.dxc   # cell widths
+    uniform = !is_telescoping(config.grid)
     nf = size(state.bed_mass, 3)
     ρs = config.sediment.sg * 1000.0
     one_minus_n = 1.0 - config.multifraction.porosity
@@ -89,13 +90,26 @@ function apply_underwater_avalanche!(state::CshoreState, config::CshoreConfig,
             jp1 = j + 1
             # Underwater gate — both cells must be below SWL.
             (state.swldep[j, l] > 0.0 && state.swldep[jp1, l] > 0.0) || continue
+            max_face_dz = tanphi * dxf[j]   # per-face slope limit
             dz_face = state.zb[jp1, l] - state.zb[j, l]
             abs(dz_face) > max_face_dz || continue
-            # Target: enforce slope = ±tanphi while preserving (zb[j] + zb[jp1])
-            tot = state.zb[j, l] + state.zb[jp1, l]
             target_gap = sign(dz_face) * max_face_dz
-            zb_new_j   = 0.5 * (tot - target_gap)
-            zb_new_jp1 = 0.5 * (tot + target_gap)
+            local zb_new_j, zb_new_jp1
+            if uniform
+                # Legacy symmetric split (bit-identical on uniform grids):
+                # enforce slope = ±tanphi while preserving (zb[j] + zb[jp1])
+                tot = state.zb[j, l] + state.zb[jp1, l]
+                zb_new_j   = 0.5 * (tot - target_gap)
+                zb_new_jp1 = 0.5 * (tot + target_gap)
+            else
+                # Volume-conserving split on non-uniform cells:
+                # dz_j·dxc[j] + dz_jp1·dxc[jp1] = 0 with the gap forced to
+                # target_gap. (Reduces to the symmetric split when dxc equal.)
+                gap_change = target_gap - dz_face
+                wsum = dxc[j] + dxc[jp1]
+                zb_new_j   = state.zb[j, l]   - gap_change * dxc[jp1] / wsum
+                zb_new_jp1 = state.zb[jp1, l] + gap_change * dxc[j]   / wsum
+            end
             # Hardbottom guards — skip face if relaxation would breach either bed.
             zh_j   = state.zb_hard[j, l]
             zh_jp1 = state.zb_hard[jp1, l]

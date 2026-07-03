@@ -137,6 +137,7 @@ export read_xbeach_params    # XBeach params.txt reader
 export read_cshorejl          # Native CSHORE.jl TOML format reader
 export read_config            # Format-dispatched single entry point
 export run_simulation!, initialize_state, step_bc_window!
+export is_telescoping, generate_grid_nodes
 # Ensemble runner
 export EnsembleResult, ensemble_run, successes, failures
 # Provenance tracking

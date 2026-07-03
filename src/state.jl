@@ -320,6 +320,15 @@ mutable struct CshoreState
 
     # ----- Exner scratch workspace (allocation-free hot path) -----
     exner_ws::ExnerWorkspace
+
+    # ----- Non-uniform (telescoping) grid spacing -----
+    # dxf[j] = xb[j+1] - xb[j]  (face spacing between nodes j and j+1)
+    # dxc[j] = 0.5*(dxf[j-1] + dxf[j])  (cell width; one-sided at the ends:
+    #          dxc[1] = dxf[1], dxc[jmax] = dxf[jmax-1])
+    # For uniform grids both are filled with the scalar config.grid.dx, so all
+    # spacing-aware consumers reproduce legacy arithmetic bit-for-bit.
+    dxf::Vector{Float64}
+    dxc::Vector{Float64}
 end
 
 """
@@ -505,6 +514,11 @@ function initialize_state(config::CshoreConfig)
 
         # Exner scratch workspace
         ExnerWorkspace(nn, nf),
+
+        # Telescoping-grid spacing arrays — default to the uniform scalar dx.
+        # apply_initial_bathymetry! overwrites these when dx_fine > 0.
+        fill(config.grid.dx, nn),   # dxf
+        fill(config.grid.dx, nn),   # dxc
     )
 
     # Precompute per-fraction grain quantities.
@@ -544,11 +558,97 @@ function initialize_state(config::CshoreConfig)
 end
 
 """
+    generate_grid_nodes(grid::GridConfig, x0, xN) -> Vector{Float64}
+
+Generate the cross-shore node coordinate vector on [x0, xN].
+
+Uniform grids (`dx_fine == 0`, the default) return the legacy nodes
+`x0 + (j-1)*dx` — computed with the exact same arithmetic as before, so
+results are bit-identical to the historical uniform-grid code path.
+
+Telescoping grids (`dx_fine > 0`) march landward from `x0` with a local
+target spacing h(x):
+  - `dx_fine` inside [refine_x0, refine_x1],
+  - `dx` (the coarse/background spacing) farther than `transition_length`
+    outside the window,
+  - a linear ramp between `dx_fine` and `dx` over the `transition_length`
+    band on each side of the window.
+The last node is the largest reachable node ≤ xN (mirroring the uniform
+`floor((xN-x0)/dx)+1` truncation semantics).
+"""
+function generate_grid_nodes(grid::GridConfig, x0::Float64, xN::Float64)
+    dx = grid.dx
+    if !is_telescoping(grid)
+        nnodes = floor(Int, (xN - x0) / dx) + 1
+        return Float64[x0 + (j - 1) * dx for j in 1:nnodes]
+    end
+    dxf  = grid.dx_fine
+    xr0  = grid.refine_x0
+    xr1  = grid.refine_x1
+    Lt   = grid.transition_length
+    # Local target spacing at position x (linear ramp over Lt on each side)
+    spacing = function (x::Float64)
+        if xr0 <= x <= xr1
+            return dxf
+        end
+        d = x < xr0 ? (xr0 - x) : (x - xr1)
+        (Lt <= 0.0 || d >= Lt) && return dx
+        return dxf + (dx - dxf) * (d / Lt)
+    end
+    xs = Float64[x0]
+    x = x0
+    tol = 1e-9 * max(1.0, abs(xN))
+    while true
+        # Midpoint-evaluated spacing (one fixed-point pass) for a smoother ramp
+        h = spacing(x)
+        h = spacing(x + 0.5 * h)
+        xnext = x + h
+        xnext > xN + tol && break
+        push!(xs, xnext)
+        x = xnext
+    end
+    return xs
+end
+
+"""
+    _fill_grid_spacing!(state, config, nnodes)
+
+Populate `state.dxf` / `state.dxc` from the node coordinates in `state.xb`.
+For uniform grids the arrays keep their scalar-dx fill (exact bit-identity
+with legacy behavior); for telescoping grids they are recomputed from the
+actual node positions. Entries beyond `nnodes` retain the background dx.
+"""
+function _fill_grid_spacing!(state::CshoreState, config::CshoreConfig, nnodes::Int)
+    dx = config.grid.dx
+    if !is_telescoping(config.grid)
+        # Uniform: exact scalar fill (NOT xb differences — those are not
+        # bit-identical to dx in floating point).
+        fill!(state.dxf, dx)
+        fill!(state.dxc, dx)
+        return nothing
+    end
+    fill!(state.dxf, dx)
+    fill!(state.dxc, dx)
+    @inbounds for j in 1:(nnodes - 1)
+        state.dxf[j] = state.xb[j + 1] - state.xb[j]
+    end
+    if nnodes >= 2
+        state.dxf[nnodes] = state.dxf[nnodes - 1]  # pad: one-sided at last node
+        state.dxc[1] = state.dxf[1]
+        @inbounds for j in 2:(nnodes - 1)
+            state.dxc[j] = 0.5 * (state.dxf[j - 1] + state.dxf[j])
+        end
+        state.dxc[nnodes] = state.dxf[nnodes - 1]
+    end
+    return nothing
+end
+
+"""
     apply_initial_bathymetry!(state, config)
 
 Populate `state.zb`, `state.xb`, `state.fb2` from `config.bathymetry` by
-interpolating raw input points onto the uniform grid. Mirrors FORTRAN
-SUBROUTINE BOTTOM.
+interpolating raw input points onto the model grid (uniform, or telescoping
+when `config.grid.dx_fine > 0`). Mirrors FORTRAN SUBROUTINE BOTTOM.
 """
 function apply_initial_bathymetry!(state::CshoreState, config::CshoreConfig)
     dx = config.grid.dx
@@ -556,6 +656,7 @@ function apply_initial_bathymetry!(state::CshoreState, config::CshoreConfig)
     bi = config.bathymetry
 
     has_hardbottom = !isempty(bi.zhinp)
+    nnodes = 0
     for l in 1:nl
         np_l = bi.nbinp[l]
         x_in = @view bi.xbinp[1:np_l, l]
@@ -565,12 +666,13 @@ function apply_initial_bathymetry!(state::CshoreState, config::CshoreConfig)
 
         x0 = x_in[1]
         xN = x_in[end]
-        nnodes = floor(Int, (xN - x0) / dx) + 1
+        xnodes = generate_grid_nodes(config.grid, x0, xN)
+        nnodes = length(xnodes)
         nnodes ≤ config.grid.nn ||
             error("Initial bathymetry requires $nnodes nodes but grid.nn=$(config.grid.nn)")
 
         for j in 1:nnodes
-            xj = x0 + (j - 1) * dx
+            xj = xnodes[j]
             state.xb[j] = xj
             state.zb[j, l] = interp1(x_in, z_in, xj)
             state.fb2[j, l] = interp1(x_in, f_in, xj)
@@ -596,6 +698,11 @@ function apply_initial_bathymetry!(state::CshoreState, config::CshoreConfig)
         end
         state.jmax[l] = nnodes
     end
+
+    # Face/cell spacing arrays (dxf/dxc). Uniform grids keep the exact scalar
+    # dx fill; telescoping grids derive spacing from the node coordinates.
+    # (Telescoping is validated to iline == 1, so the single nnodes is safe.)
+    _fill_grid_spacing!(state, config, nnodes)
 
     # Initialize bed_mass from initial fractions
     init_bed_mass!(state, config)

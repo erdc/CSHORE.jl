@@ -98,7 +98,8 @@ function step_groundwater!(state::CshoreState, config::CshoreConfig,
     config.groundwater === nothing && return nothing
 
     gw     = config.groundwater
-    dx     = config.grid.dx
+    dxf    = state.dxf   # face spacing (== config.grid.dx on uniform grids)
+    dxc    = state.dxc   # cell widths
     jmax_l = state.jmax[l]
     jswl   = state.jswl[l]
     jr     = state.jr
@@ -205,7 +206,9 @@ function step_groundwater!(state::CshoreState, config::CshoreConfig,
     eta_max_domain = j_bc < jmax_l ?
         maximum(view(eta, j_bc:jmax_l)) : eta[j_bc]
     T_max    = gw.K * max(gw.D + eta_max_domain, gw.D)   # K·max(D+η)
-    dt_cfl   = gw.ne * dx^2 / (2.0 * T_max)              # actual CFL limit (s)
+    # CFL from the minimum face spacing (== dx exactly on uniform grids)
+    dx_min   = minimum(view(dxf, 1:max(jmax_l - 1, 1)))
+    dt_cfl   = gw.ne * dx_min^2 / (2.0 * T_max)          # actual CFL limit (s)
     dt_safe  = min(gw.dt_gw, dt_cfl * 0.95)              # 5% safety margin
     n_sub    = max(1, ceil(Int, dt_window / dt_safe))
     dt_sub   = dt_window / n_sub
@@ -215,12 +218,13 @@ function step_groundwater!(state::CshoreState, config::CshoreConfig,
     if gw.dt_gw > dt_cfl * 1.05
         @warn "Groundwater: dt_gw=$(gw.dt_gw) s exceeds actual Boussinesq CFL " *
               "($(round(dt_cfl, sigdigits=3)) s for K=$(gw.K), ne=$(gw.ne), " *
-              "D=$(gw.D), dx=$(dx), max_eta=$(round(eta_max_domain,digits=2)) m). " *
+              "D=$(gw.D), dx=$(dx_min), max_eta=$(round(eta_max_domain,digits=2)) m). " *
               "Auto-corrected to $(round(dt_sub,sigdigits=3)) s ($(n_sub) sub-steps)." maxlog=3
     end
 
     for _ in 1:n_sub
-        _boussinesq_step!(eta, state.zb, l, j_bc, jmax_l, eta_bc, gw_source, gw, dx, dt_sub)
+        _boussinesq_step!(eta, state.zb, l, j_bc, jmax_l, eta_bc, gw_source, gw,
+                          dxf, dxc, dt_sub)
     end
 
     # ── Van Genuchten surface moisture ────────────────────────────────────────
@@ -252,7 +256,7 @@ end
 # ─────────────────────────────────────────────────────────────────────────────
 
 """
-    _boussinesq_step!(eta, zb, l, j_bc, jmax_l, eta_bc, gw_source, gw, dx, dt)
+    _boussinesq_step!(eta, zb, l, j_bc, jmax_l, eta_bc, gw_source, gw, dxf, dxc, dt)
 
 Advance the water-table elevation vector `eta` by one explicit time step `dt`.
 
@@ -264,10 +268,13 @@ Transmissivity at the interface between nodes j and j+1:
   T_{j+½} = K · (D + ½(η_j + η_{j+1}))     [clamped ≥ 0]
 
 Flux at interface:
-  F_{j+½} = T_{j+½} · (η_{j+1} − η_j) / dx
+  F_{j+½} = T_{j+½} · (η_{j+1} − η_j) / dxf[j]
 
 Update:
-  η_j^{n+1} = η_j^n + (dt/(nₑ·dx)) · (F_{j+½} − F_{j−½}) + dt·q_src_j/nₑ
+  η_j^{n+1} = η_j^n + (dt/(nₑ·dxc[j])) · (F_{j+½} − F_{j−½}) + dt·q_src_j/nₑ
+
+`dxf` (face spacing) and `dxc` (cell widths) equal the scalar grid dx on
+uniform grids, reproducing the legacy arithmetic exactly.
 """
 function _boussinesq_step!(eta::AbstractVector{Float64},
                            zb::AbstractMatrix{Float64}, l::Int,
@@ -275,13 +282,13 @@ function _boussinesq_step!(eta::AbstractVector{Float64},
                            eta_bc::Float64,
                            gw_source::Vector{Float64},
                            gw::GroundwaterConfig,
-                           dx::Float64, dt::Float64)
+                           dxf::Vector{Float64}, dxc::Vector{Float64},
+                           dt::Float64)
     K  = gw.K
     ne = gw.ne
     D  = gw.D
     ne_inv = 1.0 / ne
     dt_ne   = dt * ne_inv
-    dt_ne_dx = dt_ne / dx
 
     # Apply seaward Dirichlet BC: ocean nodes stay at eta_bc
     @inbounds for j in 1:j_bc
@@ -312,7 +319,7 @@ function _boussinesq_step!(eta::AbstractVector{Float64},
 
     @inbounds for j in j_bc:(jmax_l - 1)
         T_half = K * max(D + 0.5 * (eta[j] + eta[j + 1]), 0.0)
-        F_right[j] = T_half * (eta[j + 1] - eta[j]) / dx
+        F_right[j] = T_half * (eta[j + 1] - eta[j]) / dxf[j]
     end
     # Zero flux at the left boundary (no incoming flux from seaward ocean column)
     F_right[j_bc - 1 < 1 ? 1 : j_bc - 1] = 0.0   # left wall
@@ -324,7 +331,7 @@ function _boussinesq_step!(eta::AbstractVector{Float64},
         F_left  = F_right[j - 1]
         F_right_j = F_right[j]
         src_j   = j <= length(gw_source) ? gw_source[j] : 0.0
-        eta[j] += dt_ne_dx * (F_right_j - F_left) + dt * src_j * ne_inv
+        eta[j] += (dt_ne / dxc[j]) * (F_right_j - F_left) + dt * src_j * ne_inv
         # Clamp: water table cannot rise above bed surface in the dry backshore
         # (ponding is handled by the wetdry!/overtopping modules).
         # GUARD: only apply the cap where the bed is still elevated above the

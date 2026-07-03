@@ -845,8 +845,7 @@ function transform_waves!(state::CshoreState, config::CshoreConfig,
     eps1   = config.eps1
     eps2   = config.eps2
     maxite = config.maxite
-    dx     = config.grid.dx
-    dxd2   = 0.5 * dx
+    dxf    = state.dxf   # per-face spacing; == config.grid.dx on uniform grids
     iangle = config.options.iangle
     iveg   = config.options.iveg
     iroll  = config.options.iroll
@@ -877,6 +876,8 @@ function transform_waves!(state::CshoreState, config::CshoreConfig,
     march_aborted = false
     for j in 1:(state.jmax[l] - 1)
         jp1 = j + 1
+        dx   = dxf[j]      # face spacing for the j → j+1 integration step
+        dxd2 = 0.5 * dx
 
         # --- Predictor: explicit Euler across node j ---
         diss_j = state.dfsta[j] + state.dbsta[j]
@@ -1193,7 +1194,8 @@ function transform_waves!(state::CshoreState, config::CshoreConfig,
                 B_eq   = p1 + (p2 - p1) / (1.0 + exp((p3 - log(ur_i)) / p4))
                 β_eq   = -π / 2.0 * (1.0 - tanh(p5 / ur_i^p6))
                 β_prev = i == 1 ? β_eq : state.biphase[i - 1]
-                α      = min(1.0, dx / nl_d.biphase_relax_length)
+                # Relaxation step length = face spacing between i-1 and i
+                α      = min(1.0, dxf[max(i - 1, 1)] / nl_d.biphase_relax_length)
                 β_i    = β_prev + α * (β_eq - β_prev)
                 state.biphase[i] = β_i
                 sk  = B_eq * cos(β_i)
@@ -1235,7 +1237,7 @@ function transform_waves!(state::CshoreState, config::CshoreConfig,
                 # Common forcing terms (wave radstress + wind)
                 dsxy = state.sxysta[i] - state.sxysta[i - 1]
                 if state.stheta[i] * dsxy > 0.0; dsxy = 0.0; end
-                tbysta_wave_wind = -dsxy / dx + state.twysta
+                tbysta_wave_wind = -dsxy / dxf[i - 1] + state.twysta
 
                 # Vegetation attenuation factor (1.0 when no vegetation)
                 vegcv = 1.0
@@ -1358,7 +1360,8 @@ function transform_waves!(state::CshoreState, config::CshoreConfig,
         @inbounds for i in 2:(jp1-1)
             # Centered gradient (∂Db/∂x). Positive on the seaward face of
             # the bar (Db rising toward break point), negative beyond.
-            dDbdx = (Db_smooth[i+1] - Db_smooth[i-1]) / (2.0 * dx)
+            # Centered difference span = dxf[i-1] + dxf[i] (== 2·dx uniform, exact)
+            dDbdx = (Db_smooth[i+1] - Db_smooth[i-1]) / (dxf[i-1] + dxf[i])
             # ω = 2π / Tp from current BC window (Tp is window-constant).
             ωj = wave.tp > 0.0 ? (2.0 * π / wave.tp) : 0.0
             ωj <= 0.0 && continue

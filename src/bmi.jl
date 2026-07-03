@@ -501,6 +501,11 @@ end
 
 function BMI.get_grid_spacing(m::CshoreBMI, grid::Int, spacing::AbstractArray)
     _check_grid(grid)
+    # BMI's uniform_rectilinear spacing is meaningless on a telescoping grid;
+    # callers should use get_grid_x (node coordinates) instead.
+    is_telescoping(m.config.grid) && throw(ArgumentError(
+        "get_grid_spacing: grid is telescoping (dx_fine > 0) and has no " *
+        "uniform spacing — use BMI.get_grid_x for node coordinates"))
     spacing[1] = m.config.grid.dx
     return spacing
 end

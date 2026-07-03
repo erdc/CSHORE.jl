@@ -123,18 +123,18 @@ nodes and one-sided at boundaries.
 Called once per line before the landward march starts.
 """
 function compute_bed_slope!(state::CshoreState, config::CshoreConfig, l::Int)
-    dx = config.grid.dx
+    dxf = state.dxf   # face spacing; == config.grid.dx on uniform grids
     n = state.jmax[l]
     zb = @view state.zb[:, l]
     @inbounds begin
         # Forward diff at seaward node
-        state.bslope[1, l] = (zb[2] - zb[1]) / dx
-        # Central diff in interior
+        state.bslope[1, l] = (zb[2] - zb[1]) / dxf[1]
+        # Central diff in interior — span dxf[j-1] + dxf[j] (== 2·dx uniform, exact)
         for j in 2:n-1
-            state.bslope[j, l] = (zb[j+1] - zb[j-1]) / (2 * dx)
+            state.bslope[j, l] = (zb[j+1] - zb[j-1]) / (dxf[j-1] + dxf[j])
         end
         # Backward diff at landward node
-        state.bslope[n, l] = (zb[n] - zb[n-1]) / dx
+        state.bslope[n, l] = (zb[n] - zb[n-1]) / dxf[n-1]
     end
     return state
 end

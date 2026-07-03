@@ -620,14 +620,18 @@ function update_bed_composition!(state::CshoreState, config::CshoreConfig,
     # at the cap, this applies the strongest stable explicit diffusion in
     # one step (a single 1-2-1 with weight 0.45 on neighbours).
     if config.morph_diffusion > 0.0 && jmax_l >= 3
-        dx_sq = config.grid.dx * config.grid.dx
-        coef  = config.morph_diffusion * dt / dx_sq
-        coef  = min(coef, 0.45)
+        # Per-cell CFL coefficient from the local cell width (== config.grid.dx
+        # on uniform grids, reproducing the legacy scalar coefficient exactly).
+        # The 1-2-1-style second difference is kept as-is; its kernel width
+        # follows the local grid spacing on telescoping grids.
+        Ddt = config.morph_diffusion * dt
+        dxc = state.dxc
         # Pre-compute increments using *current* zb (one explicit pass)
         delz_diff = Vector{Float64}(undef, jmax_l)
         delz_diff[1]      = 0.0
         delz_diff[jmax_l] = 0.0
         @inbounds for j in 2:(jmax_l - 1)
+            coef = min(Ddt / (dxc[j] * dxc[j]), 0.45)
             delz_diff[j] = coef * (state.zb[j-1, l] - 2.0*state.zb[j, l] + state.zb[j+1, l])
         end
         @inbounds for j in 2:(jmax_l - 1)

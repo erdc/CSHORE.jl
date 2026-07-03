@@ -158,6 +158,15 @@ function TransectGrid(transects::Vector{CshoreBMI}, y::Vector{Float64};
     N == length(y)      || throw(DimensionMismatch("transects and y must be same length"))
     N >= 2              || throw(ArgumentError("TransectGrid requires at least 2 transects"))
     issorted(y)         || throw(ArgumentError("y must be sorted ascending"))
+    # Guard: the Q2D longshore coupler assumes co-located, equispaced
+    # cross-shore nodes across all transects. Telescoping grids are not
+    # supported here — fail loudly rather than run uniform math on a
+    # non-uniform grid.
+    for m in transects
+        is_telescoping(m.config.grid) && throw(ArgumentError(
+            "TransectGrid does not support telescoping cross-shore grids " *
+            "(grid.dx_fine > 0). Use uniform grids for Q2D transects."))
+    end
 
     # Half-spacings for central differences.  Edge transects use one-sided diffs.
     dy_left  = Vector{Float64}(undef, N)

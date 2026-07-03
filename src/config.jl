@@ -119,11 +119,30 @@ end
 Grid and discretization parameters.
 """
 Base.@kwdef struct GridConfig
-    dx::Float64              # cross-shore grid spacing (m)
+    dx::Float64              # cross-shore grid spacing (m) — coarse/background spacing
     nn::Int = 20000          # max nodes
     nb::Int = 30000          # max BC time points
     nl::Int = 1              # number of cross-shore lines
+
+    # ── Non-uniform (telescoping) grid support ─────────────────────────────
+    # When dx_fine > 0, the cross-shore grid is refined to dx_fine inside the
+    # window [refine_x0, refine_x1] (model x-coordinates, same frame as
+    # state.xb) with a linear spacing ramp of length `transition_length` on
+    # each side of the window. dx_fine = 0 (default) keeps the legacy uniform
+    # grid — bit-identical to previous behavior.
+    dx_fine::Float64 = 0.0             # 0 = uniform grid (legacy)
+    refine_x0::Float64 = NaN           # refinement window start (model x, m)
+    refine_x1::Float64 = NaN           # refinement window end (model x, m)
+    transition_length::Float64 = 50.0  # dx ramp length on each side (m)
 end
+
+"""
+    is_telescoping(g::GridConfig) -> Bool
+
+True when the grid uses a non-uniform (telescoping) node distribution
+(`dx_fine > 0`). Uniform grids (the default) return false.
+"""
+is_telescoping(g::GridConfig) = g.dx_fine > 0.0
 
 """
     SedimentConfig
@@ -1851,6 +1870,28 @@ end
 function validate(c::CshoreConfig)
     validate(c.multifraction)
     c.grid.dx > 0 || throw(ArgumentError("dx must be > 0"))
+    if is_telescoping(c.grid)
+        g = c.grid
+        g.dx_fine < g.dx || throw(ArgumentError(
+            "grid.dx_fine ($(g.dx_fine)) must be < grid.dx ($(g.dx)) — dx is the coarse/background spacing"))
+        (isfinite(g.refine_x0) && isfinite(g.refine_x1)) || throw(ArgumentError(
+            "telescoping grid (dx_fine > 0) requires finite refine_x0 and refine_x1"))
+        g.refine_x0 < g.refine_x1 || throw(ArgumentError(
+            "grid.refine_x0 ($(g.refine_x0)) must be < grid.refine_x1 ($(g.refine_x1))"))
+        g.transition_length >= 0.0 || throw(ArgumentError(
+            "grid.transition_length must be ≥ 0"))
+        c.options.iline == 1 || throw(ArgumentError(
+            "telescoping grid (dx_fine > 0) supports a single cross-shore line only (iline=1)"))
+        # Modules whose numerics assume an equispaced grid are guarded rather
+        # than silently running uniform math on a non-uniform grid.
+        (c.options.iaeolian == 1 || c.aeolian !== nothing) && throw(ArgumentError(
+            "telescoping grid (dx_fine > 0) is not supported with the aeolian module " *
+            "(its Hilbert-transform wind-shear solver requires an equispaced grid). " *
+            "Disable aeolian or use a uniform grid."))
+        c.windshear !== nothing && throw(ArgumentError(
+            "telescoping grid (dx_fine > 0) is not supported with the wind-shear module " *
+            "(requires an equispaced grid)"))
+    end
     c.options.iline == size(c.bathymetry.xbinp, 2) ||
         throw(ArgumentError("iline mismatch with bathymetry.xbinp columns"))
 

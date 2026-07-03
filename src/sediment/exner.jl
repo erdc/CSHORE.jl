@@ -57,17 +57,25 @@ function compute_timestep!(state::CshoreState, config::CshoreConfig, l::Int,
               "(BUG FIX #24: guard against missing supply factor application)")
 
     jmax_l = state.jmax[l]
-    dx  = config.grid.dx
-    dx2 = 2.0 * dx
+    dx  = config.grid.dx          # coarse/background spacing (scalar)
+    dxf = state.dxf               # face spacing (== dx on uniform grids)
+    dxc = state.dxc               # cell width  (== dx on uniform grids)
+    uniform = !is_telescoping(config.grid)
+    # Reference spacing for grid-independent smoothing-length -> pass-count
+    # conversions n = 2(L/dx_ref)^2. On telescoping grids we use the MEAN face
+    # spacing over the domain (documented approximation: the pass count is a
+    # global property of the 1-2-1 kernel, whose local footprint follows the
+    # local spacing).
+    dx_ref = uniform ? dx : sum(view(dxf, 1:(jmax_l - 1))) / (jmax_l - 1)
 
     q = view(state.q_total, 1:jmax_l)
     zb = view(state.zb, 1:jmax_l, l)
 
     # ---- Bed phase velocity CB -------------------------------------------
     cb = state.exner_ws.cb; fill!(cb, 0.0)
-    dzbmax = 0.1 * dx
     cbmax = 0.004
     @inbounds for j in 1:jmax_l
+        dzbmax = 0.1 * dxc[j]     # local cell width (== 0.1*dx uniform, exact)
         if j == 1
             delq    = q[2] - q[1]
             delzb1  = zb[2] - zb[1]
@@ -86,7 +94,9 @@ function compute_timestep!(state::CshoreState, config::CshoreConfig, l::Int,
     end
 
     # ---- Adaptive dt --------------------------------------------------------
-    delt = dx / cbmax
+    # CFL uses the minimum face spacing over the domain (conservative on
+    # telescoping grids; == dx exactly on uniform grids).
+    delt = minimum(view(dxf, 1:max(jmax_l - 1, 1))) / cbmax
     iend = false
     if state.time + delt ≥ t_window_end
         delt = t_window_end - state.time
@@ -156,7 +166,14 @@ function compute_timestep!(state::CshoreState, config::CshoreConfig, l::Int,
         decayl_m = min(state.xb[state.jswl[l]] / 4.0,
                         2.0 * state.wt[1] * state.cp[1])
         # Guard against NaN/Inf in cp[1] on fine grids (see transport.jl).
-        jdecay = max(1, round(Int, (isfinite(decayl_m) ? decayl_m : 2.0) / dx))
+        # Length -> node-count conversion: legacy round() semantics on uniform
+        # grids (bit-identity); coordinate lookup on telescoping grids.
+        jdecay = if uniform
+            max(1, round(Int, (isfinite(decayl_m) ? decayl_m : 2.0) / dx))
+        else
+            dl = isfinite(decayl_m) ? decayl_m : 2.0
+            max(1, searchsortedlast(view(state.xb, 1:jmax_l), state.xb[1] + dl))
+        end
         jr_l = state.jr
 
         # Step 1a: Compute face fluxes from the wave-active zone through the
@@ -230,7 +247,7 @@ function compute_timestep!(state::CshoreState, config::CshoreConfig, l::Int,
         # Grid-independent override: L (m) → n = 2(L/dx)² passes (σ = L).
         let Lf = config.multifraction.face_flux_smoothing_length
             if Lf > 0.0
-                n_face_smooth = max(1, round(Int, 2.0 * (Lf / dx)^2))
+                n_face_smooth = max(1, round(Int, 2.0 * (Lf / dx_ref)^2))
             end
         end
         if face_smoother_on && n_face_smooth > 0 && nf >= 1 && n_faces >= 3
@@ -322,7 +339,7 @@ function compute_timestep!(state::CshoreState, config::CshoreConfig, l::Int,
             if jr_refl >= 2 && jr_refl < jmax_l - 1
                 tanb = 0.0
                 @inbounds for j in jr_refl:min(jr_refl + 3, jmax_l - 1)
-                    s = (state.zb[j + 1, l] - state.zb[j, l]) / dx
+                    s = (state.zb[j + 1, l] - state.zb[j, l]) / dxf[j]
                     tanb = max(tanb, s)
                 end
                 if tanb > fr_cfg.slope_thresh
@@ -382,6 +399,11 @@ function compute_timestep!(state::CshoreState, config::CshoreConfig, l::Int,
             # `cell_out[j]` is in m²/s (outflow transport rate).
             # Convert to mass leaving during `delt`: mass = q·dt·mass_per_m.
             # Available sand: hp[j] * mass_per_m.
+            # NOTE (telescoping grids): this budget historically carries an
+            # implicit unit cell width (no division by dx). Kept unchanged on
+            # non-uniform grids for consistency with the uniform path; the
+            # hardbottom clamp + redistribute passes remain the exact
+            # enforcement mechanisms.
             @inbounds for j in 1:jmax_l
                 hp_j = state.hp[j, l]
                 if hp_j == Inf
@@ -420,7 +442,7 @@ function compute_timestep!(state::CshoreState, config::CshoreConfig, l::Int,
             state.pickup_fractions[jmax_l, k] = 0.0
             # Interior cells: standard two-face divergence
             for j in 2:(jmax_l - 1)
-                div_j = (q_face[j, k] - q_face[j - 1, k]) / dx
+                div_j = (q_face[j, k] - q_face[j - 1, k]) / dxc[j]
                 state.pickup_fractions[j, k] = div_j * delt * mass_per_m
             end
         end
@@ -460,9 +482,9 @@ function compute_timestep!(state::CshoreState, config::CshoreConfig, l::Int,
         # expensive; warn once when the effective count is extreme.
         let Lp = config.multifraction.pickup_smoothing_length
             if Lp > 0.0
-                n_pickup_smooth = max(1, round(Int, 2.0 * (Lp / dx)^2))
+                n_pickup_smooth = max(1, round(Int, 2.0 * (Lp / dx_ref)^2))
                 n_pickup_smooth > 1000 &&
-                    @warn "pickup_smoothing_length=$(Lp) m at dx=$(dx) m → " *
+                    @warn "pickup_smoothing_length=$(Lp) m at dx=$(dx_ref) m → " *
                           "$(n_pickup_smooth) smoothing passes (slow)" maxlog=1
             end
         end
@@ -814,6 +836,7 @@ function _redistribute_pickup_for_hardbottom!(state::CshoreState,
     # ENV["CSHORE_VERBOSE_REDISTRIBUTE"] = "1" before launching, useful
     # only when debugging mass-balance issues.
     if n_residual_cells > 0 && get(ENV, "CSHORE_VERBOSE_REDISTRIBUTE", "0") == "1"
+        # Diagnostic only — uses background dx (approximate on telescoping grids)
         approx_mass_kg = residual_total * delt * config.grid.dx
         @info "redistribute: rescue path (original pickup restored — clamp will adjust zb)" n_cells=n_residual_cells approx_residual_mass_kg=approx_mass_kg
     end

@@ -116,7 +116,8 @@ Sets: `state.pwet`, `state.hwd`, `state.uswd`, `state.umeawd`,
 `state.ustdwd`, `state.sigwd`, `state.qotf`, `state.jwd`, `state.jdry`.
 """
 function wetdry!(state::CshoreState, config::CshoreConfig, itime::Int, l::Int, iteqo::Int)
-    dx     = config.grid.dx
+    dxf    = state.dxf   # per-face spacing; == config.grid.dx on uniform grids
+    uniform = !is_telescoping(config.grid)
     gamma  = config.gamma
     iveg   = config.options.iveg
     jmax_l = state.jmax[l]
@@ -357,7 +358,7 @@ function wetdry!(state::CshoreState, config::CshoreConfig, itime::Int, l::Int, i
                 qs_ds = state.uswd[j] * state.hwd[j]
                 dum_qwc = qwc - qs_ds
                 r = abs(dum_qwc) < 1e-3 ? 0.0 : cwd * qs_ds / dum_qwc
-                dg_arr[j] = agwd * dx * state.fb2[j, l] * gbwd(r)
+                dg_arr[j] = agwd * dxf[j] * state.fb2[j, l] * gbwd(r)
                 lstart = 0
             end
 
@@ -370,7 +371,7 @@ function wetdry!(state::CshoreState, config::CshoreConfig, itime::Int, l::Int, i
                             (config.options.iperm == 0) && (wpm > 0.0)
             wpgh_infilt = 0.0
             if infilt_active
-                wpgh_infilt = pmg1 * wpm * state.pwet[j] * dx /
+                wpgh_infilt = pmg1 * wpm * state.pwet[j] * dxf[j] /
                               sqrt(max(state.hwd[j], hwdmin))
             end
             dgjp1 = dg_arr[j] + wpgh_infilt
@@ -427,9 +428,9 @@ function wetdry!(state::CshoreState, config::CshoreConfig, itime::Int, l::Int, i
                 if infilt_active
                     if jp1 > jcrest
                         state.qp[jp1] = state.qp[j] +
-                                        0.5 * dx * wpm * (state.pwet[j] + state.pwet[jp1])
+                                        0.5 * dxf[j] * wpm * (state.pwet[j] + state.pwet[jp1])
                         h_face = max(0.5 * (state.hwd[j] + state.hwd[jp1]), hwdmin)
-                        dum_infilt = wpm * dx * 0.5 * (state.pwet[j] + state.pwet[jp1])
+                        dum_infilt = wpm * dxf[j] * 0.5 * (state.pwet[j] + state.pwet[jp1])
                         wpgh_infilt = pmg1 * dum_infilt / sqrt(h_face)
                         qwx = state.qo[l] - state.qp[jp1]
                         a_val = qwx^2 / bgh3   # update Froude-like parameter
@@ -447,7 +448,7 @@ function wetdry!(state::CshoreState, config::CshoreConfig, itime::Int, l::Int, i
 
                 dum_qds = qwx - qs_ds
                 r = abs(dum_qds) < 1e-3 ? 0.0 : cwd * qs_ds / dum_qds
-                dg_arr[jp1] = agwd * dx * state.fb2[jp1, l] * gbwd(r)
+                dg_arr[jp1] = agwd * dxf[j] * state.fb2[jp1, l] * gbwd(r)
 
                 # Trapezoidal average of friction gradient + WPGH
                 dum_iter = 0.5 * (dg_arr[j] + dg_arr[jp1]) + wpgh_infilt
@@ -507,7 +508,11 @@ function wetdry!(state::CshoreState, config::CshoreConfig, itime::Int, l::Int, i
 
         # If depth barely changes on downslope, treat as dry
         if (jp1 - jwd > 6) && jp1 > 5
-            dh_dx = (state.hwd[jp1] - state.hwd[jp1 - 5]) / (5.0 * dx)
+            # Span of the 5-cell window. Uniform branch keeps the exact
+            # legacy 5·dx arithmetic (bit-identity); telescoping sums faces.
+            span5 = uniform ? 5.0 * dxf[jp1 - 1] :
+                    (state.xb[jp1] - state.xb[jp1 - 5])
+            dh_dx = (state.hwd[jp1] - state.hwd[jp1 - 5]) / span5
             if dh_dx > -1e-6 && state.hwd[jp1] < 1e4 * hwdmin &&
                state.zb[jp1, l] ≤ state.zb[jp1 - 5, l]
                 state.jdry = jp1

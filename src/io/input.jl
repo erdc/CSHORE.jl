@@ -682,6 +682,10 @@ hierarchy.
 """
 function build_config(; dx::Float64, bathymetry_x::Vector{Float64},
                        bathymetry_z::Vector{Float64},
+                       dx_fine::Float64=0.0,
+                       refine_x0::Float64=NaN,
+                       refine_x1::Float64=NaN,
+                       transition_length::Float64=50.0,
                        friction::Union{Float64, Vector{Float64}}=0.002,
                        timebc::Vector{Float64},
                        hrmsbc::Vector{Float64},
@@ -814,7 +818,14 @@ function build_config(; dx::Float64, bathymetry_x::Vector{Float64},
                              w10=w10 === nothing ? Float64[] : collect(w10),
                              wangle=wangle === nothing ? Float64[] : collect(wangle),
                              windcd=windcd === nothing ? Float64[] : collect(windcd))
-    grid = GridConfig(; dx=dx, nn=max(20000, 2np + 100), nl=nl)
+    # Node-count bound: telescoping grids can need up to (domain / dx_fine)
+    # nodes, which may exceed the raw-input-based 2np bound when the input
+    # bathymetry is sparse.
+    nn_fine = dx_fine > 0.0 ?
+        ceil(Int, (bathymetry_x[end] - bathymetry_x[1]) / dx_fine) + 100 : 0
+    grid = GridConfig(; dx=dx, nn=max(20000, 2np + 100, nn_fine), nl=nl,
+                        dx_fine=dx_fine, refine_x0=refine_x0,
+                        refine_x1=refine_x1, transition_length=transition_length)
 
     # Auto-set flags from provided inputs
     opts = options
@@ -869,7 +880,8 @@ function build_config(; dx::Float64, bathymetry_x::Vector{Float64},
     if vegetation !== nothing
         nn_grid = grid.nn
         x0 = bathymetry_x[1]
-        nnodes = floor(Int, (bathymetry_x[end] - x0) / dx) + 1
+        veg_xnodes = generate_grid_nodes(grid, x0, bathymetry_x[end])
+        nnodes = length(veg_xnodes)
         has_veg_arrays = size(vegetation.vegn, 1) > 0
         if has_veg_arrays
             # Interpolate each veg field from raw nodes to grid nodes
@@ -882,7 +894,7 @@ function build_config(; dx::Float64, bathymetry_x::Vector{Float64},
                 # Raw arrays may be (np,1) or (np,nl) — use column l_i if available
                 col = min(l_i, size(vegetation.vegn, 2))
                 for j in 1:nnodes
-                    xj = x0 + (j - 1) * dx
+                    xj = veg_xnodes[j]
                     vn[j, l_i]  = interp1(bathymetry_x, view(vegetation.vegn, :, col), xj)
                     vb[j, l_i]  = interp1(bathymetry_x, view(vegetation.vegb, :, col), xj)
                     vd[j, l_i]  = interp1(bathymetry_x, view(vegetation.vegd, :, col), xj)

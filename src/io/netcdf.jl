@@ -110,6 +110,13 @@ function open_netcdf(path::AbstractString, config::CshoreConfig, state::CshoreSt
         Dates.format(now(UTC), "yyyy-mm-ddTHH:MM:SS"), " UTC by CSHORE.jl")
     ds.attrib["institution"] = "CSHORE.jl project"
     ds.attrib["model_dx"]            = config.grid.dx
+    if is_telescoping(config.grid)
+        # Non-uniform grid: the "x" variable carries the true node coordinates.
+        ds.attrib["model_dx_fine"]           = config.grid.dx_fine
+        ds.attrib["model_refine_x0"]         = config.grid.refine_x0
+        ds.attrib["model_refine_x1"]         = config.grid.refine_x1
+        ds.attrib["model_transition_length"] = config.grid.transition_length
+    end
     ds.attrib["model_gamma"]         = config.gamma
     ds.attrib["model_iprofl"]        = config.options.iprofl
     ds.attrib["model_iangle"]        = config.options.iangle

@@ -194,7 +194,7 @@ function _ig_energy_balance!(state::CshoreState, config::CshoreConfig,
                              wave::WaveParams, l::Int,
                              hrms_ig_0::Float64, h0::Float64)
     ig     = config.ig
-    dx     = config.grid.dx
+    dxf    = state.dxf   # per-face spacing; == config.grid.dx on uniform grids
     jmax_l = state.jmax[l]
 
     kappa_src = ig.kappa_source
@@ -227,7 +227,7 @@ function _ig_energy_balance!(state::CshoreState, config::CshoreConfig,
         if j < jmax_l
             hj1 = max(state.h[j + 1], 0.01)
             cg_ig_j1 = sqrt(GRAV * hj1)
-            dx_eff = dx
+            dx_eff = dxf[j]   # face spacing for the j -> j+1 Euler step
 
             # Source: short-wave breaking + friction dissipation at this node
             # dbsta = wave-breaking dissipation rate (W/m²); dfsta = friction diss.

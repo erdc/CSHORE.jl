@@ -172,7 +172,13 @@ function sedtra!(state::CshoreState, config::CshoreConfig, l::Int;
     # grids) by falling back to a physical 2 m decay length so that the
     # Int conversion never overflows.
     decayl = min(state.xb[state.jswl[l]] / 4.0, 2.0 * state.wt[1] * state.cp[1])
-    jdecay = max(1, round(Int, (isfinite(decayl) ? decayl : 2.0) / config.grid.dx))
+    jdecay = if !is_telescoping(config.grid)
+        # Legacy uniform semantics (bit-identity)
+        max(1, round(Int, (isfinite(decayl) ? decayl : 2.0) / config.grid.dx))
+    else
+        dl = isfinite(decayl) ? decayl : 2.0
+        max(1, searchsortedlast(view(state.xb, 1:jmax_l), state.xb[1] + dl))
+    end
 
     # ---- Per-node, per-fraction loop ------------------------------------
     # Skip nodes with negligible bed shear. With IV_TRANSPORT=1, also let
@@ -283,7 +289,6 @@ function sedtra!(state::CshoreState, config::CshoreConfig, l::Int;
     swash_active = (jdry > jr) && (jwd > 0)
 
     if swash_active
-        dx = config.grid.dx
         agwd_val = config.swash.awd^2
         slpot_val = state.slpot
         qo_l = state.qo[l]
@@ -424,7 +429,9 @@ function sedtra!(state::CshoreState, config::CshoreConfig, l::Int;
         jd = min(jdry, jmax_l)
         if jd < jmax_l
             hrms_max = maximum(config.boundary.hrmsbc)
-            n_extrap = 1 + round(Int, hrms_max / (2.0 * config.grid.dx))
+            # Ramp length in cells from the local spacing at the start node
+            # (== config.grid.dx on uniform grids, exact)
+            n_extrap = 1 + round(Int, hrms_max / (2.0 * state.dxf[jd]))
             _extrapo_ramp!(view(state.qbx, :, :), jd, jmax_l, n_extrap, nf)
             _extrapo_ramp!(view(state.qsx, :, :), jd, jmax_l, n_extrap, nf)
             if iangle == 1
@@ -452,7 +459,8 @@ function sedtra!(state::CshoreState, config::CshoreConfig, l::Int;
     else
         if jr < jmax_l
             hrms_max = maximum(config.boundary.hrmsbc)
-            n_extrap = 1 + round(Int, hrms_max / (2.0 * config.grid.dx))
+            # Local spacing at the start node (== config.grid.dx uniform, exact)
+            n_extrap = 1 + round(Int, hrms_max / (2.0 * state.dxf[jr]))
             _extrapo_ramp!(view(state.qbx, :, :), jr, jmax_l, n_extrap, nf)
             _extrapo_ramp!(view(state.qsx, :, :), jr, jmax_l, n_extrap, nf)
             if iangle == 1
@@ -608,7 +616,7 @@ function _apply_phase_lag!(state::CshoreState, config::CshoreConfig,
                            jr::Int, nf::Int, sporo1::Float64,
                            qraw_total::Vector{Float64})
     nl = nonlinearity(config)
-    dx = config.grid.dx
+    dxf = state.dxf   # per-face spacing; == config.grid.dx on uniform grids
     L_min = nl.phase_lag_L_min
     cap_α = nl.phase_lag_cap
     tau_cfg = nl.phase_lag_tau
@@ -634,7 +642,7 @@ function _apply_phase_lag!(state::CshoreState, config::CshoreConfig,
             U_j > 0 || continue   # skip when undertow / no flow this direction
             τ = isnan(tau_cfg) ? max(state.h[j], 0.05) / max(ws_k, 1e-6) : tau_cfg
             L_lag = max(abs(U_j) * τ, L_min)
-            α = clamp(dx / L_lag, 0.0, cap_α)
+            α = clamp(dxf[j-1] / L_lag, 0.0, cap_α)   # step j-1 → j
             state.vs[j, k] = state.vs[j-1, k] + α * (vs_eq[j, k] - state.vs[j-1, k])
         end
 
@@ -647,7 +655,7 @@ function _apply_phase_lag!(state::CshoreState, config::CshoreConfig,
             U_j < 0 || continue
             τ = isnan(tau_cfg) ? max(state.h[j], 0.05) / max(ws_k, 1e-6) : tau_cfg
             L_lag = max(abs(U_j) * τ, L_min)
-            α = clamp(dx / L_lag, 0.0, cap_α)
+            α = clamp(dxf[j] / L_lag, 0.0, cap_α)   # step j+1 → j
             # Upstream = j+1 (further landward = where the cloud originated)
             state.vs[j, k] = state.vs[j+1, k] + α * (vs_eq[j, k] - state.vs[j+1, k])
         end

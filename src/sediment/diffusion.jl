@@ -69,7 +69,8 @@ function apply_hillslope_diffusion!(state::CshoreState, config::CshoreConfig,
     dcfg === nothing && return nothing
     dcfg.D_base ≤ 0.0 && return nothing
 
-    dx = config.grid.dx
+    dxf = state.dxf   # face spacing (== config.grid.dx on uniform grids)
+    dxc = state.dxc   # cell width   (== config.grid.dx on uniform grids)
     jmax = state.jmax[l]
     jmax < 3 && return nothing
 
@@ -114,11 +115,12 @@ function apply_hillslope_diffusion!(state::CshoreState, config::CshoreConfig,
     D = Vector{Float64}(undef, jmax)
     @inbounds for j in 1:jmax
         if j == 1
-            slope = (state.zb[2, l] - state.zb[1, l]) / dx
+            slope = (state.zb[2, l] - state.zb[1, l]) / dxf[1]
         elseif j == jmax
-            slope = (state.zb[jmax, l] - state.zb[jmax-1, l]) / dx
+            slope = (state.zb[jmax, l] - state.zb[jmax-1, l]) / dxf[jmax-1]
         else
-            slope = (state.zb[j+1, l] - state.zb[j-1, l]) / (2.0 * dx)
+            # Span dxf[j-1] + dxf[j] (== 2·dx uniform, exact)
+            slope = (state.zb[j+1, l] - state.zb[j-1, l]) / (dxf[j-1] + dxf[j])
         end
         if is_wet_zone[j]
             D_raw = compute_diffusivity_local(slope, wet_d_base, wet_crit,
@@ -181,7 +183,10 @@ function apply_hillslope_diffusion!(state::CshoreState, config::CshoreConfig,
     D_max = maximum(D)
     D_max ≤ 0.0 && return nothing  # nothing to diffuse
 
-    dt_stable = dx^2 / (2.0 * D_max)  # CFL limit (days)
+    # CFL from the minimum face spacing (conservative on telescoping grids;
+    # == dx exactly on uniform grids)
+    dx_min = minimum(view(dxf, 1:(jmax - 1)))
+    dt_stable = dx_min^2 / (2.0 * D_max)  # CFL limit (days)
     n_sub = max(1, isfinite(dt_stable) && dt_stable > 0 ? ceil(Int, dt_days / dt_stable) : 1)
     dt_sub = dt_days / n_sub
 
@@ -206,7 +211,7 @@ function apply_hillslope_diffusion!(state::CshoreState, config::CshoreConfig,
             # disabled neighbours (e.g. fully-submerged cells with D=0).
             D_face = min(D[f], D[f + 1])
             dz = zb_work[f + 1] - zb_work[f]
-            flux[f] = -D_face * dz / dx
+            flux[f] = -D_face * dz / dxf[f]
 
             # Source-limit: identify which cell is the source (higher one)
             if flux[f] > 0
@@ -214,7 +219,7 @@ function apply_hillslope_diffusion!(state::CshoreState, config::CshoreConfig,
                 zh_src = state.zb_hard[f, l]
                 if zh_src > -1e20
                     avail = max(0.0, zb_work[f] - zh_src)
-                    max_flux = avail * dx / dt_sub
+                    max_flux = avail * dxc[f] / dt_sub   # source-cell volume budget
                     flux[f] = min(flux[f], max_flux)
                 end
             elseif flux[f] < 0
@@ -222,7 +227,7 @@ function apply_hillslope_diffusion!(state::CshoreState, config::CshoreConfig,
                 zh_src = state.zb_hard[f + 1, l]
                 if zh_src > -1e20
                     avail = max(0.0, zb_work[f + 1] - zh_src)
-                    max_flux = avail * dx / dt_sub
+                    max_flux = avail * dxc[f + 1] / dt_sub   # source-cell volume budget
                     flux[f] = max(flux[f], -max_flux)
                 end
             end
@@ -230,7 +235,7 @@ function apply_hillslope_diffusion!(state::CshoreState, config::CshoreConfig,
 
         # Divergence + update
         @inbounds for j in 2:(jmax - 1)
-            dzb = dt_sub * (flux[j - 1] - flux[j]) / dx
+            dzb = dt_sub * (flux[j - 1] - flux[j]) / dxc[j]
             zb_work[j] += dzb
         end
 
@@ -247,11 +252,11 @@ function apply_hillslope_diffusion!(state::CshoreState, config::CshoreConfig,
         @inbounds for j in 1:jmax
             if D[j] > 0  # only for active (non-blocked) cells
                 if j == 1
-                    slope = (zb_work[2] - zb_work[1]) / dx
+                    slope = (zb_work[2] - zb_work[1]) / dxf[1]
                 elseif j == jmax
-                    slope = (zb_work[jmax] - zb_work[jmax-1]) / dx
+                    slope = (zb_work[jmax] - zb_work[jmax-1]) / dxf[jmax-1]
                 else
-                    slope = (zb_work[j+1] - zb_work[j-1]) / (2.0 * dx)
+                    slope = (zb_work[j+1] - zb_work[j-1]) / (dxf[j-1] + dxf[j])
                 end
                 if is_wet_zone[j]
                     # No pwet scaling — see note on the matching block above.
