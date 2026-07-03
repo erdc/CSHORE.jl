@@ -1677,6 +1677,9 @@ using CSHORE: lwave_dispersion, trapz_integrate, smooth_tridiagonal!,
     # Cohesive (mud) sediment — Partheniades-Krone
     include("test_cohesive.jl")
 
+    # Non-uniform (telescoping) cross-shore grid
+    include("test_telescoping.jl")
+
     # ERDC USACE testbed benchmarks (Julia vs FORTRAN CSHORE_USACE)
     include("test_erdc_benchmarks.jl")
 end
