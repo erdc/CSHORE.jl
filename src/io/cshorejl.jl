@@ -132,6 +132,16 @@ function read_cshorejl(path::AbstractString)
     ot_d  = get(d, "overtopping", Dict())
     rcrest = get(ot_d, "rcrest", NaN)
 
+    # ── [face_reflect] — wave reflection at steep faces ────────────────────
+    fr_d = get(d, "face_reflect", nothing)
+    face_reflect = fr_d !== nothing && get(fr_d, "active", true) ?
+        FaceReflectConfig(; _overlay_struct_kwargs(FaceReflectConfig, fr_d;
+                              reserved=["active"])...) : nothing
+
+    # ── [swash] — swash-zone extras ─────────────────────────────────────────
+    swash_d = get(d, "swash", Dict())
+    swash_taper_h = Float64(get(swash_d, "taper_h", get(d, "swash_taper_h", 0.0)))
+
     # ── [gamma] shorthand ──────────────────────────────────────────────────
     gamma_val       = Float64(get(d, "gamma", get(grid_d, "gamma", 0.78)))
     gamma_method    = Symbol(get(d, "gamma_method", "constant"))
@@ -177,6 +187,8 @@ function read_cshorejl(path::AbstractString)
         tidal=tidal,
         current=current,
         rcrest=Float64(rcrest),
+        face_reflect=face_reflect,
+        swash_taper_h=swash_taper_h,
         gamma=gamma_val, gamma_method=gamma_method,
         gamma_a=gamma_a, gamma_b=gamma_b,
         gamma_min=gamma_min, gamma_max=gamma_max,
@@ -191,38 +203,51 @@ function read_cshorejl(path::AbstractString)
     )
 end
 
+# ── Generic parameter mapping ────────────────────────────────────────────────
+# Any field of a config struct is settable from its TOML section by its own
+# field name — no per-field reader maintenance. New struct fields become
+# input-file parameters automatically. Unknown keys warn (typo protection,
+# XBeach-style); section-specific keys (file references, aliases, "active")
+# are declared `reserved` so they don't trigger warnings.
+
+_coerce_field(::Type{Float64}, v) = Float64(v)
+_coerce_field(::Type{Int}, v) = Int(v)
+_coerce_field(::Type{Bool}, v) = v isa Bool ? v : (v == 1 || v == "true" || v == "1")
+_coerce_field(::Type{Symbol}, v) = Symbol(v)
+_coerce_field(::Type{Vector{Float64}}, v) = Float64.(v)
+_coerce_field(::Type{T}, v) where {T} = v
+
+"""
+    _overlay_struct_kwargs(T, d; reserved=String[]) -> Dict{Symbol,Any}
+
+Collect kwargs for config struct `T` from TOML section dict `d`: every key
+matching a `fieldname(T)` is coerced to the field's type and passed through.
+Keys in `reserved` are skipped silently (handled elsewhere); any other
+non-matching key emits a warning.
+"""
+function _overlay_struct_kwargs(T::Type, d::Dict; reserved::Vector{String}=String[])
+    kw = Dict{Symbol,Any}()
+    fnames = fieldnames(T)
+    for (k, v) in d
+        k in reserved && continue
+        s = Symbol(k)
+        if s in fnames
+            kw[s] = _coerce_field(fieldtype(T, s), v)
+        else
+            @warn "read_cshorejl [$(nameof(T))]: unknown parameter '$k' — ignored (check spelling)"
+        end
+    end
+    return kw
+end
+
 # ── Option flags ────────────────────────────────────────────────────────────
 
 function _build_option_flags(d::Dict)
-    _i(k, def) = Int(get(d, k, def))
-    OptionFlags(;
-        iprofl       = _i("iprofl",       1),
-        iangle       = _i("iangle",       0),
-        iroll        = _i("iroll",        0),
-        iwind        = _i("iwind",        0),
-        iperm        = _i("iperm",        0),
-        iover        = _i("iover",        0),
-        iwcint       = _i("iwcint",       0),
-        isedav       = _i("isedav",       0),
-        iwtran       = _i("iwtran",       0),
-        ilab         = _i("ilab",         0),
-        infilt       = _i("infilt",       0),
-        ipond        = _i("ipond",        0),
-        itide        = _i("itide",        0),
-        iline        = _i("iline",        1),
-        iqydy        = _i("iqydy",        0),
-        iveg         = _i("iveg",         0),
-        iclay        = _i("iclay",        0),
-        ismooth      = _i("ismooth",      1),
-        idiss        = _i("idiss",        0),
-        ifv          = _i("ifv",          0),
-        iweibull     = _i("iweibull",     0),
-        iasym        = _i("iasym",        0),
-        iwcint_along = _i("iwcint_along", 0),
-        iv_transport = _i("iv_transport", 0),
-        iaeolian     = _i("iaeolian",     0),
-        icurrent     = _i("icurrent",     0),
-    )
+    # All OptionFlags fields settable by name; struct defaults except the
+    # reader's historical iprofl=1 / iline=1 / ismooth=1 baseline.
+    kw = Dict{Symbol,Any}(:iprofl => 1, :iline => 1, :ismooth => 1)
+    merge!(kw, _overlay_struct_kwargs(OptionFlags, d))
+    OptionFlags(; kw...)
 end
 
 # ── Bathymetry ──────────────────────────────────────────────────────────────
@@ -293,23 +318,21 @@ function _build_multifraction(d::Dict, base::String, n_bathy::Int)
     init_fracs = frac_raw !== nothing ? Float64.(frac_raw) :
                  fill(1.0/nf, nf)
 
-    tf_str = get(d, "transport_formula", "original")
-    transport_formula = Symbol(tf_str)
-
-    mf = MultifractionConfig(;
-        grain_sizes = grain_sizes,
-        nlayers     = _i("nlayers", 3),
-        layer_thickness = _f("layer_thickness", 0.1),
-        porosity    = _f("porosity", 0.4),
-        initial_fractions = init_fracs,
-        transport_formula = transport_formula,
-        use_size_dependent_shields = _b("use_size_dependent_shields", true),
-        use_hiding_exposure = _b("use_hiding_exposure", false),
-        use_grainsize_tadapt = _b("use_grainsize_tadapt", true),
-        n_face_flux_smooth = _i("n_face_flux_smooth", 3),
-        n_pickup_smooth    = _i("n_pickup_smooth",    10),
-        n_composition_smooth = _i("n_composition_smooth", 1),
-    )
+    # Reader's historical defaults, then EVERY MultifractionConfig field is
+    # settable by name (pickup_smoother, pickup_wetgate, smoothing passes, ...).
+    kw = Dict{Symbol,Any}(
+        :nlayers => 3, :layer_thickness => 0.1, :porosity => 0.4,
+        :transport_formula => :original,
+        :use_size_dependent_shields => true, :use_hiding_exposure => false,
+        :use_grainsize_tadapt => true,
+        :n_face_flux_smooth => 3, :n_pickup_smooth => 10,
+        :n_composition_smooth => 1)
+    merge!(kw, _overlay_struct_kwargs(MultifractionConfig, d;
+        reserved=["active", "grain_sizes", "initial_fractions",
+                  "fractions_file", "d50"]))
+    kw[:grain_sizes] = grain_sizes
+    kw[:initial_fractions] = init_fracs
+    mf = MultifractionConfig(; kw...)
 
     # Spatial fractions: fractions_file = "fracs.csv"  (n_bathy × nf)
     fracs_spatial = zeros(0, 0)
@@ -493,22 +516,16 @@ end
 # ── Thermal ──────────────────────────────────────────────────────────────────
 
 function _build_thermal_config(d::Dict)
-    _i(k, def) = Int(get(d, k, def))
-    _f(k, def) = Float64(get(d, k, def))
-    ThermalConfig(;
-        nz           = _i("nz",        30),
-        dz           = _f("dz",        0.1),
-        k_frozen     = _f("k_frozen",  1.5),
-        k_thawed     = _f("k_thawed",  0.8),
-        C_frozen     = _f("C_frozen",  1.8e6),
-        C_thawed     = _f("C_thawed",  3.0e6),
-        L            = _f("L",         3.34e8),
-        moisture     = _f("moisture",  0.35),
-        T_init       = _f("T_init",   -5.0),
-        T_lower      = _f("T_lower",  -5.0),
-        z_bottom     = _f("z_bottom", -Inf),
-        cfl_safety   = _f("cfl_safety", 0.4),
-    )
+    # Reader's historical defaults, then EVERY ThermalConfig field is settable
+    # by name (alt_min, alt_max, scour_floor_factor, snow/insulation, ...).
+    kw = Dict{Symbol,Any}(
+        :nz => 30, :dz => 0.1, :k_frozen => 1.5, :k_thawed => 0.8,
+        :C_frozen => 1.8e6, :C_thawed => 3.0e6, :L => 3.34e8,
+        :moisture => 0.35, :T_init => -5.0, :T_lower => -5.0,
+        :z_bottom => -Inf, :cfl_safety => 0.4)
+    merge!(kw, _overlay_struct_kwargs(ThermalConfig, d;
+        reserved=["active", "thermal_bc_file", "T_air", "T_water", "time"]))
+    ThermalConfig(; kw...)
 end
 
 function _load_thermal_bc(d::Dict, base::String, timebc_ref::Vector{Float64})
@@ -557,16 +574,13 @@ end
 # ── Diffusion ────────────────────────────────────────────────────────────────
 
 function _build_diffusion_config(d::Dict)
-    _f(k, def) = Float64(get(d, k, def))
-    DiffusionConfig(;
-        D_base           = _f("D_base",           0.01),
-        critical_slope   = _f("critical_slope",   0.7),
-        slope_exponent   = _f("slope_exponent",   2.0),
-        critical_factor  = _f("critical_factor",  10.0),
-        max_diffusivity  = _f("max_diffusivity",  1000.0),
-        thermal_control  = Bool(get(d, "thermal_control", true)),
-        thaw_threshold   = _f("thaw_threshold",   0.01),
-    )
+    # Reader's historical defaults, then every DiffusionConfig field settable.
+    kw = Dict{Symbol,Any}(
+        :D_base => 0.01, :critical_slope => 0.7, :slope_exponent => 2.0,
+        :critical_factor => 10.0, :max_diffusivity => 1000.0,
+        :thermal_control => true, :thaw_threshold => 0.01)
+    merge!(kw, _overlay_struct_kwargs(DiffusionConfig, d; reserved=["active"]))
+    DiffusionConfig(; kw...)
 end
 
 # ── Tidal input ──────────────────────────────────────────────────────────────
