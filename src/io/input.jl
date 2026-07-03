@@ -831,6 +831,15 @@ function build_config(; dx::Float64, bathymetry_x::Vector{Float64},
                              isedav=1)
     end
 
+    # Deprecation: the asymm/phase_lag/bailard sub-configs are superseded by
+    # the unified wave_nonlinearity surface. They still work (nonlinearity()
+    # fans them out) but warn so callers migrate.
+    if asymm !== nothing || phase_lag !== nothing || bailard !== nothing
+        @warn "build_config: `asymm`/`phase_lag`/`bailard` are deprecated — " *
+              "use `wave_nonlinearity=WaveNonlinearityConfig(...)` instead. " *
+              "These kwargs will be removed in a future release." maxlog=1
+    end
+
     # Optional thermal BCs: if any of thermal_time/T_air/T_water are
     # supplied, all three must be and must match. Falls back to the wave
     # BC time grid when `thermal_time` is omitted.

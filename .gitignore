@@ -111,3 +111,9 @@ DEVELOPMENT_NOTES.md
 
 # Local-only debug/diagnostic scripts (mass-balance trackers, ad-hoc repros)
 local_debug/
+
+# Local junk / GUI artifacts
+.theme
+log/
+CSHORE.jl-main 2/
+web_gui/public/downloads/
