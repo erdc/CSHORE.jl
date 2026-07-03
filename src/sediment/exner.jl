@@ -298,6 +298,48 @@ function compute_timestep!(state::CshoreState, config::CshoreConfig, l::Int,
             end
         end
 
+        # --- TUK DIAGNOSTIC (2026-07): reflection at steep faces ----------
+        # CSHORE_FACE_REFLECT=1 scales the FACE FLUXES near a steep dry face
+        # by (1 − Kr²), Kr from surf similarity (Battjes 1974):
+        #   ξ = tanβ_face / sqrt(Hrms/L0),  Kr = min(0.1 ξ², Kr_max).
+        # A steep frozen scarp re-radiates most incident energy, so only
+        # (1 − Kr²) of the transport capacity survives near the wall.
+        # Applied to q_face BEFORE the divergence → mass-conservative by
+        # construction (telescoping). Kr_max via CSHORE_FACE_REFLECT_KRMAX
+        # (default 0.95). Influence tapers over N_INFL faces seaward.
+        # Env unset = original behavior. Reversible.
+        if get(ENV, "CSHORE_FACE_REFLECT", "0") == "1"
+            jr_refl = state.jr
+            if jr_refl >= 2 && jr_refl < jmax_l - 1
+                tanb = 0.0
+                @inbounds for j in jr_refl:min(jr_refl + 3, jmax_l - 1)
+                    s = (state.zb[j + 1, l] - state.zb[j, l]) / dx
+                    tanb = max(tanb, s)
+                end
+                if tanb > 0.5
+                    tp_now = config.boundary.tpbc[clamp(state.itime, 1,
+                                 length(config.boundary.tpbc))]
+                    L0 = 9.81 * tp_now^2 / (2π)
+                    hr_wall = max(state.hrms[jr_refl], 1e-3)
+                    xi = tanb / sqrt(hr_wall / L0)
+                    kr_max = parse(Float64,
+                        get(ENV, "CSHORE_FACE_REFLECT_KRMAX", "0.95"))
+                    kr = min(0.1 * xi^2, kr_max)
+                    fac_base = 1.0 - kr^2
+                    n_infl = 5
+                    @inbounds for m in 0:(n_infl - 1)
+                        f = jr_refl - m           # face f = between cells f, f+1
+                        (f >= 1 && f <= n_faces) || continue
+                        wgt = 1.0 - m / n_infl    # 1 at wall face → 0 seaward
+                        fac = 1.0 - wgt * (1.0 - fac_base)
+                        for k in 1:nf
+                            q_face[f, k] *= fac
+                        end
+                    end
+                end
+            end
+        end
+
         # --- Step 2: Hardbottom limiter on outflow face fluxes -----------
         # For each cell j, compute the total mass that would leave
         # through its two faces in the current sub-step. If that exceeds
@@ -375,6 +417,9 @@ function compute_timestep!(state::CshoreState, config::CshoreConfig, l::Int,
                 state.pickup_fractions[j, k] = div_j * delt * mass_per_m
             end
         end
+
+        # (Reflection-at-steep-faces scaling now applied to q_face upstream,
+        #  before Step 2 — mass-conservative by construction.)
 
         # --- Step 3b: Smooth pickup field --------------------------------
         # 1-2-1 passes on the pickup field kill the 2Δx mode that the
