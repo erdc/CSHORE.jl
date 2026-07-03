@@ -1662,6 +1662,7 @@ using CSHORE: lwave_dispersion, trapz_integrate, smooth_tridiagonal!,
     # Phase 5 prep: I/O and BMI compliance
     include("test_netcdf.jl")
     include("test_bmi.jl")
+    include("test_bmi_inject_dmass.jl")
     include("test_infile_parser.jl")
 
     # Provenance tracking

@@ -249,6 +249,61 @@ function bmi_inject_dzb!(m::CshoreBMI, dzb::AbstractVector{Float64})
 end
 
 """
+    bmi_inject_dmass!(m, dmass)
+
+Add a per-fraction mass correction `dmass[j,k]` (kg/m², signed: positive = deposit,
+negative = erode) to the **top (active) bed layer** of transect `m`, and update the
+bed-surface elevation `zb[j,1]` consistently with the total mass change:
+
+    Δz[j] = Σ_k dmass[j,k] / (ρ_s · sporo)         # ρ_s = sg · ρ_w
+
+This is the per-fraction analogue of [`bmi_inject_dzb!`](@ref) — it is the mechanism
+an external alongshore-transport orchestrator (e.g. ASHORE via ACSHORE) uses to inject
+the longshore-divergence-driven bed change *with grain-size information preserved*,
+instead of rescaling the existing composition proportionally. The injected mass lands
+in the active layer (`bed_mass[j,1,k]`); subsequent CSHORE steps mix it into the
+substrate through the normal grain-sorting machinery (`mix_top_layer!`,
+`active_layer_fractions!`). Non-negativity is enforced; an erosion request larger
+than the active-layer fraction's mass is clipped.
+
+`dmass` is `(nn, nf)` — cross-shore nodes × sediment fractions.
+"""
+function bmi_inject_dmass!(m::CshoreBMI, dmass::AbstractMatrix{Float64})
+    l      = 1
+    nn     = m.state.jmax[l]
+    sed    = m.config.sediment
+    sporo  = sed.sporo1                           # = 1 - porosity (CSHORE convention)
+    rho_s  = sed.sg * 1025.0                       # solid sediment density (kg/m³)
+    nf     = nfractions(m.config.multifraction)
+
+    size(dmass, 1) >= nn ||
+        error("dmass first dim $(size(dmass,1)) < jmax=$nn")
+    size(dmass, 2) == nf ||
+        error("dmass second dim $(size(dmass,2)) ≠ nfractions=$nf")
+
+    @inbounds for j in 1:nn
+        sum_dm = 0.0
+        for k in 1:nf
+            dm = dmass[j, k]
+            iszero(dm) && continue
+            new = m.state.bed_mass[j, 1, k] + dm
+            if new < 0.0                          # clip erosion to available active mass
+                dm  = -m.state.bed_mass[j, 1, k]
+                new = 0.0
+            end
+            m.state.bed_mass[j, 1, k] = new
+            sum_dm += dm
+        end
+        # bed-elevation update consistent with the total mass injected at this node:
+        # Δz = Σ_k dmass_k / (ρ_s · sporo)
+        if sum_dm != 0.0
+            m.state.zb[j, l] += sum_dm / (rho_s * sporo)
+        end
+    end
+    return nothing
+end
+
+"""
     bmi_compute_qby_total!(m)
 
 Accumulate `state.qby_total[j]` as the depth-integrated longshore volume
