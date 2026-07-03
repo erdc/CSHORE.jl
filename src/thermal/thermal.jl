@@ -160,10 +160,14 @@ function initialize_thermal_state(thconfig::ThermalConfig, state::CshoreState)
     # receiving warm ocean T_water BC → perpetual thaw → perpetual scour).
     # Using 2×alt_max gives one full summer's thaw below the initial
     # permafrost face as working room before the floor engages.
-    # --- TUK TEST (2026-06): scour floor DISABLED (set to -Inf) to let the
-    #     thermal hardbottom follow thaw indefinitely. Revert by restoring:
-    #     zb_hard_scour_floor = state.zb[:, 1] .- (2.0 * thconfig.alt_max)
-    zb_hard_scour_floor = fill(-Inf, size(state.zb, 1))
+    # Scour floor from ThermalConfig.scour_floor_factor: initial bed −
+    # factor×alt_max (default 2.0, the original guard). Inf → floor disabled
+    # (thermal hardbottom follows thaw indefinitely — enables sustained
+    # cliff-base lowering, but unguards the 1D runaway-thaw artifact; pair
+    # with FaceReflectConfig to bound wall-cell scour).
+    zb_hard_scour_floor = isinf(thconfig.scour_floor_factor) ?
+        fill(-Inf, size(state.zb, 1)) :
+        state.zb[:, 1] .- (thconfig.scour_floor_factor * thconfig.alt_max)
 
     return ThermalState(T, ice_frac, ALT, nz_node, z_top_last, R_insulation, Q_thermosyphon,
                         snow_depth, R_sod_base, zb_hard_init, zb_hard_scour_floor)

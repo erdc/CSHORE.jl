@@ -119,7 +119,7 @@ include("cli.jl")
 export CshoreConfig, CshoreState
 export OptionFlags, GridConfig, SedimentConfig, MultifractionConfig
 export BoundaryTimeSeries, BathyInput
-export VegetationInput, SwashConfig, OvertoppingConfig, DiffusionConfig
+export VegetationInput, SwashConfig, OvertoppingConfig, DiffusionConfig, FaceReflectConfig
 export DikeErosionInput, ClayInput, TidalInput, CurrentInput
 export AeolianConfig, AeolianVegetationModel, ContourVegetation, DensityVegetation
 export IgConfig, compute_ig_field!
@@ -151,7 +151,7 @@ export CshoreBMI
 export TransectGrid, LongshoreBoundary, WaveAngleMode
 export WaveAngleFixed, WaveAngleShoreline, WaveAngleSnell
 export step_transect_grid!, run_transect_grid!, transect_grid_output
-export bmi_inject_dzb!, bmi_compute_qby_total!
+export bmi_inject_dzb!, bmi_inject_dmass!, bmi_compute_qby_total!
 # Presets — profile builders
 export planar_beach, beach_dune_profile, arctic_bluff_profile, rocky_shore_profile
 # Presets — sediment

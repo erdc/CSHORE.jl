@@ -239,6 +239,10 @@ Base.@kwdef struct MultifractionConfig
     n_face_flux_smooth::Int    = 3    # 1-2-1 passes on face fluxes (exner step 1d)
     n_pickup_smooth::Int       = 10   # 1-2-1 passes on per-fraction pickup (exner step 3b)
     n_composition_smooth::Int  = 1    # 1-2-1 passes on active_frac (before sedtra!)
+    pickup_smoother::Bool      = true # false = skip Step-3b pickup smoothing entirely
+    pickup_wetgate::Bool       = false # true = confine pickup smoothing to wet cells
+                                       # (+2-cell buffer past landward-most wet cell);
+                                       # blocks unphysical dry-bluff pickup spreading
     # ── Transport formula selection ──
     # :original       — CSHORE erfc-based formula for all sizes (default)
     # :size_adaptive  — CSHORE for d < 2mm (sand), MPM bedload-only for d ≥ 2mm (gravel)
@@ -477,6 +481,33 @@ Base.@kwdef struct SwashConfig
     awd::Float64 = 0.0; wdn::Float64 = 0.0; ewd::Float64 = 0.0; cwd::Float64 = 0.0
     aqwd::Float64 = 0.0; bwd::Float64 = 0.0; agwd::Float64 = 0.0; auwd::Float64 = 0.0
     wpm::Float64 = 0.0
+    # Depth-based current taper for suspended transport: the transport-facing
+    # current is scaled by clamp(h/taper_h, 0, 1) so it shoals smoothly to zero
+    # as depth → 0 instead of dropping across one cell at the wet/dry boundary.
+    # 0 = off (original behavior).
+    taper_h::Float64 = 0.0
+end
+
+"""
+    FaceReflectConfig(; kr_max=0.95, slope_thresh=0.5, n_influence=5, coef=0.1)
+
+Wave reflection at steep (bluff/scarp) faces. The one-way phase-averaged wave
+march delivers all incident energy to the last wet cell at a steep face; a
+real scarp re-radiates most of it. When enabled, the sediment face fluxes
+`q_face` within `n_influence` faces of the wall are scaled by (1 − Kr²), with
+Kr from surf similarity (Battjes 1974):
+
+    ξ  = tanβ_face / sqrt(Hrms/L0),   Kr = min(coef·ξ², kr_max)
+
+Applied before the Exner divergence → mass-conservative by construction.
+Engages only when the dry face slope ahead of the wet limit exceeds
+`slope_thresh`. Attach via `build_config(face_reflect=FaceReflectConfig(...))`.
+"""
+Base.@kwdef struct FaceReflectConfig
+    kr_max::Float64       = 0.95   # cap on reflection coefficient
+    slope_thresh::Float64 = 0.5    # min dry-face slope (tanβ) to engage
+    n_influence::Int      = 5      # faces seaward of wall affected (linear taper)
+    coef::Float64         = 0.1    # Battjes coefficient in Kr = coef·ξ²
 end
 
 # Backward-compatibility alias — existing code using OvertoppingConfig continues to work.
@@ -971,6 +1002,10 @@ Base.@kwdef struct ThermalConfig
     T_lower::Float64  = -5.0        # fixed bottom-of-column temperature (°C)
     alt_min::Float64  = 0.0         # minimum reported ALT (m)
     alt_max::Float64  = 10.0        # maximum reported ALT (m)
+    scour_floor_factor::Float64 = 2.0  # absolute scour floor = initial bed −
+                                       # factor×alt_max (guards the 1D cliff-base
+                                       # runaway-thaw artifact). Inf = no floor:
+                                       # thermal hardbottom follows thaw indefinitely.
     cfl_safety::Float64 = 0.4       # CFL safety factor for heat-equation sub-stepping
     # Absolute elevation of the thermal column bottom (m). When finite,
     # each node's column depth = zb[j] - z_bottom, giving variable nz per
@@ -1630,6 +1665,7 @@ Base.@kwdef struct CshoreConfig
     wave_nonlinearity::Union{Nothing, WaveNonlinearityConfig} = nothing
     groundwater::Union{Nothing, GroundwaterConfig} = nothing  # beach aquifer + surface moisture
     swash::SwashConfig = SwashConfig()
+    face_reflect::Union{Nothing, FaceReflectConfig} = nothing  # reflection at steep faces
     thermal::Union{Nothing, ThermalConfig} = nothing
     thermal_bc::Union{Nothing, ThermalBoundaryTimeSeries} = nothing
     snow::Union{Nothing, SnowConfig} = nothing

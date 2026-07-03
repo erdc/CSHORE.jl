@@ -712,6 +712,8 @@ function build_config(; dx::Float64, bathymetry_x::Vector{Float64},
                        wave_nonlinearity::Union{Nothing,WaveNonlinearityConfig}=nothing,
                        groundwater::Union{Nothing,GroundwaterConfig}=nothing,
                        rcrest::Float64=NaN,
+                       swash_taper_h::Float64=0.0,
+                       face_reflect::Union{Nothing,FaceReflectConfig}=nothing,
                        diffusion::Union{Nothing,DiffusionConfig}=nothing,
                        cohesive::Union{Nothing,CohesiveSedimentConfig}=nothing,
                        thermal::Union{Nothing,ThermalConfig}=nothing,
@@ -899,9 +901,9 @@ function build_config(; dx::Float64, bathymetry_x::Vector{Float64},
 
     # Swash config: set rcrest if provided
     swash_cfg = if !isnan(rcrest)
-        SwashConfig(rcrest=[rcrest])
+        SwashConfig(rcrest=[rcrest], taper_h=swash_taper_h)
     else
-        SwashConfig()
+        SwashConfig(taper_h=swash_taper_h)
     end
 
     return CshoreConfig(; options=opts, grid=grid, sediment=sediment,
@@ -928,6 +930,7 @@ function build_config(; dx::Float64, bathymetry_x::Vector{Float64},
                          diffusion=diffusion,
                          cohesive=cohesive,
                          swash=swash_cfg,
+                         face_reflect=face_reflect,
                          thermal=thermal, thermal_bc=thermal_bc,
                          snow=snow,
                          max_dzb_per_step=max_dzb_per_step,

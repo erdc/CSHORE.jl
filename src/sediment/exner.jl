@@ -298,17 +298,17 @@ function compute_timestep!(state::CshoreState, config::CshoreConfig, l::Int,
             end
         end
 
-        # --- TUK DIAGNOSTIC (2026-07): reflection at steep faces ----------
-        # CSHORE_FACE_REFLECT=1 scales the FACE FLUXES near a steep dry face
-        # by (1 − Kr²), Kr from surf similarity (Battjes 1974):
-        #   ξ = tanβ_face / sqrt(Hrms/L0),  Kr = min(0.1 ξ², Kr_max).
-        # A steep frozen scarp re-radiates most incident energy, so only
-        # (1 − Kr²) of the transport capacity survives near the wall.
-        # Applied to q_face BEFORE the divergence → mass-conservative by
-        # construction (telescoping). Kr_max via env "Kr_max"
-        # (default 0.95). Influence tapers over N_INFL faces seaward.
-        # Env unset = original behavior. Reversible.
-        if get(ENV, "CSHORE_FACE_REFLECT", "0") == "1"
+        # --- Reflection at steep faces (config.face_reflect) --------------
+        # Scales the FACE FLUXES near a steep dry face by (1 − Kr²), Kr from
+        # surf similarity (Battjes 1974):
+        #   ξ = tanβ_face / sqrt(Hrms/L0),  Kr = min(coef·ξ², kr_max).
+        # A steep scarp re-radiates most incident energy, so only (1 − Kr²)
+        # of the transport capacity survives near the wall. Applied to q_face
+        # BEFORE the divergence → mass-conservative by construction
+        # (telescoping). Influence tapers over n_influence faces seaward.
+        # See FaceReflectConfig. nothing = off (original behavior).
+        fr_cfg = config.face_reflect
+        if fr_cfg !== nothing
             jr_refl = state.jr
             if jr_refl >= 2 && jr_refl < jmax_l - 1
                 tanb = 0.0
@@ -316,17 +316,15 @@ function compute_timestep!(state::CshoreState, config::CshoreConfig, l::Int,
                     s = (state.zb[j + 1, l] - state.zb[j, l]) / dx
                     tanb = max(tanb, s)
                 end
-                if tanb > 0.5
+                if tanb > fr_cfg.slope_thresh
                     tp_now = config.boundary.tpbc[clamp(state.itime, 1,
                                  length(config.boundary.tpbc))]
                     L0 = 9.81 * tp_now^2 / (2π)
                     hr_wall = max(state.hrms[jr_refl], 1e-3)
                     xi = tanb / sqrt(hr_wall / L0)
-                    kr_max = parse(Float64,
-                        get(ENV, "Kr_max", "0.95"))
-                    kr = min(0.1 * xi^2, kr_max)
+                    kr = min(fr_cfg.coef * xi^2, fr_cfg.kr_max)
                     fac_base = 1.0 - kr^2
-                    n_infl = 5
+                    n_infl = fr_cfg.n_influence
                     @inbounds for m in 0:(n_infl - 1)
                         f = jr_refl - m           # face f = between cells f, f+1
                         (f >= 1 && f <= n_faces) || continue
@@ -441,12 +439,12 @@ function compute_timestep!(state::CshoreState, config::CshoreConfig, l::Int,
         #   2. RUN the per-cell redistribute machinery between passes,
         #      to catch any small residual violations that slip past
         #      mitigation 1.
-        # Optional disable for f06999d pickup smoother. Set
-        # ENV["CSHORE_DISABLE_PICKUP_SMOOTHER"] = "1" to skip Step 3b
-        # entirely (the per-fraction 1-2-1 pickup smoothing with hp-aware
-        # kernel weights). Useful for diagnosing whether smoothing is
-        # over-spreading concentrated pickup at the swash edge / bluff toe.
-        pickup_smoother_on = get(ENV, "CSHORE_DISABLE_PICKUP_SMOOTHER", "0") != "1"
+        # Skip Step 3b entirely via MultifractionConfig(pickup_smoother=false)
+        # (env CSHORE_DISABLE_PICKUP_SMOOTHER=1 kept as a legacy override).
+        # Useful for diagnosing whether smoothing is over-spreading
+        # concentrated pickup at the swash edge / bluff toe.
+        pickup_smoother_on = config.multifraction.pickup_smoother &&
+            get(ENV, "CSHORE_DISABLE_PICKUP_SMOOTHER", "0") != "1"
         n_pickup_smooth = config.multifraction.n_pickup_smooth
         if pickup_smoother_on && n_pickup_smooth > 0 && jmax_l >= 3
             tmp2 = Vector{Float64}(undef, jmax_l)
@@ -498,14 +496,15 @@ function compute_timestep!(state::CshoreState, config::CshoreConfig, l::Int,
                 end
             end
 
-            # --- TUK DIAGNOSTIC (2026-06): optional wet-gating ------------
-            # When CSHORE_PICKUP_WETGATE=1, zero the smoother weight for DRY
-            # cells (pwet < pw_thresh) beyond a small buffer past the
-            # landward-most wet cell. Keeps the legitimate few-cell interface
-            # regularization in the wet/swash zone but blocks the (unphysical)
-            # spreading of pickup into the dry bluff face. Env unset = original
-            # behavior. Reversible.
-            if get(ENV, "CSHORE_PICKUP_WETGATE", "0") == "1"
+            # --- Optional wet-gating (MultifractionConfig.pickup_wetgate) --
+            # Zero the smoother weight for DRY cells (pwet < pw_thresh) beyond
+            # a small buffer past the landward-most wet cell. Keeps the
+            # legitimate few-cell interface regularization in the wet/swash
+            # zone but blocks the (unphysical) spreading of pickup into the
+            # dry bluff face. (env CSHORE_PICKUP_WETGATE=1 kept as a legacy
+            # override.) Default false = original behavior.
+            if config.multifraction.pickup_wetgate ||
+               get(ENV, "CSHORE_PICKUP_WETGATE", "0") == "1"
                 wetgate_buffer = 2
                 jwet_max = 0
                 @inbounds for j in 1:jmax_l
