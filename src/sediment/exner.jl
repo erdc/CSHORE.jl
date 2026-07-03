@@ -64,7 +64,7 @@ function compute_timestep!(state::CshoreState, config::CshoreConfig, l::Int,
     zb = view(state.zb, 1:jmax_l, l)
 
     # ---- Bed phase velocity CB -------------------------------------------
-    cb = zeros(Float64, jmax_l)
+    cb = state.exner_ws.cb; fill!(cb, 0.0)
     dzbmax = 0.1 * dx
     cbmax = 0.004
     @inbounds for j in 1:jmax_l
@@ -135,7 +135,10 @@ function compute_timestep!(state::CshoreState, config::CshoreConfig, l::Int,
         # active zone are zeroed so they contribute no divergence to
         # boundary cells.
         n_faces = jmax_l - 1
-        q_face = zeros(Float64, n_faces, nf)
+        q_face = state.exner_ws.q_face
+        @inbounds for k in 1:nf, f in 1:n_faces
+            q_face[f, k] = 0.0
+        end
 
         # Asymmetric boundary conditions:
         #
@@ -225,7 +228,7 @@ function compute_timestep!(state::CshoreState, config::CshoreConfig, l::Int,
         face_smoother_on = get(ENV, "CSHORE_DISABLE_FACE_SMOOTHER", "0") != "1"
         n_face_smooth = config.multifraction.n_face_flux_smooth
         if face_smoother_on && n_face_smooth > 0 && nf >= 1 && n_faces >= 3
-            tmp = Vector{Float64}(undef, n_faces)
+            tmp = state.exner_ws.tmp_face
             # Wet-zone gating with Neumann substitution at the swash edge:
             # smoothing still fires on every interior face, but when one of
             # its 1-2-1 neighbours is "dry" (flanking cells both dry, i.e.
@@ -357,7 +360,7 @@ function compute_timestep!(state::CshoreState, config::CshoreConfig, l::Int,
             # Accumulate outflow (in kg/m, per cell) over both faces.
             # The limit is on total bed mass above the hardbottom, not
             # per fraction; fractions are then scaled uniformly (composition preserved).
-            cell_out = zeros(Float64, jmax_l)
+            cell_out = state.exner_ws.cell_out; fill!(cell_out, 0.0)
             @inbounds for k in 1:nf
                 for f in 1:n_faces
                     q = q_face[f, k]
@@ -447,7 +450,7 @@ function compute_timestep!(state::CshoreState, config::CshoreConfig, l::Int,
             get(ENV, "CSHORE_DISABLE_PICKUP_SMOOTHER", "0") != "1"
         n_pickup_smooth = config.multifraction.n_pickup_smooth
         if pickup_smoother_on && n_pickup_smooth > 0 && jmax_l >= 3
-            tmp2 = Vector{Float64}(undef, jmax_l)
+            tmp2 = state.exner_ws.tmp_pick
             pw_thresh = 0.01
 
             # Per-cell smoothing weight w[j] ∈ [0, 1]. A weight of 1 is
@@ -469,7 +472,7 @@ function compute_timestep!(state::CshoreState, config::CshoreConfig, l::Int,
             # cells that violation rates stay manageable.
             hp_full = 1e-2          # 1 cm — full smoothing above this
             hp_none = 1e-3          # 1 mm — no smoothing below this
-            w = Vector{Float64}(undef, jmax_l)
+            w = state.exner_ws.w
             # IMPORTANT: do NOT gate smoothing on `pwet`. The OLD reference
             # code applies the 1-2-1 pickup smoothing unconditionally to
             # every cell, and that's how erosion DIFFUSES from wet cells
@@ -719,12 +722,12 @@ function _redistribute_pickup_for_hardbottom!(state::CshoreState,
             # accepts a small over-erosion that the hardbottom-clamp
             # safety net will record (with bounded magnitude per warning),
             # but DOES NOT silently inject phantom mass into the bed.
-            original_pickup_j = zeros(Float64, nf)
+            original_pickup_j = state.exner_ws.frac_a
             for k in 1:nf
                 original_pickup_j[k] = state.pickup_fractions[j, k]
             end
 
-            spilled = zeros(Float64, nf)
+            spilled = state.exner_ws.frac_b; fill!(spilled, 0.0)
             for k in 1:nf
                 pjk = state.pickup_fractions[j, k]
                 if pjk > 0

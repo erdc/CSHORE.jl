@@ -22,6 +22,29 @@ mutated in-place by the time loop. Shape conventions:
 - 2D (nx, nf): per-fraction transport-rate / concentration state.
 - 3D (nx, nlayers, nf): `bed_mass` — the multifraction bed composition.
 """
+
+"""
+    ExnerWorkspace(nn, nf)
+
+Reusable scratch buffers for `exner_step!` / `update_bed_composition!` and
+their smoothers/limiters, sized once at state creation so the morphodynamics
+hot path is allocation-free. Buffers are oversized to (nn)/(nn, nf); consumers
+index only `1:jmax_l` / `1:n_faces` (no whole-array operations).
+"""
+struct ExnerWorkspace
+    q_face::Matrix{Float64}    # (nn, nf) face fluxes
+    cb::Vector{Float64}        # (nn,) bed phase velocity
+    tmp_face::Vector{Float64}  # (nn,) face-flux smoothing scratch
+    cell_out::Vector{Float64}  # (nn,) hardbottom outflow accumulator
+    tmp_pick::Vector{Float64}  # (nn,) pickup smoothing scratch
+    w::Vector{Float64}         # (nn,) smoothing weights
+    frac_a::Vector{Float64}    # (nf,) per-cell original pickup scratch
+    frac_b::Vector{Float64}    # (nf,) per-cell spillover scratch
+end
+ExnerWorkspace(nn::Int, nf::Int) = ExnerWorkspace(
+    zeros(nn, nf), zeros(nn), zeros(nn), zeros(nn), zeros(nn), zeros(nn),
+    zeros(nf), zeros(nf))
+
 mutable struct CshoreState
     # ----- /BPROFL/ discretized bathymetry -----
     xb::Vector{Float64}          # (nn,) x-coordinates (shared across lines)
@@ -294,6 +317,9 @@ mutable struct CshoreState
     # ----- Thermal / permafrost submodel (optional) -----
     # Populated by `initialize_state` when `config.thermal !== nothing`.
     thermal::Union{Nothing, ThermalState}
+
+    # ----- Exner scratch workspace (allocation-free hot path) -----
+    exner_ws::ExnerWorkspace
 end
 
 """
@@ -476,6 +502,9 @@ function initialize_state(config::CshoreConfig)
 
         # Thermal state (populated later if config.thermal !== nothing)
         nothing,
+
+        # Exner scratch workspace
+        ExnerWorkspace(nn, nf),
     )
 
     # Precompute per-fraction grain quantities.
