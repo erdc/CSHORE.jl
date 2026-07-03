@@ -239,6 +239,14 @@ Base.@kwdef struct MultifractionConfig
     n_face_flux_smooth::Int    = 3    # 1-2-1 passes on face fluxes (exner step 1d)
     n_pickup_smooth::Int       = 10   # 1-2-1 passes on per-fraction pickup (exner step 3b)
     n_composition_smooth::Int  = 1    # 1-2-1 passes on active_frac (before sedtra!)
+    # Grid-INDEPENDENT smoothing lengths (m). When > 0 these override the
+    # pass counts above: an n-pass 1-2-1 kernel has Gaussian width
+    # σ = dx·sqrt(n/2), so the effective pass count is n = 2(L/dx)². With
+    # fixed pass counts the physical smoothing width CHANGES with grid
+    # resolution (n=50 → σ=25 m at dx=5 but σ=5 m at dx=1); with lengths it
+    # doesn't. 0 = keep legacy pass-count behavior.
+    pickup_smoothing_length::Float64    = 0.0   # σ for pickup smoothing (m)
+    face_flux_smoothing_length::Float64 = 0.0   # σ for face-flux smoothing (m)
     pickup_smoother::Bool      = true # false = skip Step-3b pickup smoothing entirely
     pickup_wetgate::Bool       = false # true = confine pickup smoothing to wet cells
                                        # (+2-cell buffer past landward-most wet cell);
