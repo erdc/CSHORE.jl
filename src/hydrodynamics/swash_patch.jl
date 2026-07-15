@@ -1,0 +1,365 @@
+# Developed by N. Cohn, US Army Engineer Research and Development Center —
+# Coastal and Hydraulics Laboratory (2026).
+
+#==============================================================================
+swash_patch.jl — Dynamic nested swash patch (SwashPatchConfig).
+
+MOTIVATION
+On steep bluff profiles (e.g. Tuktoyaktuk permafrost bluffs, ~23° faces) the
+entire swash / thin-water zone — runup onto the face, the thin-water
+transport taper, and the wall-cell flux divergence that digs a spurious
+scour pit — is sub-grid even at dx = 1 m. This module adds an order of
+magnitude of LOCAL resolution that moves with the waterline.
+
+DESIGN
+Each morphodynamic sub-step, AFTER the coarse wave march + wetdry + sedtra
+have produced the coarse solution and the raw coarse pickup (Step 3 of
+`compute_timestep!`), the patch:
+
+1. Spans coarse cells [max(2, jr − n_before), min(jmax−1, jr + n_after)]
+   around the wet-zone end `state.jr`.
+2. Subdivides each coarse face spacing dxf[j] into `refine_factor` equal
+   parts and linearly interpolates zb / zb_hard / fb2 / active_frac onto
+   the fine nodes.
+3. Re-runs the PRODUCTION kernels on a patch-local `CshoreState` (allocated
+   once and reused): `transform_waves!` (with the coarse hrms / wsetup /
+   roller flux imposed at the patch's seaward node via `hold_bc_setup` /
+   `rq_bc`), `wetdry!` (with the coarse converged overtopping rate `qo`),
+   the `tranwd!` wave↔swash blending, `sedtra!`, and the face-flux /
+   raw-divergence part of `compute_timestep!` (`raw_pickup_only=true`,
+   `delt_override=` the coarse sub-step Δt). Nothing is reimplemented —
+   the fine solution is produced by exactly the same code as the coarse one.
+4. Aggregates the fine per-fraction pickup back to coarse cells
+   CONSERVATIVELY (overlap-weighted mean: Σ pickup_fine·w_overlap / dxc)
+   and replaces the coarse raw pickup inside the patch interior with a
+   linear blend taper over 2 coarse cells at each patch edge.
+
+Everything downstream — pickup smoothing (Step 3b), zero-mean ADJUST,
+hardbottom redistribute, the Exner bed update, thermal, diffusion — is
+UNCHANGED and runs on the coarse grid.
+
+WHAT IS REUSED VS PATCH-SPECIFIC
+Reused verbatim (same functions, patch-local state):
+  transform_waves!, _transform_waves_seaward_bc!, lwave!, dbreak!,
+  wetdry!, tranwd!, sedtra! (all kernels), compute_timestep! Steps 1–3
+  (face fluxes, face smoothing, face reflection with the FINE bed slope,
+  hardbottom outflow limiter with the FINE hp, raw divergence),
+  compute_bed_slope!, _locate_crest!, _update_hp_from_hardbottom!.
+Patch-specific (this file): grid construction, bed/composition
+  interpolation, boundary-condition transfer, conservative aggregation,
+  edge blending.
+
+DELIBERATE APPROXIMATIONS (documented per the design brief):
+- The patch seaward BC imposes the coarse hrms / wsetup / rq at the patch
+  start node; umean & ustd at the BC node are re-derived by the march from
+  those (they are diagnostic functions of hrms/h/cp in the wet zone).
+- `wetdry!` runs ONCE with the coarse converged `qo` instead of re-running
+  the coarse `overtopping_rate!` fixed-point iteration on the patch.
+- The patch crest (`jcrest`) is auto-detected INSIDE the patch. If the
+  global profile crest lies landward of the patch, the patch uses its own
+  highest node; the swash march normally terminates well before either.
+- The face-reflection scaling (`config.face_reflect`) inside the patch
+  uses the FINE bed slope at the fine wet limit (it runs inside the
+  patch-local `compute_timestep!`); the coarse-grid reflection still
+  applies to the coarse q_face outside the patch as before.
+- IG coupling, groundwater, vegetation, porous flow, oblique waves, tides
+  and imposed currents are NOT re-computed on the patch — configurations
+  using them are rejected up-front in `validate(::CshoreConfig)`.
+==============================================================================#
+
+"""
+    SwashPatchWorkspace
+
+Reusable patch-local resources, built lazily on the first sub-step with an
+active `SwashPatchConfig` and cached on `state.swash_patch_ws`.
+"""
+mutable struct SwashPatchWorkspace
+    config::CshoreConfig     # patch-local config (swash_patch=nothing)
+    state::CshoreState       # patch-local state, nn = max fine nodes
+    agg::Matrix{Float64}     # (max coarse cells, nf) aggregation scratch
+    n_applied::Int           # diagnostics: sub-steps with patch applied
+    n_skipped::Int           # diagnostics: sub-steps where patch was skipped
+end
+
+"""
+    _make_patch_config(config) -> CshoreConfig
+
+Derive the patch-local config from the parent: same physics/sediment/
+boundary sub-configs, but a small telescoping-flagged grid (spacing comes
+from the manually-filled `state.dxf`/`dxc`, the grid struct only carries
+the `is_telescoping` flag and the node-count bound), a placeholder
+bathymetry (the patch bed is filled directly each sub-step), and all
+coarse-grid-only submodules (thermal, diffusion, aeolian, …) stripped.
+`swash_patch = nothing` on the patch config prevents recursion.
+"""
+function _make_patch_config(config::CshoreConfig)
+    sp = config.swash_patch
+    n_coarse = sp.n_before + sp.n_after
+    nn_fine = n_coarse * sp.refine_factor + 8
+    grid = GridConfig(; dx=config.grid.dx, nn=nn_fine, nb=config.grid.nb, nl=1,
+                        # dx_fine only flags is_telescoping (must be < dx);
+                        # actual spacing is written into state.dxf/dxc.
+                        dx_fine=config.grid.dx / (sp.refine_factor + 1),
+                        refine_x0=0.0, refine_x1=1.0, transition_length=0.0)
+    # Placeholder bathymetry — never interpolated (patch bed set directly).
+    bathy = BathyInput(; xbinp=reshape([0.0, 1.0], 2, 1),
+                         zbinp=reshape([0.0, 0.0], 2, 1),
+                         fbinp=reshape([0.002, 0.002], 2, 1),
+                         zhinp=zeros(0, 0), nbinp=[2], xs=[0.0],
+                         yline=Float64[], dyline=Float64[], agline=zeros(1))
+    overrides = Dict{Symbol,Any}(
+        :grid => grid, :bathymetry => bathy,
+        :swash_patch => nothing,     # no recursion
+        # Coarse-grid-only submodules (run on the main grid as before):
+        :aeolian => nothing, :windshear => nothing,
+        :thermal => nothing, :thermal_bc => nothing, :snow => nothing,
+        :diffusion => nothing, :vegetation => nothing,
+        :groundwater => nothing, :ig => nothing,
+        :tidal => nothing, :current => nothing, :cohesive => nothing,
+    )
+    kwargs = Dict{Symbol,Any}(
+        f => get(overrides, f, getfield(config, f)) for f in fieldnames(CshoreConfig))
+    return CshoreConfig(; kwargs...)
+end
+
+"""
+    _get_patch_workspace!(state, config) -> SwashPatchWorkspace
+
+Return the cached workspace, building it (config + state allocation +
+derived constants) on first use.
+"""
+function _get_patch_workspace!(state::CshoreState, config::CshoreConfig)
+    ws = state.swash_patch_ws
+    ws isa SwashPatchWorkspace && return ws
+    pc = _make_patch_config(config)
+    ps = initialize_state(pc)
+    compute_derived_constants!(ps, pc)   # rbzero, slpot wiring (iover=1)
+    ps.jdecay_override = 1               # patch node 1 is NOT the offshore boundary
+    sp = config.swash_patch
+    nf = nfractions(config.multifraction)
+    agg = zeros(sp.n_before + sp.n_after + 2, nf)
+    ws = SwashPatchWorkspace(pc, ps, agg, 0, 0)
+    state.swash_patch_ws = ws
+    return ws
+end
+
+# Hydro / transport arrays that must not carry stale values between patch
+# invocations (the patch geometry changes as jr moves).
+function _reset_patch_arrays!(ps::CshoreState, n::Int)
+    @inbounds for a in (ps.hrms, ps.sigma, ps.h, ps.wsetup, ps.sigsta,
+                        ps.cp, ps.wn, ps.wkp_arr, ps.wt, ps.stheta, ps.ctheta,
+                        ps.gbx, ps.gby, ps.gf,
+                        ps.qbreak, ps.dbsta, ps.abreak,
+                        ps.ursell, ps.skewness, ps.asymmetry, ps.biphase,
+                        ps.sxxsta, ps.tbxsta, ps.sxysta, ps.tbysta,
+                        ps.efsta, ps.dfsta, ps.dvegsta,
+                        ps.umean, ps.ustd, ps.usta, ps.vmean, ps.vstd, ps.vsta,
+                        ps.hrms_ig, ps.ustd_ig,
+                        ps.rbeta, ps.rq, ps.rx, ps.ry, ps.re,
+                        ps.gslope, ps.aslope, ps.q_total,
+                        ps.pwet, ps.uswd, ps.hwd, ps.sigwd,
+                        ps.umeawd, ps.ustdwd, ps.vmeawd, ps.vstdwd,
+                        ps.hewd, ps.uewd, ps.qewd, ps.qp, ps.qtide,
+                        ps.upmean, ps.upstd, ps.dpsta, ps.upmwd,
+                        ps.vmean_prev)
+        fill!(view(a, 1:n), 0.0)
+    end
+    @inbounds for a in (ps.ps, ps.vs, ps.pb, ps.qbx, ps.qby, ps.qsx, ps.qsy,
+                        ps.q, ps.pickup_fractions, ps.concentration)
+        fill!(view(a, 1:n, :), 0.0)
+    end
+    return nothing
+end
+
+"""
+    _apply_swash_patch_pickup!(state, config, l, delt) -> Nothing
+
+Coarse-grid hook (called from `compute_timestep!` between the raw
+divergence and the pickup smoothing): re-compute hydrodynamics + sediment
+pickup on the fine moving patch and blend the conservatively-aggregated
+result into `state.pickup_fractions` inside the patch interior.
+
+Skips (leaving the coarse pickup untouched) when the patch cannot be
+constructed safely: no wet zone near `jr`, patch too small at domain
+edges, or a dry seaward BC node.
+"""
+function _apply_swash_patch_pickup!(state::CshoreState, config::CshoreConfig,
+                                    l::Int, delt::Float64)
+    sp = config.swash_patch
+    jr = state.jr
+    jmax_l = state.jmax[l]
+    nf = size(state.pickup_fractions, 2)
+
+    j0 = max(2, jr - sp.n_before)
+    j1 = min(jmax_l - 1, jr + sp.n_after)
+
+    ws = _get_patch_workspace!(state, config)
+    if jr < 3 || (j1 - j0) < 3 || state.h[j0] <= config.eps1
+        ws.n_skipped += 1
+        return nothing
+    end
+
+    ps, pc = ws.state, ws.config
+    R = sp.refine_factor
+    n_fine = (j1 - j0) * R + 1
+    if n_fine > length(ps.xb)
+        ws.n_skipped += 1     # defensive; nn is sized for the max span
+        return nothing
+    end
+
+    # ---- 1. Fine grid + bed / composition interpolation ------------------
+    @inbounds begin
+        i = 1
+        for j in j0:(j1 - 1)
+            xj   = state.xb[j]
+            dxj  = state.dxf[j] / R
+            zj   = state.zb[j, l];      dz  = state.zb[j + 1, l]      - zj
+            fj   = state.fb2[j, l];     df  = state.fb2[j + 1, l]     - fj
+            zhj  = state.zb_hard[j, l]
+            zhjp = state.zb_hard[j + 1, l]
+            hard_ok = isfinite(zhj) && isfinite(zhjp)
+            for m in 0:(R - 1)
+                t = m / R
+                ps.xb[i]       = xj + m * dxj
+                ps.zb[i, 1]    = zj + t * dz
+                ps.fb2[i, 1]   = fj + t * df
+                ps.zb_hard[i, 1] = hard_ok ? zhj + t * (zhjp - zhj) : -Inf
+                for k in 1:nf
+                    afj = state.active_frac[j, k]
+                    ps.active_frac[i, k] =
+                        afj + t * (state.active_frac[j + 1, k] - afj)
+                end
+                ps.dxf[i] = dxj
+                i += 1
+            end
+        end
+        ps.xb[n_fine]        = state.xb[j1]
+        ps.zb[n_fine, 1]     = state.zb[j1, l]
+        ps.fb2[n_fine, 1]    = state.fb2[j1, l]
+        ps.zb_hard[n_fine, 1] = state.zb_hard[j1, l]
+        for k in 1:nf
+            ps.active_frac[n_fine, k] = state.active_frac[j1, k]
+        end
+        ps.dxf[n_fine] = ps.dxf[n_fine - 1]
+        ps.dxc[1] = ps.dxf[1]
+        for i2 in 2:(n_fine - 1)
+            ps.dxc[i2] = 0.5 * (ps.dxf[i2 - 1] + ps.dxf[i2])
+        end
+        ps.dxc[n_fine] = ps.dxf[n_fine - 1]
+    end
+    ps.jmax[1] = n_fine
+    # Full-extent reset: the patch length changes as jr moves, so clear the
+    # whole (small) allocation rather than tracking the previous span.
+    _reset_patch_arrays!(ps, length(ps.xb))
+
+    # ---- 2. Per-sub-step scalars / SWL geometry ---------------------------
+    wave = _current_wave_params(config, max(state.itime, 1))
+    swl = wave.swl
+    @inbounds begin
+        ichk = false
+        ps.jswl[1] = n_fine
+        for i in 1:n_fine
+            d = swl - ps.zb[i, 1]
+            ps.swldep[i, 1] = d
+            if !ichk && d < 0.0
+                ps.jswl[1] = i
+                ichk = true
+            end
+        end
+    end
+    ps.qo[1]   = state.qo[l]
+    ps.ssp     = state.ssp
+    ps.slpot   = state.slpot
+    ps.twxsta  = state.twxsta
+    ps.twysta  = state.twysta
+    ps.itime   = state.itime
+    ps.time    = state.time
+    ps.qwx = 0.0; ps.qwy = 0.0
+
+    _locate_crest!(ps, pc, 1)
+    compute_bed_slope!(ps, pc, 1)
+    _update_hp_from_hardbottom!(ps, 1)
+
+    # ---- 3. Seaward BC from the coarse solution at node j0 ----------------
+    # hrms / wsetup (held through the march) / roller flux; tp & swl are the
+    # BC-window values. umean/ustd at the BC node are re-derived by the
+    # march from these (diagnostic functions of hrms/h/cp).
+    ps.wsetup[1] = state.wsetup[j0]
+    ps.hrms[1]   = max(state.hrms[j0], 1e-5)
+    patch_wave = WaveParams(; tp=wave.tp, hrms0=ps.hrms[1], angle=wave.angle,
+                              swl=wave.swl, wkpo=wave.wkpo)
+    rq_bc = config.options.iroll == 1 ? state.rq[j0] : 0.0
+
+    # ---- 4. Fine wave march + swash + blending (production kernels) -------
+    transform_waves!(ps, pc, patch_wave, 1; hold_bc_setup=true, rq_bc=rq_bc)
+    if ps.jr < 2
+        ws.n_skipped += 1
+        return nothing
+    end
+    wetdry!(ps, pc, max(state.itime, 1), 1, 1)
+    pjr, pjwd, pjdry = ps.jr, ps.jwd, ps.jdry
+    if pjdry > pjr
+        tranwd!(ps.h,     pjr, ps.hwd,    pjwd, pjdry)
+        tranwd!(ps.sigma, pjr, ps.sigwd,  pjwd, pjdry)
+        tranwd!(ps.umean, pjr, ps.umeawd, pjwd, pjdry)
+        tranwd!(ps.ustd,  pjr, ps.ustdwd, pjwd, pjdry)
+    end
+    @inbounds for i in 1:min(pjwd, n_fine)
+        ps.pwet[i] = 1.0
+    end
+
+    # ---- 5. Fine transport + raw pickup (production kernels) --------------
+    sedtra!(ps, pc, 1)
+    ps.supply_factor_applied = true
+    compute_timestep!(ps, pc, 1, Inf;
+                      delt_override=delt, raw_pickup_only=true)
+
+    # ---- 6. Conservative aggregation fine → coarse -------------------------
+    # Fine cell i spans [e_{i-1}, e_i] with edges at node midpoints (patch
+    # ends at the patch boundary nodes). Coarse cell j spans
+    # [x_j − dxf[j−1]/2, x_j + dxf[j]/2]. pickup is kg/m² (per bed area), so
+    # the conservative restriction is the overlap-length-weighted mean:
+    #   agg[j,k] = Σ_i pickup_fine[i,k] · overlap(i,j) / dxc[j]
+    agg = ws.agg
+    n_rows = j1 - 1 - j0
+    fill!(view(agg, 1:max(n_rows, 1), :), 0.0)
+    tol = 1e-9 * max(state.dxf[j0], 1.0)
+    @inbounds begin
+        ifine = 1
+        for (row, j) in enumerate((j0 + 1):(j1 - 1))
+            cl = state.xb[j] - 0.5 * state.dxf[j - 1]
+            cr = state.xb[j] + 0.5 * state.dxf[j]
+            while ifine <= n_fine
+                el = ifine == 1      ? ps.xb[1]      : 0.5 * (ps.xb[ifine - 1] + ps.xb[ifine])
+                er = ifine == n_fine ? ps.xb[n_fine] : 0.5 * (ps.xb[ifine] + ps.xb[ifine + 1])
+                ov = min(er, cr) - max(el, cl)
+                if ov > 0.0
+                    for k in 1:nf
+                        agg[row, k] += ov * ps.pickup_fractions[ifine, k]
+                    end
+                end
+                # Fine cell extends past this coarse cell's right edge →
+                # it also feeds the next coarse cell; don't consume it yet.
+                er >= cr - tol && break
+                ifine += 1
+            end
+            inv_dxc = 1.0 / state.dxc[j]
+            for k in 1:nf
+                agg[row, k] *= inv_dxc
+            end
+        end
+    end
+
+    # ---- 7. Blend into the coarse raw pickup (2-cell edge taper) ----------
+    @inbounds for (row, j) in enumerate((j0 + 1):(j1 - 1))
+        dmin = min(j - j0, j1 - j)
+        w = dmin >= 3 ? 1.0 : dmin / 3.0
+        for k in 1:nf
+            state.pickup_fractions[j, k] =
+                (1.0 - w) * state.pickup_fractions[j, k] + w * agg[row, k]
+        end
+    end
+
+    ws.n_applied += 1
+    return nothing
+end

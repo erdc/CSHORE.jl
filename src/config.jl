@@ -541,6 +541,38 @@ end
 const OvertoppingConfig = SwashConfig
 
 """
+    SwashPatchConfig
+
+Dynamic nested swash patch: each morphodynamic sub-step, the wave march,
+swash (wet/dry) hydrodynamics, and sediment pickup are RE-COMPUTED on a
+temporary fine local grid that follows the wet/dry boundary (`state.jr`).
+The morphology (Exner bed update, pickup smoothing, hardbottom
+redistribution, thermal, diffusion) stays on the main computational grid;
+only the raw per-fraction pickup inside the patch is replaced by the
+conservatively-aggregated fine-grid pickup (with a 2-coarse-cell blend
+taper at the patch edges to avoid seams).
+
+Fields:
+- `refine_factor` : fine dx = local coarse face spacing / refine_factor.
+- `n_before`      : coarse cells seaward of `jr` included in the patch.
+- `n_after`       : coarse cells landward of `jr` included in the patch.
+
+Scope guards (enforced in `validate`): the patch reuses the production
+`transform_waves!` / `wetdry!` / `sedtra!` / `compute_timestep!` kernels on
+a patch-local state, which is only wired up for the shore-normal
+(`iangle=0`), impermeable (`iperm=0`, `infilt=0`), wave-only
+(`iwcint=0`, `itide=0`, `icurrent=0`) configuration without vegetation,
+infragravity coupling, or groundwater. Attach via
+`build_config(swash_patch=SwashPatchConfig(...))` or a TOML
+`[swash_patch]` section.
+"""
+Base.@kwdef struct SwashPatchConfig
+    refine_factor::Int = 10        # fine dx = local coarse dx / factor
+    n_before::Int = 20             # coarse cells seaward of jr in patch
+    n_after::Int  = 10             # coarse cells landward of jr in patch
+end
+
+"""
     GroundwaterConfig
 
 Configuration for the coupled beach groundwater and surface-moisture model.
@@ -1693,6 +1725,7 @@ Base.@kwdef struct CshoreConfig
     groundwater::Union{Nothing, GroundwaterConfig} = nothing  # beach aquifer + surface moisture
     swash::SwashConfig = SwashConfig()
     face_reflect::Union{Nothing, FaceReflectConfig} = nothing  # reflection at steep faces
+    swash_patch::Union{Nothing, SwashPatchConfig} = nothing    # dynamic nested swash patch
     thermal::Union{Nothing, ThermalConfig} = nothing
     thermal_bc::Union{Nothing, ThermalBoundaryTimeSeries} = nothing
     snow::Union{Nothing, SnowConfig} = nothing
@@ -1894,6 +1927,46 @@ function validate(c::CshoreConfig)
     end
     c.options.iline == size(c.bathymetry.xbinp, 2) ||
         throw(ArgumentError("iline mismatch with bathymetry.xbinp columns"))
+
+    # ── Dynamic nested swash patch — scope guards ──────────────────────────
+    # The patch re-runs the production wave-march / wetdry / sedtra kernels
+    # on a patch-local mini-state. Only the shore-normal, impermeable,
+    # wave-only configuration has been wired up and validated; anything
+    # outside that scope errors here rather than silently running wrong
+    # physics on the patch.
+    if c.swash_patch !== nothing
+        sp = c.swash_patch
+        sp.refine_factor >= 1 || throw(ArgumentError(
+            "swash_patch.refine_factor must be ≥ 1 (got $(sp.refine_factor))"))
+        sp.n_before >= 4 || throw(ArgumentError(
+            "swash_patch.n_before must be ≥ 4 (got $(sp.n_before)) — the patch " *
+            "wave march needs spin-up room seaward of jr"))
+        sp.n_after >= 1 || throw(ArgumentError(
+            "swash_patch.n_after must be ≥ 1 (got $(sp.n_after))"))
+        c.options.iprofl == 1 || throw(ArgumentError(
+            "swash_patch requires iprofl=1 (morphodynamic run)"))
+        c.options.iline == 1 || throw(ArgumentError(
+            "swash_patch supports a single cross-shore line only (iline=1)"))
+        for (flag, val) in (("iangle", c.options.iangle),
+                            ("iperm", c.options.iperm),
+                            ("infilt", c.options.infilt),
+                            ("iwcint", c.options.iwcint),
+                            ("itide", c.options.itide),
+                            ("icurrent", c.options.icurrent),
+                            ("iveg", c.options.iveg),
+                            ("iclay", c.options.iclay))
+            val == 0 || throw(ArgumentError(
+                "swash_patch is not supported with $flag=$val — only the " *
+                "shore-normal impermeable wave-only configuration is wired up"))
+        end
+        c.ig === nothing || throw(ArgumentError(
+            "swash_patch is not supported with an IgConfig (infragravity " *
+            "coupling is not re-computed on the patch)"))
+        c.groundwater === nothing || throw(ArgumentError(
+            "swash_patch is not supported with a GroundwaterConfig"))
+        c.vegetation === nothing || throw(ArgumentError(
+            "swash_patch is not supported with a VegetationInput"))
+    end
 
     c.options.iover in (0, 1) || throw(ArgumentError(
         "iover must be 0 or 1 (got $(c.options.iover))"))

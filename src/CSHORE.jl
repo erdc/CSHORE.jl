@@ -88,6 +88,10 @@ include("io/read_config.jl")          # read_config — format-dispatched single
 # Top-level driver (must come after io/netcdf.jl so it can use open_netcdf)
 include("driver.jl")
 
+# Dynamic nested swash patch (must come after driver.jl — reuses
+# transform_waves!, wetdry!, sedtra!, compute_timestep!, _locate_crest!)
+include("hydrodynamics/swash_patch.jl")
+
 # BMI bindings (must come after driver.jl — needs step_bc_window!)
 include("bmi.jl")
 
@@ -120,6 +124,7 @@ export CshoreConfig, CshoreState
 export OptionFlags, GridConfig, SedimentConfig, MultifractionConfig
 export BoundaryTimeSeries, BathyInput
 export VegetationInput, SwashConfig, OvertoppingConfig, DiffusionConfig, FaceReflectConfig
+export SwashPatchConfig
 export DikeErosionInput, ClayInput, TidalInput, CurrentInput
 export AeolianConfig, AeolianVegetationModel, ContourVegetation, DensityVegetation
 export IgConfig, compute_ig_field!

@@ -172,7 +172,11 @@ function sedtra!(state::CshoreState, config::CshoreConfig, l::Int;
     # grids) by falling back to a physical 2 m decay length so that the
     # Int conversion never overflows.
     decayl = min(state.xb[state.jswl[l]] / 4.0, 2.0 * state.wt[1] * state.cp[1])
-    jdecay = if !is_telescoping(config.grid)
+    jdecay = if state.jdecay_override > 0
+        # Swash-patch mode: node 1 is a mid-profile BC node, not the offshore
+        # boundary — keep real transport gradients (no decay padding).
+        state.jdecay_override
+    elseif !is_telescoping(config.grid)
         # Legacy uniform semantics (bit-identity)
         max(1, round(Int, (isfinite(decayl) ? decayl : 2.0) / config.grid.dx))
     else

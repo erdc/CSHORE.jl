@@ -329,6 +329,18 @@ mutable struct CshoreState
     # spacing-aware consumers reproduce legacy arithmetic bit-for-bit.
     dxf::Vector{Float64}
     dxc::Vector{Float64}
+
+    # ----- Dynamic nested swash patch (SwashPatchConfig) -----
+    # jdecay_override > 0 forces sedtra!/compute_timestep! to use this node
+    # index as the seaward decay-padding limit instead of deriving it from
+    # xb[jswl] / wave-decay length. Set to 1 on patch-local states so the
+    # patch (whose node 1 is a mid-profile BC node, not the offshore
+    # boundary) keeps its real transport gradients. 0 = legacy behavior.
+    jdecay_override::Int
+    # Lazily-built patch workspace (::SwashPatchWorkspace). `Any`-typed to
+    # avoid an include-order cycle; `nothing` when the patch is off or not
+    # yet built. Patch-local states keep this at `nothing` (no recursion).
+    swash_patch_ws::Any
 end
 
 """
@@ -519,6 +531,10 @@ function initialize_state(config::CshoreConfig)
         # apply_initial_bathymetry! overwrites these when dx_fine > 0.
         fill(config.grid.dx, nn),   # dxf
         fill(config.grid.dx, nn),   # dxc
+
+        # Dynamic nested swash patch
+        0,                          # jdecay_override (0 = legacy)
+        nothing,                    # swash_patch_ws (built lazily)
     )
 
     # Precompute per-fraction grain quantities.

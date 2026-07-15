@@ -733,7 +733,9 @@ qwx, qwy, sxxsta, efsta, sxysta, gbx, gf, tbxsta, dfsta, rq, wsetup, plus
 the lwave / dbreak / porous / veg dissipation kernels.
 """
 function _transform_waves_seaward_bc!(state::CshoreState, config::CshoreConfig,
-                                      wave::WaveParams, l::Int)
+                                      wave::WaveParams, l::Int;
+                                      hold_bc_setup::Bool=false,
+                                      rq_bc::Float64=0.0)
     eps1   = config.eps1
     iangle = config.options.iangle
     iveg   = config.options.iveg
@@ -796,17 +798,23 @@ function _transform_waves_seaward_bc!(state::CshoreState, config::CshoreConfig,
         veg_dissipation!(state, config, 1, l)
     end
 
-    # Roller BC: zero at seaward boundary
+    # Roller BC: zero at seaward boundary (or an imposed roller flux when a
+    # swash-patch caller provides the coarse-grid value at the patch start).
     if iroll == 1
-        state.rq[1] = 0.0
-        state.sxxsta[1] += state.rx[1] * state.rq[1]   # = 0, for consistency
+        state.rq[1] = rq_bc
+        state.sxxsta[1] += state.rx[1] * state.rq[1]   # = 0 unless rq_bc ≠ 0
     end
 
     # Seaward setup from radiation-stress momentum balance:
     # η = Sxx / (ρ g h). Replaces the default zero BC so the boundary is
     # self-consistent with the nearshore momentum balance landward.
-    h_1 = state.h[1]
-    state.wsetup[1] = h_1 > eps1 ? state.sxxsta[1] / (GRAV * h_1) : 0.0
+    # `hold_bc_setup=true` (swash-patch mode) keeps the caller-imposed
+    # wsetup[1] — the patch inherits the coarse-grid setup at its seaward
+    # node instead of re-deriving a boundary-local value.
+    if !hold_bc_setup
+        h_1 = state.h[1]
+        state.wsetup[1] = h_1 > eps1 ? state.sxxsta[1] / (GRAV * h_1) : 0.0
+    end
 
     # Wave-current interaction: cross-shore water flux at j=1, QDISP = UMEAN·H.
     if iwcint == 1
@@ -841,7 +849,9 @@ Boundary condition: at J=1, `HRMS = hrms0`, `WSETUP = 0`.
 Termination: either J reaches JMAX-1 or the water depth drops below EPS1.
 """
 function transform_waves!(state::CshoreState, config::CshoreConfig,
-                          wave::WaveParams, l::Int)
+                          wave::WaveParams, l::Int;
+                          hold_bc_setup::Bool=false,
+                          rq_bc::Float64=0.0)
     eps1   = config.eps1
     eps2   = config.eps2
     maxite = config.maxite
@@ -868,7 +878,9 @@ function transform_waves!(state::CshoreState, config::CshoreConfig,
     # J=1 boundary: set hrms/sigma/h/sigsta, lwave, friction, dbreak, porous,
     # veg, roller, setup, qwx. Returns false if the seaward node is dry, in
     # which case the entire landward march is skipped.
-    _transform_waves_seaward_bc!(state, config, wave, l) || return state
+    _transform_waves_seaward_bc!(state, config, wave, l;
+                                 hold_bc_setup=hold_bc_setup, rq_bc=rq_bc) ||
+        return state
 
     # ---- Landward march J = 1, 2, ... -----------------------------------
     jdum = state.jmax[l]

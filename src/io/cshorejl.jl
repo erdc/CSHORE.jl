@@ -144,6 +144,12 @@ function read_cshorejl(path::AbstractString)
         FaceReflectConfig(; _overlay_struct_kwargs(FaceReflectConfig, fr_d;
                               reserved=["active"])...) : nothing
 
+    # ── [swash_patch] — dynamic nested swash patch ──────────────────────────
+    sp_d = get(d, "swash_patch", nothing)
+    swash_patch = sp_d !== nothing && get(sp_d, "active", true) ?
+        SwashPatchConfig(; _overlay_struct_kwargs(SwashPatchConfig, sp_d;
+                              reserved=["active"])...) : nothing
+
     # ── [swash] — swash-zone extras ─────────────────────────────────────────
     swash_d = get(d, "swash", Dict())
     swash_taper_h = Float64(get(swash_d, "taper_h", get(d, "swash_taper_h", 0.0)))
@@ -198,6 +204,7 @@ function read_cshorejl(path::AbstractString)
         current=current,
         rcrest=Float64(rcrest),
         face_reflect=face_reflect,
+        swash_patch=swash_patch,
         swash_taper_h=swash_taper_h,
         gamma=gamma_val, gamma_method=gamma_method,
         gamma_a=gamma_a, gamma_b=gamma_b,

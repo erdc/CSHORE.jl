@@ -50,7 +50,9 @@ The driver must call `_apply_supply_factor!` after `sedtra!` and before
 this function, and set `state.supply_factor_applied = true`.
 """
 function compute_timestep!(state::CshoreState, config::CshoreConfig, l::Int,
-                            t_window_end::Float64)
+                            t_window_end::Float64;
+                            delt_override::Union{Nothing,Float64}=nothing,
+                            raw_pickup_only::Bool=false)
     state.supply_factor_applied ||
         error("supply factor was not applied before compute_timestep!. " *
               "The driver must set state.supply_factor_applied = true after sedtra!. " *
@@ -74,7 +76,8 @@ function compute_timestep!(state::CshoreState, config::CshoreConfig, l::Int,
     # ---- Bed phase velocity CB -------------------------------------------
     cb = state.exner_ws.cb; fill!(cb, 0.0)
     cbmax = 0.004
-    @inbounds for j in 1:jmax_l
+    @inbounds if delt_override === nothing
+    for j in 1:jmax_l
         dzbmax = 0.1 * dxc[j]     # local cell width (== 0.1*dx uniform, exact)
         if j == 1
             delq    = q[2] - q[1]
@@ -92,17 +95,28 @@ function compute_timestep!(state::CshoreState, config::CshoreConfig, l::Int,
             cbmax = dumc
         end
     end
+    end # delt_override === nothing
 
     # ---- Adaptive dt --------------------------------------------------------
     # CFL uses the minimum face spacing over the domain (conservative on
     # telescoping grids; == dx exactly on uniform grids).
-    delt = minimum(view(dxf, 1:max(jmax_l - 1, 1))) / cbmax
-    iend = false
-    if state.time + delt ≥ t_window_end
-        delt = t_window_end - state.time
-        iend = true
+    # A swash-patch caller supplies the coarse-grid delt via `delt_override`
+    # so the fine-grid pickup uses the SAME sub-step as the coarse Exner
+    # update it replaces (the patch never controls the time stepping).
+    local delt::Float64
+    local iend::Bool
+    if delt_override === nothing
+        delt = minimum(view(dxf, 1:max(jmax_l - 1, 1))) / cbmax
+        iend = false
+        if state.time + delt ≥ t_window_end
+            delt = t_window_end - state.time
+            iend = true
+        end
+        state.delt = delt
+    else
+        delt = delt_override
+        iend = false
     end
-    state.delt = delt
 
     # ==================================================================
     # Face-centered finite-volume Exner update.
@@ -168,7 +182,11 @@ function compute_timestep!(state::CshoreState, config::CshoreConfig, l::Int,
         # Guard against NaN/Inf in cp[1] on fine grids (see transport.jl).
         # Length -> node-count conversion: legacy round() semantics on uniform
         # grids (bit-identity); coordinate lookup on telescoping grids.
-        jdecay = if uniform
+        jdecay = if state.jdecay_override > 0
+            # Swash-patch mode: no seaward decay padding (node 1 is a
+            # mid-profile BC node, not the offshore boundary).
+            state.jdecay_override
+        elseif uniform
             max(1, round(Int, (isfinite(decayl_m) ? decayl_m : 2.0) / dx))
         else
             dl = isfinite(decayl_m) ? decayl_m : 2.0
@@ -449,6 +467,25 @@ function compute_timestep!(state::CshoreState, config::CshoreConfig, l::Int,
 
         # (Reflection-at-steep-faces scaling now applied to q_face upstream,
         #  before Step 2 — mass-conservative by construction.)
+
+        # --- Swash-patch early exit / hook --------------------------------
+        # raw_pickup_only=true (patch-local call): the fine-grid pickup is
+        # complete after the raw divergence — the smoothing / ADJUST /
+        # hardbottom-redistribute machinery runs exactly once, on the COARSE
+        # grid, after the patch pickup has been blended in.
+        if raw_pickup_only
+            state.supply_factor_applied = false
+            return ExnerStepResult(delt=delt, iend=iend)
+        end
+        # Coarse-grid call with an active swash patch: re-compute the wave
+        # march + wetdry + sedtra on a fine local grid around state.jr and
+        # replace the raw pickup inside the patch interior (conservative
+        # aggregation, 2-cell blend taper). Everything downstream (Step 3b
+        # smoothing, ADJUST, hardbottom redistribute, Exner/thermal/
+        # diffusion) is unchanged and runs on the coarse grid.
+        if config.swash_patch !== nothing
+            _apply_swash_patch_pickup!(state, config, l, delt)
+        end
 
         # --- Step 3b: Smooth pickup field --------------------------------
         # 1-2-1 passes on the pickup field kill the 2Δx mode that the
