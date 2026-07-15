@@ -172,6 +172,61 @@ function _reset_patch_arrays!(ps::CshoreState, n::Int)
 end
 
 """
+    _aggregate_patch_pickup!(agg, xf, pickup_fine, n_fine, xc, dxfc, dxcc,
+                             j0, j1, nf)
+
+Conservative restriction of the fine-grid per-fraction pickup (kg/m², a
+per-bed-area density) onto the coarse cells `j0+1 … j1−1`:
+
+    agg[row, k] = Σ_i pickup_fine[i, k] · overlap(fine cell i, coarse cell j)
+                  / dxcc[j]
+
+Fine cell i spans the node-midpoint interval [e_{i−1}, e_i] (clipped to the
+patch boundary nodes at the ends); coarse cell j spans
+[xc[j] − dxfc[j−1]/2, xc[j] + dxfc[j]/2]. The overlap weights make the
+restriction exactly conservative: Σ_j agg[j,k]·dxcc[j] equals the fine-grid
+mass Σ_i pickup_fine[i,k]·(fine cell width clipped to the coarse window).
+"""
+function _aggregate_patch_pickup!(agg::Matrix{Float64},
+                                  xf::Vector{Float64},
+                                  pickup_fine::AbstractMatrix{Float64},
+                                  n_fine::Int,
+                                  xc::Vector{Float64},
+                                  dxfc::Vector{Float64},
+                                  dxcc::Vector{Float64},
+                                  j0::Int, j1::Int, nf::Int)
+    n_rows = j1 - 1 - j0
+    fill!(view(agg, 1:max(n_rows, 1), :), 0.0)
+    tol = 1e-9 * max(dxfc[j0], 1.0)
+    @inbounds begin
+        ifine = 1
+        for (row, j) in enumerate((j0 + 1):(j1 - 1))
+            cl = xc[j] - 0.5 * dxfc[j - 1]
+            cr = xc[j] + 0.5 * dxfc[j]
+            while ifine <= n_fine
+                el = ifine == 1      ? xf[1]      : 0.5 * (xf[ifine - 1] + xf[ifine])
+                er = ifine == n_fine ? xf[n_fine] : 0.5 * (xf[ifine] + xf[ifine + 1])
+                ov = min(er, cr) - max(el, cl)
+                if ov > 0.0
+                    for k in 1:nf
+                        agg[row, k] += ov * pickup_fine[ifine, k]
+                    end
+                end
+                # Fine cell extends past this coarse cell's right edge →
+                # it also feeds the next coarse cell; don't consume it yet.
+                er >= cr - tol && break
+                ifine += 1
+            end
+            inv_dxc = 1.0 / dxcc[j]
+            for k in 1:nf
+                agg[row, k] *= inv_dxc
+            end
+        end
+    end
+    return agg
+end
+
+"""
     _apply_swash_patch_pickup!(state, config, l, delt) -> Nothing
 
 Coarse-grid hook (called from `compute_timestep!` between the raw
@@ -321,34 +376,8 @@ function _apply_swash_patch_pickup!(state::CshoreState, config::CshoreConfig,
     # the conservative restriction is the overlap-length-weighted mean:
     #   agg[j,k] = Σ_i pickup_fine[i,k] · overlap(i,j) / dxc[j]
     agg = ws.agg
-    n_rows = j1 - 1 - j0
-    fill!(view(agg, 1:max(n_rows, 1), :), 0.0)
-    tol = 1e-9 * max(state.dxf[j0], 1.0)
-    @inbounds begin
-        ifine = 1
-        for (row, j) in enumerate((j0 + 1):(j1 - 1))
-            cl = state.xb[j] - 0.5 * state.dxf[j - 1]
-            cr = state.xb[j] + 0.5 * state.dxf[j]
-            while ifine <= n_fine
-                el = ifine == 1      ? ps.xb[1]      : 0.5 * (ps.xb[ifine - 1] + ps.xb[ifine])
-                er = ifine == n_fine ? ps.xb[n_fine] : 0.5 * (ps.xb[ifine] + ps.xb[ifine + 1])
-                ov = min(er, cr) - max(el, cl)
-                if ov > 0.0
-                    for k in 1:nf
-                        agg[row, k] += ov * ps.pickup_fractions[ifine, k]
-                    end
-                end
-                # Fine cell extends past this coarse cell's right edge →
-                # it also feeds the next coarse cell; don't consume it yet.
-                er >= cr - tol && break
-                ifine += 1
-            end
-            inv_dxc = 1.0 / state.dxc[j]
-            for k in 1:nf
-                agg[row, k] *= inv_dxc
-            end
-        end
-    end
+    _aggregate_patch_pickup!(agg, ps.xb, ps.pickup_fractions, n_fine,
+                             state.xb, state.dxf, state.dxc, j0, j1, nf)
 
     # ---- 7. Blend into the coarse raw pickup (2-cell edge taper) ----------
     @inbounds for (row, j) in enumerate((j0 + 1):(j1 - 1))
