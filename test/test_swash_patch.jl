@@ -39,7 +39,7 @@
         @test_throws ArgumentError CSHORE.validate(
             bluff_config(SwashPatchConfig(refine_factor=0)))
         @test_throws ArgumentError CSHORE.validate(
-            bluff_config(SwashPatchConfig(n_before=2)))
+            bluff_config(SwashPatchConfig(n_before=6)))
     end
 
     @testset "TOML [swash_patch] section" begin

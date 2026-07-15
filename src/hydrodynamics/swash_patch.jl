@@ -73,6 +73,11 @@ DELIBERATE APPROXIMATIONS (documented per the design brief):
 Reusable patch-local resources, built lazily on the first sub-step with an
 active `SwashPatchConfig` and cached on `state.swash_patch_ws`.
 """
+# Coarse cells of seaward spin-up margin: the patch march needs this many
+# cells before its solution is trusted for pickup replacement (BC-transfer
+# seam + endpoint-pinned smoothing at the patch's node 1).
+const SWASH_PATCH_SPINUP = 5
+
 mutable struct SwashPatchWorkspace
     config::CshoreConfig     # patch-local config (swash_patch=nothing)
     state::CshoreState       # patch-local state, nn = max fine nodes
@@ -249,7 +254,8 @@ function _apply_swash_patch_pickup!(state::CshoreState, config::CshoreConfig,
     j1 = min(jmax_l - 1, jr + sp.n_after)
 
     ws = _get_patch_workspace!(state, config)
-    if jr < 3 || (j1 - j0) < 3 || state.h[j0] <= config.eps1
+    if jr < 3 || (j1 - (j0 + SWASH_PATCH_SPINUP)) < 2 ||
+       state.h[j0] <= config.eps1
         ws.n_skipped += 1
         return nothing
     end
@@ -331,14 +337,35 @@ function _apply_swash_patch_pickup!(state::CshoreState, config::CshoreConfig,
     ps.time    = state.time
     ps.qwx = 0.0; ps.qwy = 0.0
 
-    _locate_crest!(ps, pc, 1)
+    # Crest node: MAP the coarse crest (which honors config.swash.rcrest /
+    # the global-profile auto-detect) into patch indices rather than
+    # re-detecting inside the patch — a patch-local "crest" on a bumpy
+    # bluff top would flip wetdry!'s upslope/downslope logic relative to
+    # the coarse solution. When the coarse crest lies landward of the
+    # patch, every patch node is pre-crest (jcrest → last patch node);
+    # seaward of the patch (unusual) → first node.
+    jc = state.jcrest[l]
+    ps.jcrest[1] = jc >= j1 ? n_fine :
+                   jc <= j0 ? 1      : (jc - j0) * R + 1
     compute_bed_slope!(ps, pc, 1)
+    # Endpoint slopes: compute_bed_slope! uses one-sided differences at the
+    # patch boundary nodes, but those nodes are mid-profile on the coarse
+    # grid (central differences there). Impose the coarse values so the
+    # dbreak! steep-slope factor and the sedtra! slope corrections at the
+    # patch edges match the coarse solution (removes a march-carried
+    # offset that otherwise propagates through the whole patch).
+    ps.bslope[1, 1]      = state.bslope[j0, l]
+    ps.bslope[n_fine, 1] = state.bslope[j1, l]
     _update_hp_from_hardbottom!(ps, 1)
 
     # ---- 3. Seaward BC from the coarse solution at node j0 ----------------
     # hrms / wsetup (held through the march) / roller flux; tp & swl are the
     # BC-window values. umean/ustd at the BC node are re-derived by the
     # march from these (diagnostic functions of hrms/h/cp).
+    # NB: transfer the PRE-ismooth march quantities (wsetup, hrms) — the
+    # coarse node-to-node march recursion propagates the unsmoothed fields
+    # (the ismooth 1-2-1 pass is applied only after the march completes),
+    # so these reproduce the coarse march from j0 landward most faithfully.
     ps.wsetup[1] = state.wsetup[j0]
     ps.hrms[1]   = max(state.hrms[j0], 1e-5)
     patch_wave = WaveParams(; tp=wave.tp, hrms0=ps.hrms[1], angle=wave.angle,
@@ -379,13 +406,48 @@ function _apply_swash_patch_pickup!(state::CshoreState, config::CshoreConfig,
     _aggregate_patch_pickup!(agg, ps.xb, ps.pickup_fractions, n_fine,
                              state.xb, state.dxf, state.dxc, j0, j1, nf)
 
-    # ---- 7. Blend into the coarse raw pickup (2-cell edge taper) ----------
+    if get(ENV, "CSHORE_SWASH_PATCH_DEBUG", "0") == "1"
+        js_d = j0 + SWASH_PATCH_SPINUP
+        worst = 0.0; jworst = 0; cw = 0.0; aw = 0.0
+        for (row, j) in enumerate((j0 + 1):(j1 - 1))
+            min(j - js_d, j1 - j) > 0 || continue   # only blended cells
+            for k in 1:nf
+                d = abs(agg[row, k] - state.pickup_fractions[j, k])
+                if d > worst
+                    worst = d; jworst = j
+                    cw = state.pickup_fractions[j, k]; aw = agg[row, k]
+                end
+            end
+        end
+        worst > 1e-12 && @info "swash_patch debug" time=state.time jr j0 j1 jwd_p=ps.jwd jdry_p=ps.jdry jworst offset=jworst-jr coarse=cw agg=aw
+    end
+
+    # ---- 7. Blend into the coarse raw pickup ------------------------------
+    # 2-cell linear taper at both edges of the replacement window, plus a
+    # seaward SPIN-UP MARGIN: the first few patch cells carry the BC-
+    # transfer / smoothing-boundary seam (one-sided bslope at the patch's
+    # node 1, endpoint-pinned 1-2-1 smoothing), so the coarse pickup is
+    # kept there and the fine pickup only blends in landward of
+    # j0 + SWASH_PATCH_SPINUP.
+    if get(ENV, "CSHORE_SWASH_PATCH_NOBLEND", "0") == "1"
+        ws.n_applied += 1
+        return nothing
+    end
+    js = j0 + SWASH_PATCH_SPINUP
     @inbounds for (row, j) in enumerate((j0 + 1):(j1 - 1))
-        dmin = min(j - j0, j1 - j)
-        w = dmin >= 3 ? 1.0 : dmin / 3.0
+        dmin = min(j - js, j1 - j)
+        w = dmin >= 3 ? 1.0 : (dmin <= 0 ? 0.0 : dmin / 3.0)
+        w == 0.0 && continue
         for k in 1:nf
-            state.pickup_fractions[j, k] =
-                (1.0 - w) * state.pickup_fractions[j, k] + w * agg[row, k]
+            c = state.pickup_fractions[j, k]
+            a = agg[row, k]
+            # Round-off snap: when the fine-grid value agrees with the
+            # coarse one below numerical significance (refine_factor=1, or
+            # locally-converged patches), keep the coarse value bit-exact —
+            # ulp-level blend perturbations are otherwise amplified by the
+            # chaotic morphodynamic feedback over long runs.
+            abs(a - c) <= 1e-8 * abs(c) + 1e-12 && continue
+            state.pickup_fractions[j, k] = (1.0 - w) * c + w * a
         end
     end
 

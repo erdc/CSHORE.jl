@@ -1938,9 +1938,10 @@ function validate(c::CshoreConfig)
         sp = c.swash_patch
         sp.refine_factor >= 1 || throw(ArgumentError(
             "swash_patch.refine_factor must be ≥ 1 (got $(sp.refine_factor))"))
-        sp.n_before >= 4 || throw(ArgumentError(
-            "swash_patch.n_before must be ≥ 4 (got $(sp.n_before)) — the patch " *
-            "wave march needs spin-up room seaward of jr"))
+        sp.n_before >= 8 || throw(ArgumentError(
+            "swash_patch.n_before must be ≥ 8 (got $(sp.n_before)) — the patch " *
+            "wave march needs spin-up room seaward of jr (the first " *
+            "SWASH_PATCH_SPINUP=5 patch cells are never blended in)"))
         sp.n_after >= 1 || throw(ArgumentError(
             "swash_patch.n_after must be ≥ 1 (got $(sp.n_after))"))
         c.options.iprofl == 1 || throw(ArgumentError(
