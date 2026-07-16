@@ -719,6 +719,7 @@ function build_config(; dx::Float64, bathymetry_x::Vector{Float64},
                        swash_taper_h::Float64=0.0,
                        min_substep_s::Float64=0.0,
                        avalanche_per_window::Bool=false,
+                       scour_floor_z::Float64=-Inf,
                        face_reflect::Union{Nothing,FaceReflectConfig}=nothing,
                        swash_patch::Union{Nothing,SwashPatchConfig}=nothing,
                        diffusion::Union{Nothing,DiffusionConfig}=nothing,
@@ -781,6 +782,36 @@ function build_config(; dx::Float64, bathymetry_x::Vector{Float64},
         porous = PorousInput(bathymetry_x, porous_z;
                              porosity=porosity, stone_diameter=stone_diameter)
     end
+
+    # Mode-independent substrate floor (scour_floor_z): an absolute elevation
+    # below which the bed may not erode, working IDENTICALLY with thermal on
+    # or off. Implemented through the structural hardbottom (zb_hard_init):
+    # the thermal path max()es against it; the no-thermal path enforces it
+    # via the standard isedav hardbottom machinery. This makes thermal a
+    # clean toggle — without it, a no-thermal run with the pickup smoother
+    # disabled has NO erosion bound (measured: −41,000 m³/m in one year).
+    if isfinite(scour_floor_z)
+        floor_vec = [min(scour_floor_z, zb) for zb in bathymetry_z]
+        hardbottom_z = hardbottom_z === nothing ? floor_vec :
+                       max.(hardbottom_z, floor_vec)
+        if options.isedav == 0
+            @warn "scour_floor_z set with isedav=0 — auto-setting isedav=-1 " *
+                  "so the hardbottom floor is enforced" maxlog=1
+            options = OptionFlags(; (f => getfield(options, f)
+                for f in fieldnames(OptionFlags) if f != :isedav)..., isedav=-1)
+        end
+    end
+
+    # Stability contract: with no substrate bound (no thermal, no hardbottom)
+    # and the pickup smoother disabled, erosion is UNBOUNDED at steep faces.
+    if thermal === nothing && hardbottom_z === nothing &&
+       options.isedav == 0 && !multifraction.pickup_smoother
+        @warn "No substrate bound (thermal off, no hardbottom_z/scour_floor_z) " *
+              "and pickup_smoother=false: erosion is unbounded and WILL run away " *
+              "at steep profiles. Set scour_floor_z, provide hardbottom_z, enable " *
+              "thermal, or enable the pickup smoother." maxlog=1
+    end
+
 
     nl = options.iline
     # Pack into the (max_nbinp, iline) matrices — for nl=1 just a single column.
