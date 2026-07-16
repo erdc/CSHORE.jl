@@ -468,6 +468,17 @@ function compute_timestep!(state::CshoreState, config::CshoreConfig, l::Int,
         # (Reflection-at-steep-faces scaling now applied to q_face upstream,
         #  before Step 2 — mass-conservative by construction.)
 
+
+        # Mass-ledger stage probes (CSHORE_MASS_LEDGER=1): Σpickup·dxc/mpm at
+        # each pipeline stage, to localize non-conservation.
+        _pk_vol() = begin
+            s = 0.0
+            @inbounds for j in 1:jmax_l, k in 1:nf
+                s -= state.pickup_fractions[j, k] * state.dxc[j]
+            end
+            s / mass_per_m
+        end
+        _ledger_on() && _ledger_add!("pk_raw", _pk_vol())
         # --- Swash-patch early exit / hook --------------------------------
         # raw_pickup_only=true (patch-local call): the fine-grid pickup is
         # complete after the raw divergence — the smoothing / ADJUST /
@@ -483,10 +494,13 @@ function compute_timestep!(state::CshoreState, config::CshoreConfig, l::Int,
         # aggregation, 2-cell blend taper). Everything downstream (Step 3b
         # smoothing, ADJUST, hardbottom redistribute, Exner/thermal/
         # diffusion) is unchanged and runs on the coarse grid.
+        _prev_pk = _ledger_on() ? _pk_vol() : 0.0
         if config.swash_patch !== nothing
             _apply_swash_patch_pickup!(state, config, l, delt)
         end
 
+        _ledger_on() && _ledger_add!("pk_after_patch", _pk_vol() - _prev_pk)
+        _prev_pk = _ledger_on() ? _pk_vol() : 0.0
         # --- Step 3b: Smooth pickup field --------------------------------
         # 1-2-1 passes on the pickup field kill the 2Δx mode that the
         # divergence stencil can re-introduce after the face-flux
@@ -654,6 +668,8 @@ function compute_timestep!(state::CshoreState, config::CshoreConfig, l::Int,
             end
         end
 
+        _ledger_on() && _ledger_add!("pk_after_smooth", _pk_vol() - _prev_pk)
+        _prev_pk = _ledger_on() ? _pk_vol() : 0.0
         # --- Step 4: Zero-mean ADJUST over nonzero-pickup cells ----------
         # Enforces Σ pickup = 0 by subtracting the per-fraction mean
         # from cells whose pickup is not identically zero. Zero-pickup
@@ -696,6 +712,8 @@ function compute_timestep!(state::CshoreState, config::CshoreConfig, l::Int,
             end
         end
 
+        _ledger_on() && _ledger_add!("pk_after_adjust", _pk_vol() - _prev_pk)
+        _prev_pk = _ledger_on() ? _pk_vol() : 0.0
         # --- Step 5: Hardbottom-aware redistribution (when isedav != 0) ---
         # The face-flux limiter at Step 2 enforces per-cell hardbottom on
         # the RAW divergence. But the subsequent 1-2-1 smoothing of pickup
@@ -719,18 +737,29 @@ function compute_timestep!(state::CshoreState, config::CshoreConfig, l::Int,
             # as a small profile-wide mass-balance drift over long runs.
             # One more pass of the zero-mean ADJUST (same machinery as
             # Step 4) wipes the residual exactly. Cheap.
+            # MASS CONSERVATION ON NON-UNIFORM GRIDS: like Step 4, this final
+            # wipe must zero Σ(pickup·dxc), not Σ(pickup) — the count-mean
+            # version re-breaks mass across telescoping dx-transitions
+            # (measured: +652 m³/m per 0.75 yr — THE dominant telescoped
+            # leak; it undid the mass-weighted Step 4 one screen up).
             @inbounds for k in 1:nf
                 s2 = 0.0
+                w2 = 0.0
                 cnt2 = 0
                 for j in 2:(jmax_l - 1)
                     if abs(state.pickup_fractions[j, k]) < eps_pk
                         continue
                     end
-                    s2 += state.pickup_fractions[j, k]
+                    if nonuni_adj
+                        s2 += state.pickup_fractions[j, k] * state.dxc[j]
+                        w2 += state.dxc[j]
+                    else
+                        s2 += state.pickup_fractions[j, k]
+                    end
                     cnt2 += 1
                 end
                 if cnt2 >= min_cells_for_adjust && s2 != 0.0
-                    mean2_k = s2 / cnt2
+                    mean2_k = nonuni_adj ? s2 / w2 : s2 / cnt2
                     for j in 2:(jmax_l - 1)
                         if abs(state.pickup_fractions[j, k]) < eps_pk
                             continue
@@ -753,7 +782,8 @@ function compute_timestep!(state::CshoreState, config::CshoreConfig, l::Int,
     # before the next sub-step.
     state.supply_factor_applied = false
 
-    return ExnerStepResult(delt=delt, iend=iend)
+    _ledger_on() && _ledger_add!("pk_final", _pk_vol())
+        return ExnerStepResult(delt=delt, iend=iend)
 end
 
 """

@@ -341,6 +341,11 @@ mutable struct CshoreState
     # avoid an include-order cycle; `nothing` when the patch is off or not
     # yet built. Patch-local states keep this at `nothing` (no recursion).
     swash_patch_ws::Any
+
+    # ----- Clamp carry-over debt (mass-consistency of max_dzb_per_step) -----
+    # dz withheld by the per-step limiter, re-applied in later sub-steps so
+    # zb integrates exactly the pickup mass over time.
+    dzb_debt::Matrix{Float64}
 end
 
 """
@@ -535,6 +540,7 @@ function initialize_state(config::CshoreConfig)
         # Dynamic nested swash patch
         0,                          # jdecay_override (0 = legacy)
         nothing,                    # swash_patch_ws (built lazily)
+        zeros_nn_nl(),              # dzb_debt (clamp carry-over)
     )
 
     # Precompute per-fraction grain quantities.

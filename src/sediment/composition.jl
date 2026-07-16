@@ -591,20 +591,21 @@ function update_bed_composition!(state::CshoreState, config::CshoreConfig,
     # config to disable.
     max_dz = config.max_dzb_per_step
     @inbounds for j in 1:jmax_l
-        dz = dm[j] / mass_per_m
-        if isfinite(max_dz) && max_dz > 0.0 && abs(dz) > max_dz
-            # Clamp dz to ±max_dz and back-propagate the clamp into dm[j]
-            # so the bed_mass bookkeeping stays consistent with zb.
-            dz_clamped = sign(dz) * max_dz
-            dm_adjust = (dz - dz_clamped) * mass_per_m
-            # Push the unrealizable mass back into the deepest layer
-            # uniformly across fractions (keeps total node mass invariant).
-            nf_total = size(state.bed_mass, 3)
-            for k in 1:nf_total
-                state.bed_mass[j, nlayers, k] += dm_adjust * init_frac[k]
-            end
-            dz = dz_clamped
+        # CARRY-OVER DEBT (mass consistency): dz withheld by the limiter is
+        # banked in state.dzb_debt and re-applied in later sub-steps (still
+        # ceiling-limited), so zb integrates exactly the pickup mass over
+        # time. The previous "push mass back into the deepest layer"
+        # bookkeeping double-counted: bed_mass kept the material while zb
+        # never received it — measured as a spurious +22 m³/m (uniform) /
+        # +113 m³/m (telescoped) elevation-volume drift per 0.75 yr, with
+        # positive sign because erosion spikes clamp more often than
+        # deposition (mass-ledger attribution, July 2026).
+        dz_want = dm[j] / mass_per_m + state.dzb_debt[j, l]
+        dz = dz_want
+        if isfinite(max_dz) && max_dz > 0.0 && abs(dz_want) > max_dz
+            dz = sign(dz_want) * max_dz
         end
+        state.dzb_debt[j, l] = dz_want - dz
         state.delzb[j, l] = dz
         state.zb[j, l] += dz
     end

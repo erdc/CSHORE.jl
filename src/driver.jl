@@ -425,31 +425,6 @@ underwater avalanche → optional ICLAY/IVEG hooks. Returns `iend=true` when
 Assumes the hydrodynamic sub-step (wave transform + swash + IG + groundwater)
 has already run for the same `(state, l)`.
 """
-# ── Mass ledger (debug): per-mechanism attribution of Σ zb·dxc changes ──────
-# Enable with ENV["CSHORE_MASS_LEDGER"]="1". After a run, read
-# CSHORE.MASS_LEDGER: per-stage cumulative bed-volume change (m³/m). The
-# "transport_expected" entry is the volume implied by the pickup field
-# (−Σ pickup·dxc·Δt/mass_per_m); "transport" is the actual Δ from
-# update_bed_composition! — their difference is internal non-conservation of
-# the composition/exner step (incl. swash-patch aggregation and layer clamps).
-const MASS_LEDGER = Dict{String,Float64}()
-const _LEDGER_ON = Ref{Int}(-1)
-@inline function _ledger_on()
-    if _LEDGER_ON[] < 0
-        _LEDGER_ON[] = get(ENV, "CSHORE_MASS_LEDGER", "0") == "1" ? 1 : 0
-    end
-    return _LEDGER_ON[] == 1
-end
-@inline function _ledger_vol(state::CshoreState, l::Int)
-    s = 0.0
-    @inbounds for j in 1:state.jmax[l]
-        s += state.zb[j, l] * state.dxc[j]
-    end
-    return s
-end
-_ledger_add!(key::String, dv::Float64) =
-    (MASS_LEDGER[key] = get(MASS_LEDGER, key, 0.0) + dv; nothing)
-
 function _morphodynamic_substep!(state::CshoreState, config::CshoreConfig,
                                  l::Int, t_window_end::Float64;
                                  prov_state::Union{ProvenanceState,Nothing}=nothing,
@@ -496,6 +471,7 @@ function _morphodynamic_substep!(state::CshoreState, config::CshoreConfig,
             exp_dv -= pj * state.dxc[j] / mpm
         end
         _ledger_add!("transport_expected", exp_dv)
+        _ledger_add!("pk_driver", exp_dv)
         v0 = _ledger_vol(state, l)
         update_bed_composition!(state, config, l, result.delt)
         _ledger_add!("transport", _ledger_vol(state, l) - v0)
