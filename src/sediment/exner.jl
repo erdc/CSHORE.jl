@@ -602,10 +602,27 @@ function compute_timestep!(state::CshoreState, config::CshoreConfig, l::Int,
             # Smooth all fractions in lockstep PER PASS so the per-cell
             # hardbottom-aware redistribute (which sees the TOTAL across
             # fractions) can run after each pass.
+            #
+            # MASS CONSERVATION ON NON-UNIFORM GRIDS: pickup is a DENSITY
+            # (kg/m² per sub-step). The 1-2-1 kernel conserves Σ(values),
+            # but the physically conserved quantity is Σ(pickup·dxc). On a
+            # uniform grid these coincide; across telescoping dx-transitions
+            # exchanging density between cells of different widths
+            # creates/destroys sediment (measured: +100…+590 m³/m over
+            # 0.75 yr at dx_fine=1…0.25). Fix: on non-uniform grids the
+            # kernel operates on MASS per cell (pickup·dxc) and converts
+            # back. The uniform path is kept verbatim for bit-identity.
+            nonuni_smooth = is_telescoping(config.grid)
             for pass in 1:n_pickup_smooth
                 @inbounds for k in 1:nf
-                    for j in 1:jmax_l
-                        tmp2[j] = state.pickup_fractions[j, k]
+                    if nonuni_smooth
+                        for j in 1:jmax_l
+                            tmp2[j] = state.pickup_fractions[j, k] * state.dxc[j]
+                        end
+                    else
+                        for j in 1:jmax_l
+                            tmp2[j] = state.pickup_fractions[j, k]
+                        end
                     end
                     for j in 2:(jmax_l - 1)
                         # Skip entirely-no-smooth cells. For partial-w
@@ -614,16 +631,18 @@ function compute_timestep!(state::CshoreState, config::CshoreConfig, l::Int,
                         w[j] > 0.0 || continue
                         # Face-shared kernel weights — guarantees that
                         # the mass cell j sends across its left face
-                        # equals the mass cell j-1 receives. Σ pickup
-                        # is preserved under varying w_j.
+                        # equals the mass cell j-1 receives. Σ is
+                        # preserved under varying w_j.
                         wL = min(w[j], w[j - 1])
                         wR = min(w[j], w[j + 1])
                         # Kernel: (1 − 0.25 wL − 0.25 wR) on self,
                         # 0.25 wL on left, 0.25 wR on right. Sums to 1.
-                        state.pickup_fractions[j, k] =
+                        smoothed =
                             (1.0 - 0.25 * wL - 0.25 * wR) * tmp2[j] +
                             0.25 * wL * tmp2[j - 1] +
                             0.25 * wR * tmp2[j + 1]
+                        state.pickup_fractions[j, k] = nonuni_smooth ?
+                            smoothed / state.dxc[j] : smoothed
                     end
                 end
                 # Catch the residual after each pass.
@@ -641,20 +660,31 @@ function compute_timestep!(state::CshoreState, config::CshoreConfig, l::Int,
         # cells (flat-extrapolated regions) are excluded so the
         # correction doesn't create phantom erosion in physically
         # inactive zones.
+        # On non-uniform grids the conserved quantity is Σ(pickup·dxc), so
+        # the subtracted mean must be MASS-weighted: m̄ = Σ(p·dxc)/Σ(dxc)
+        # over the nonzero cells; then Σ((p−m̄)·dxc) = 0 exactly. Uniform
+        # path unchanged (bit-identity).
         eps_pk = 1e-30
         min_cells_for_adjust = 50  # skip ADJUST on tiny domains
+        nonuni_adj = is_telescoping(config.grid)
         @inbounds for k in 1:nf
             s = 0.0
+            wsum = 0.0
             cnt = 0
             for j in 2:(jmax_l - 1)
                 if abs(state.pickup_fractions[j, k]) < eps_pk
                     continue
                 end
-                s += state.pickup_fractions[j, k]
+                if nonuni_adj
+                    s += state.pickup_fractions[j, k] * state.dxc[j]
+                    wsum += state.dxc[j]
+                else
+                    s += state.pickup_fractions[j, k]
+                end
                 cnt += 1
             end
             if cnt >= min_cells_for_adjust
-                mean_k = s / cnt
+                mean_k = nonuni_adj ? s / wsum : s / cnt
                 if mean_k != 0.0
                     for j in 2:(jmax_l - 1)
                         if abs(state.pickup_fractions[j, k]) < eps_pk
@@ -832,14 +862,24 @@ function _redistribute_pickup_for_hardbottom!(state::CshoreState,
                     cap_n = Inf
                 end
 
+                # Mass conservation on non-uniform grids: `spilled` is a
+                # DENSITY in donor-cell units; moving it to a neighbour of
+                # different width must scale by dxc[j]/dxc[jn] so the MASS
+                # (density·dxc) is what transfers. Capacity is expressed in
+                # receiver-density units → convert to donor units for the
+                # accept bookkeeping. Uniform grids: scale_dx = 1 (verbatim).
+                scale_dx = is_telescoping(config.grid) ?
+                    state.dxc[j] / state.dxc[jn] : 1.0
+                cap_donor = isfinite(cap_n) ? cap_n / scale_dx : Inf
+
                 spilled_remaining = sum(spilled)
                 spilled_remaining > eps_total || break
-                accepted = min(cap_n, spilled_remaining)
+                accepted = min(cap_donor, spilled_remaining)
                 share = accepted / spilled_remaining
                 for k in 1:nf
                     if spilled[k] > 0
                         delta = spilled[k] * share
-                        state.pickup_fractions[jn, k] += delta
+                        state.pickup_fractions[jn, k] += delta * scale_dx
                         spilled[k] -= delta
                     end
                 end
