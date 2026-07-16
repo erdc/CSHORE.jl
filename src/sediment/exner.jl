@@ -783,6 +783,20 @@ function _redistribute_pickup_for_hardbottom!(state::CshoreState,
                                                 l::Int, delt::Float64,
                                                 mass_per_m::Float64,
                                                 jmax_l::Int, nf::Int)
+    # MASS CONSERVATION ON NON-UNIFORM GRIDS: this routine's abort/rescue path
+    # (restore the donor cell's original over-budget pickup and let the
+    # end-of-substep hardbottom clamp lift zb back up) injects a bounded amount
+    # of mass PER CALL. On coarse grids it fires rarely; on telescoping grids
+    # the fine-cell pit saturates its neighbourhood so the rescue fires every
+    # smoothing pass (~2(L/dx̄)² passes/substep), and the bounded injection ×
+    # pass count runs away (measured +563 m³/m over 0.75 yr at dx_fine=0.5).
+    # The hardbottom CLAMP alone keeps zb ≥ zb_hard, so redistribution is not
+    # required for the invariant — skip it on telescoping grids until a
+    # conservative rescue is implemented. Bisection: disabling it here closes
+    # mass from +569 → +6 m³/m with retreat physics intact. Uniform grids
+    # unchanged.
+    is_telescoping(config.grid) && return state
+
     pw_thresh   = 0.01
     max_passes  = 3
     eps_total   = 1e-30   # numeric noise floor
