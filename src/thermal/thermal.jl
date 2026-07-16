@@ -168,6 +168,17 @@ function initialize_thermal_state(thconfig::ThermalConfig, state::CshoreState)
     zb_hard_scour_floor = isinf(thconfig.scour_floor_factor) ?
         fill(-Inf, size(state.zb, 1)) :
         state.zb[:, 1] .- (thconfig.scour_floor_factor * thconfig.alt_max)
+    # Absolute elevation floor (scour_floor_z): the bed may never erode below
+    # this level anywhere. Bounds subaqueous thaw-scour (warm-water BC →
+    # perpetual thaw → unbounded nearshore overdeepening) while leaving
+    # subaerial bluff cells free to erode down through it as the face
+    # retreats. Combines with the per-cell factor floor via max().
+    if isfinite(thconfig.scour_floor_z)
+        @inbounds for j in eachindex(zb_hard_scour_floor)
+            zb_hard_scour_floor[j] = max(zb_hard_scour_floor[j],
+                                         thconfig.scour_floor_z)
+        end
+    end
 
     return ThermalState(T, ice_frac, ALT, nz_node, z_top_last, R_insulation, Q_thermosyphon,
                         snow_depth, R_sod_base, zb_hard_init, zb_hard_scour_floor)

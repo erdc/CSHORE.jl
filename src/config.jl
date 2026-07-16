@@ -1065,6 +1065,16 @@ Base.@kwdef struct ThermalConfig
                                        # factor×alt_max (guards the 1D cliff-base
                                        # runaway-thaw artifact). Inf = no floor:
                                        # thermal hardbottom follows thaw indefinitely.
+    scour_floor_z::Float64 = -Inf   # ABSOLUTE elevation floor (m): the bed may
+                                    # never erode below this level anywhere.
+                                    # Bounds subaqueous thaw-scour (warm-water BC
+                                    # → perpetual thaw → unbounded nearshore
+                                    # overdeepening) while leaving subaerial bluff
+                                    # cells free to retreat down through it as the
+                                    # face passes. Combines with the factor floor
+                                    # via max(). Legacy port precedent: the old
+                                    # in-tree model masked cells z < −2 m as
+                                    # unerodible. -Inf = off.
     cfl_safety::Float64 = 0.4       # CFL safety factor for heat-equation sub-stepping
     # Absolute elevation of the thermal column bottom (m). When finite,
     # each node's column depth = zb[j] - z_bottom, giving variable nz per
