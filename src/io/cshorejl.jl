@@ -166,6 +166,7 @@ function read_cshorejl(path::AbstractString)
     max_dzb         = Float64(get(d, "max_dzb_per_step", 0.1))
     min_substep     = Float64(get(d, "min_substep_s", 0.0))
     scour_floor_root = Float64(get(d, "scour_floor_z", -Inf))
+    morph_diff       = Float64(get(d, "morph_diffusion", 0.0))
     aval_window     = Bool(get(d, "avalanche_per_window", false))
     breaker_delay   = Float64(get(d, "breaker_delay",    0.0))
 
@@ -216,6 +217,7 @@ function read_cshorejl(path::AbstractString)
         max_dzb_per_step=max_dzb,
         min_substep_s=min_substep,
         scour_floor_z=scour_floor_root,
+        morph_diffusion=morph_diff,
         avalanche_per_window=aval_window,
         breaker_delay=breaker_delay,
         T_air=thermal_bc !== nothing ? thermal_bc.T_air : nothing,
