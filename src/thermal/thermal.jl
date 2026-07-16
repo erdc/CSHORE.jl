@@ -571,7 +571,20 @@ function update_thermal!(state::CshoreState, config::CshoreConfig,
         # hardbottom (breakwater, revetment, etc.) so structures are never
         # eroded below their as-built elevation.  The structural floor is
         # stored in zb_hard_init (set once at initialization).
-        thermal_hard = zb_now - alt_j
+        # Surface-normal ALT projection (ThermalConfig.alt_slope_projection):
+        # on steep faces the thaw front lies ~ALT along the surface NORMAL,
+        # so the vertical erodible depth is ALT·sec(θ) with θ the local
+        # surface slope (max of the two one-sided slopes, so the top edge of
+        # a cliff face sees the face slope). Capped at alt_slope_factor_max.
+        # Off (default): thermal_hard = zb − ALT, verbatim legacy behavior.
+        alt_eff = alt_j
+        if thconfig.alt_slope_projection
+            sL = j > 1    ? abs(state.zb[j, l] - state.zb[j-1, l]) / state.dxf[j-1] : 0.0
+            sR = j < jmax ? abs(state.zb[j+1, l] - state.zb[j, l]) / state.dxf[j]   : 0.0
+            s = max(sL, sR)
+            alt_eff = alt_j * min(sqrt(1.0 + s * s), thconfig.alt_slope_factor_max)
+        end
+        thermal_hard = zb_now - alt_eff
         structural_hard = thstate.zb_hard_init[j]
         # Absolute scour floor anchored to initial bed: prevents the cliff-base
         # runaway where the hardbottom follows a scoured node indefinitely down.

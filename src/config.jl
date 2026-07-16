@@ -1065,6 +1065,18 @@ Base.@kwdef struct ThermalConfig
                                        # factor×alt_max (guards the 1D cliff-base
                                        # runaway-thaw artifact). Inf = no floor:
                                        # thermal hardbottom follows thaw indefinitely.
+    # Surface-normal ALT projection ("lateral thaw" on steep faces). The 1D
+    # thermal columns measure thaw VERTICALLY from the local surface, but on a
+    # steep bluff face heat enters laterally: the frozen boundary lies ~ALT
+    # along the surface NORMAL, not one ALT below the crest elevation. When
+    # enabled, the thermal hardbottom uses ALT·sec(θ) (θ = local surface
+    # slope): flat ground unchanged (sec 0 = 1), steep faces get an erodible
+    # layer measured along the face normal — enabling lateral, thaw-paced
+    # face retreat. Geometric proxy for the legacy `compute_hardbottom_combined`
+    # surface-distance projection dropped in the port. Factor capped at
+    # `alt_slope_factor_max` (near-vertical faces).
+    alt_slope_projection::Bool = false
+    alt_slope_factor_max::Float64 = 6.0
     scour_floor_z::Float64 = -Inf   # ABSOLUTE elevation floor (m): the bed may
                                     # never erode below this level anywhere.
                                     # Bounds subaqueous thaw-scour (warm-water BC
