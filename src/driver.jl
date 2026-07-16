@@ -276,6 +276,26 @@ function step_bc_window!(state::CshoreState, config::CshoreConfig, itime::Int;
         end
     end
 
+    # Per-window avalanche cadence (config.avalanche_per_window): the
+    # angle-of-repose passes run once per BC window here instead of every
+    # morphodynamic sub-step. Failure is episodic; per-substep re-detection
+    # is pure overhead. Same physics gates (underwater tanphi, subaerial
+    # tanphi_dry, hardbottom guards).
+    if config.avalanche_per_window
+        for l in 1:config.options.iline
+            if _ledger_on()
+                v = _ledger_vol(state, l)
+                apply_underwater_avalanche!(state, config, l)
+                v2 = _ledger_vol(state, l); _ledger_add!("avalanche_uw", v2 - v); v = v2
+                apply_subaerial_avalanche!(state, config, l)
+                _ledger_add!("avalanche_dry", _ledger_vol(state, l) - v)
+            else
+                apply_underwater_avalanche!(state, config, l)
+                apply_subaerial_avalanche!(state, config, l)
+            end
+        end
+    end
+
     # Hillslope diffusion: applied AFTER wave/morphodynamic sub-steps so that
     # wave-oversteepened slopes get relaxed before the next BC window. Runs
     # once per BC window (same cadence as the thermal update).
@@ -490,14 +510,18 @@ function _morphodynamic_substep!(state::CshoreState, config::CshoreConfig,
         v = _ledger_vol(state, l)
         apply_hardbottom_clamp!(state, config, l)
         v2 = _ledger_vol(state, l); _ledger_add!("clamp", v2 - v); v = v2
-        apply_underwater_avalanche!(state, config, l)
-        v2 = _ledger_vol(state, l); _ledger_add!("avalanche_uw", v2 - v); v = v2
-        apply_subaerial_avalanche!(state, config, l)
-        _ledger_add!("avalanche_dry", _ledger_vol(state, l) - v)
+        if !config.avalanche_per_window
+            apply_underwater_avalanche!(state, config, l)
+            v2 = _ledger_vol(state, l); _ledger_add!("avalanche_uw", v2 - v); v = v2
+            apply_subaerial_avalanche!(state, config, l)
+            _ledger_add!("avalanche_dry", _ledger_vol(state, l) - v)
+        end
     else
         apply_hardbottom_clamp!(state, config, l)
-        apply_underwater_avalanche!(state, config, l)
-        apply_subaerial_avalanche!(state, config, l)
+        if !config.avalanche_per_window
+            apply_underwater_avalanche!(state, config, l)
+            apply_subaerial_avalanche!(state, config, l)
+        end
     end
 
     # 4. ICLAY=1: additive clay erosion below the sand layer when HP<D50.

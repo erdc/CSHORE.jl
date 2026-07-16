@@ -164,6 +164,8 @@ function read_cshorejl(path::AbstractString)
     facSK           = Float64(get(d, "facSK", 1.0))
     facAS           = Float64(get(d, "facAS", 0.0))
     max_dzb         = Float64(get(d, "max_dzb_per_step", 0.1))
+    min_substep     = Float64(get(d, "min_substep_s", 0.0))
+    aval_window     = Bool(get(d, "avalanche_per_window", false))
     breaker_delay   = Float64(get(d, "breaker_delay",    0.0))
 
     # Apply spatial fractions if loaded
@@ -211,6 +213,8 @@ function read_cshorejl(path::AbstractString)
         gamma_min=gamma_min, gamma_max=gamma_max,
         facSK=facSK, facAS=facAS,
         max_dzb_per_step=max_dzb,
+        min_substep_s=min_substep,
+        avalanche_per_window=aval_window,
         breaker_delay=breaker_delay,
         T_air=thermal_bc !== nothing ? thermal_bc.T_air : nothing,
         T_water=thermal_bc !== nothing ? thermal_bc.T_water : nothing,

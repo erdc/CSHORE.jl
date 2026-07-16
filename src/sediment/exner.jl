@@ -107,6 +107,11 @@ function compute_timestep!(state::CshoreState, config::CshoreConfig, l::Int,
     local iend::Bool
     if delt_override === nothing
         delt = minimum(view(dxf, 1:max(jmax_l - 1, 1))) / cbmax
+        # Performance floor (config.min_substep_s): safe with the max_dzb
+        # clamp + carry-over debt, which bank any single-step overshoot.
+        if config.min_substep_s > 0.0 && delt < config.min_substep_s
+            delt = config.min_substep_s
+        end
         iend = false
         if state.time + delt ≥ t_window_end
             delt = t_window_end - state.time

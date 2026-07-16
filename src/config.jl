@@ -1787,6 +1787,17 @@ Base.@kwdef struct CshoreConfig
     # Morphology stability
     max_dzb_per_step::Float64 = 0.1
     morph_diffusion::Float64   = 0.0
+    # Performance: floor on the adaptive morphodynamic sub-step (s). The CFL
+    # step delt = min(dxf)/cbmax collapses to seconds when one avalanche-
+    # cycling cell spikes the bed phase velocity, dragging the whole domain
+    # through thousands of sub-steps per BC window. With the max_dzb clamp +
+    # carry-over debt (mass-consistent), a floor is safe: overshoot is banked
+    # and re-applied. 0 = legacy (no floor).
+    min_substep_s::Float64     = 0.0
+    # Performance: run the angle-of-repose avalanche passes once per BC
+    # window (after the sub-step loop) instead of every sub-step. Failure is
+    # episodic; per-substep re-detection is O(200 sweeps × n) × substeps.
+    avalanche_per_window::Bool = false
     min_depth_morph::Float64   = 0.05
     # Minimum water depth for wave-current interaction (IWCINT=1).
     # Below this depth, qdisp is zeroed to prevent spurious WCI
