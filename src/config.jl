@@ -160,7 +160,11 @@ Base.@kwdef struct SedimentConfig
     wf::Float64      = 0.026       # settling velocity (m/s)
     sg::Float64      = 2.65        # sediment specific gravity
     sporo1::Float64  = 0.6         # 1 - porosity
-    tanphi::Float64  = 0.63        # tan of friction angle (~32°)
+    tanphi::Float64  = 0.63        # tan of friction angle (~32°) — UNDERWATER avalanche limit
+    tanphi_dry::Float64 = 0.0      # SUBAERIAL avalanche limit (tan). 0 = off (legacy:
+                                   # dry slopes unlimited). E.g. 1.73 = 60° for thawed
+                                   # cohesive silt. Hardbottom-aware: only the thawed
+                                   # layer above zb_hard fails; frozen core stands.
     bslop1::Float64  = 0.0
     bslop2::Float64  = 0.0
     effb::Float64    = 0.005       # breaking dissipation efficiency
@@ -191,6 +195,7 @@ velocity is used (see `sediment/fractions.jl :: fall_velocity`).
 function make_sediment(; d50::Float64=0.3e-3, sg::Float64=2.65,
                          sporo::Float64=0.4, shield::Float64=0.05,
                          blp::Float64=2e-3, tanphi::Float64=0.63,
+                         tanphi_dry::Float64=0.0,
                          effb::Float64=0.005, efff::Float64=0.005,
                          slp::Float64=0.2, slpot::Float64=0.1, bedlm::Float64=1.0,
                          cstabn::Float64=0.4, wf::Union{Nothing,Float64}=nothing)
@@ -211,7 +216,7 @@ function make_sediment(; d50::Float64=0.3e-3, sg::Float64=2.65,
         wf
     end
     return SedimentConfig(
-        wf=wf_val, sg=sg, sporo1=1.0 - sporo, tanphi=tanphi,
+        wf=wf_val, sg=sg, sporo1=1.0 - sporo, tanphi=tanphi, tanphi_dry=tanphi_dry,
         effb=effb, efff=efff, d50=d50, shield=shield,
         blp=blp, slp=slp, slpot=slpot, bedlm=bedlm, cstabn=cstabn,
         wfsgm1=wf_val * (sg - 1.0),

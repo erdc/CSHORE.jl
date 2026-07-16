@@ -125,3 +125,72 @@ function apply_underwater_avalanche!(state::CshoreState, config::CshoreConfig,
     end
     return nothing
 end
+
+"""
+    apply_subaerial_avalanche!(state, config, l) -> nothing
+
+Dry-slope angle-of-repose enforcement — the subaerial complement of
+`apply_underwater_avalanche!`. Enforces |∂zb/∂x| ≤ `sediment.tanphi_dry`
+on faces where AT LEAST ONE cell is above SWL (dry–dry faces on the bluff
+and the mixed dry–wet face at the waterline, so failed material is delivered
+into the swash where waves remove it). Same mass-conserving pairwise
+relaxation and hardbottom guard as the underwater pass: only the thawed
+layer above `zb_hard` can fail — the frozen core stands at any angle. This
+is the discrete, thaw-gated slump/thermo-denudation response of an undercut
+permafrost face.
+
+Off when `tanphi_dry ≤ 0` (default — legacy behavior: dry slopes unlimited).
+"""
+function apply_subaerial_avalanche!(state::CshoreState, config::CshoreConfig,
+                                     l::Int)
+    tanphi_dry = config.sediment.tanphi_dry
+    tanphi_dry > 0.0 || return nothing
+    jmax = state.jmax[l]
+    jmax >= 2 || return nothing
+
+    dxf = state.dxf
+    dxc = state.dxc
+    uniform = !is_telescoping(config.grid)
+    nf = size(state.bed_mass, 3)
+    ρs = config.sediment.sg * 1000.0
+    one_minus_n = 1.0 - config.multifraction.porosity
+    mass_per_m = ρs * one_minus_n
+    max_sweeps = 200
+
+    for _sweep in 1:max_sweeps
+        any_fix = false
+        @inbounds for j in 1:(jmax - 1)
+            jp1 = j + 1
+            # Subaerial/mixed gate — complement of the underwater pass:
+            # at least one cell above SWL.
+            (state.swldep[j, l] > 0.0 && state.swldep[jp1, l] > 0.0) && continue
+            max_face_dz = tanphi_dry * dxf[j]
+            dz_face = state.zb[jp1, l] - state.zb[j, l]
+            abs(dz_face) > max_face_dz || continue
+            target_gap = sign(dz_face) * max_face_dz
+            local zb_new_j, zb_new_jp1
+            if uniform
+                tot = state.zb[j, l] + state.zb[jp1, l]
+                zb_new_j   = 0.5 * (tot - target_gap)
+                zb_new_jp1 = 0.5 * (tot + target_gap)
+            else
+                gap_change = target_gap - dz_face
+                wsum = dxc[j] + dxc[jp1]
+                zb_new_j   = state.zb[j, l]   - gap_change * dxc[jp1] / wsum
+                zb_new_jp1 = state.zb[jp1, l] + gap_change * dxc[j]   / wsum
+            end
+            # Hardbottom guards — the frozen core cannot fail.
+            zh_j   = state.zb_hard[j, l]
+            zh_jp1 = state.zb_hard[jp1, l]
+            if (zh_j   > -1e20 && zb_new_j   < zh_j)   ||
+               (zh_jp1 > -1e20 && zb_new_jp1 < zh_jp1)
+                continue
+            end
+            _apply_avalanche_dz!(state, config, j,   l, zb_new_j   - state.zb[j,   l], mass_per_m, nf)
+            _apply_avalanche_dz!(state, config, jp1, l, zb_new_jp1 - state.zb[jp1, l], mass_per_m, nf)
+            any_fix = true
+        end
+        any_fix || break
+    end
+    return nothing
+end

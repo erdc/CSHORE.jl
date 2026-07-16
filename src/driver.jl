@@ -463,9 +463,12 @@ function _morphodynamic_substep!(state::CshoreState, config::CshoreConfig,
         step_provenance!(prov_state, prov_cfg, bed_mass_before, state, config, l)
     end
 
-    # 3. Hardbottom clamp + underwater angle-of-repose avalanche.
+    # 3. Hardbottom clamp + angle-of-repose avalanches (underwater at
+    #    sediment.tanphi; subaerial/mixed faces at sediment.tanphi_dry when
+    #    > 0 — the thaw-gated dry-slump response of an undercut face).
     apply_hardbottom_clamp!(state, config, l)
     apply_underwater_avalanche!(state, config, l)
+    apply_subaerial_avalanche!(state, config, l)
 
     # 4. ICLAY=1: additive clay erosion below the sand layer when HP<D50.
     if config.options.iclay == 1

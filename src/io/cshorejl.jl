@@ -310,6 +310,7 @@ function _build_sediment_config(d::Dict)
         shield  = _f("shield",  0.05),
         blp     = _f("blp",     2e-3),
         tanphi  = _f("tanphi",  0.63),
+        tanphi_dry = _f("tanphi_dry", 0.0),
         effb    = _f("effb",    0.005),
         efff    = _f("efff",    0.005),
         slp     = _f("slp",     0.2),
