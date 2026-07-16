@@ -175,8 +175,14 @@ function initialize_thermal_state(thconfig::ThermalConfig, state::CshoreState)
     # retreats. Combines with the per-cell factor floor via max().
     if isfinite(thconfig.scour_floor_z)
         @inbounds for j in eachindex(zb_hard_scour_floor)
+            # The absolute floor must never sit ABOVE the initial bed —
+            # otherwise cells that START below it get clamp-LIFTED to the
+            # floor (measured: +787 m³/m of phantom land in the first
+            # implementation). Cells deeper than the floor keep their own
+            # initial bed as the reference; cells above may erode down to it.
             zb_hard_scour_floor[j] = max(zb_hard_scour_floor[j],
-                                         thconfig.scour_floor_z)
+                                         min(thconfig.scour_floor_z,
+                                             state.zb[j, 1]))
         end
     end
 
