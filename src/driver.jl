@@ -425,6 +425,31 @@ underwater avalanche → optional ICLAY/IVEG hooks. Returns `iend=true` when
 Assumes the hydrodynamic sub-step (wave transform + swash + IG + groundwater)
 has already run for the same `(state, l)`.
 """
+# ── Mass ledger (debug): per-mechanism attribution of Σ zb·dxc changes ──────
+# Enable with ENV["CSHORE_MASS_LEDGER"]="1". After a run, read
+# CSHORE.MASS_LEDGER: per-stage cumulative bed-volume change (m³/m). The
+# "transport_expected" entry is the volume implied by the pickup field
+# (−Σ pickup·dxc·Δt/mass_per_m); "transport" is the actual Δ from
+# update_bed_composition! — their difference is internal non-conservation of
+# the composition/exner step (incl. swash-patch aggregation and layer clamps).
+const MASS_LEDGER = Dict{String,Float64}()
+const _LEDGER_ON = Ref{Int}(-1)
+@inline function _ledger_on()
+    if _LEDGER_ON[] < 0
+        _LEDGER_ON[] = get(ENV, "CSHORE_MASS_LEDGER", "0") == "1" ? 1 : 0
+    end
+    return _LEDGER_ON[] == 1
+end
+@inline function _ledger_vol(state::CshoreState, l::Int)
+    s = 0.0
+    @inbounds for j in 1:state.jmax[l]
+        s += state.zb[j, l] * state.dxc[j]
+    end
+    return s
+end
+_ledger_add!(key::String, dv::Float64) =
+    (MASS_LEDGER[key] = get(MASS_LEDGER, key, 0.0) + dv; nothing)
+
 function _morphodynamic_substep!(state::CshoreState, config::CshoreConfig,
                                  l::Int, t_window_end::Float64;
                                  prov_state::Union{ProvenanceState,Nothing}=nothing,
@@ -457,7 +482,26 @@ function _morphodynamic_substep!(state::CshoreState, config::CshoreConfig,
 
     # 2. Per-fraction mass balance + Hirano active-layer rebalance + zb recompute.
     # This is the ONLY function that mutates bed_mass / zb / delzb on a morpho step.
-    update_bed_composition!(state, config, l, result.delt)
+    if _ledger_on()
+        ρs = config.sediment.sg * 1000.0
+        mpm = ρs * (1.0 - config.multifraction.porosity)
+        exp_dv = 0.0
+        @inbounds for j in 1:jmax_l
+            pj = 0.0
+            for k in 1:size(state.pickup_fractions, 2)
+                pj += state.pickup_fractions[j, k]
+            end
+            # pickup_fractions is kg/m² PER SUB-STEP (delt already applied
+            # in the divergence): dz_j = −Σ_k pickup[j,k]/mass_per_m.
+            exp_dv -= pj * state.dxc[j] / mpm
+        end
+        _ledger_add!("transport_expected", exp_dv)
+        v0 = _ledger_vol(state, l)
+        update_bed_composition!(state, config, l, result.delt)
+        _ledger_add!("transport", _ledger_vol(state, l) - v0)
+    else
+        update_bed_composition!(state, config, l, result.delt)
+    end
 
     if prov_state !== nothing && prov_cfg !== nothing && bed_mass_before !== nothing
         step_provenance!(prov_state, prov_cfg, bed_mass_before, state, config, l)
@@ -466,9 +510,19 @@ function _morphodynamic_substep!(state::CshoreState, config::CshoreConfig,
     # 3. Hardbottom clamp + angle-of-repose avalanches (underwater at
     #    sediment.tanphi; subaerial/mixed faces at sediment.tanphi_dry when
     #    > 0 — the thaw-gated dry-slump response of an undercut face).
-    apply_hardbottom_clamp!(state, config, l)
-    apply_underwater_avalanche!(state, config, l)
-    apply_subaerial_avalanche!(state, config, l)
+    if _ledger_on()
+        v = _ledger_vol(state, l)
+        apply_hardbottom_clamp!(state, config, l)
+        v2 = _ledger_vol(state, l); _ledger_add!("clamp", v2 - v); v = v2
+        apply_underwater_avalanche!(state, config, l)
+        v2 = _ledger_vol(state, l); _ledger_add!("avalanche_uw", v2 - v); v = v2
+        apply_subaerial_avalanche!(state, config, l)
+        _ledger_add!("avalanche_dry", _ledger_vol(state, l) - v)
+    else
+        apply_hardbottom_clamp!(state, config, l)
+        apply_underwater_avalanche!(state, config, l)
+        apply_subaerial_avalanche!(state, config, l)
+    end
 
     # 4. ICLAY=1: additive clay erosion below the sand layer when HP<D50.
     if config.options.iclay == 1
