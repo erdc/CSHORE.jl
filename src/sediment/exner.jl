@@ -675,6 +675,37 @@ function compute_timestep!(state::CshoreState, config::CshoreConfig, l::Int,
 
         _ledger_on() && _ledger_add!("pk_after_smooth", _pk_vol() - _prev_pk)
         _prev_pk = _ledger_on() ? _pk_vol() : 0.0
+
+        # --- Step 3c: hp-budget cap on NET divergence ---------------------
+        # Step 2 caps each cell's OUTFLOW faces, but net erosion at a cell
+        # also arrives through gradients of NEIGHBOUR fluxes across its
+        # shared faces. At hp≈0 cells (scour floor / frozen substrate) that
+        # digs below the hardbottom and the end-of-substep clamp lifts zb
+        # back — injecting mass (ledger-measured: +6,780 m³/m per 12 yr at
+        # the −2 m floor). Cap each cell's TOTAL positive pickup at its hp
+        # budget; the mass-weighted ADJUST (Step 4) restores the global Σ.
+        if config.options.isedav != 0
+            @inbounds for j in 2:(jmax_l - 1)
+                hpj = state.hp[j, l]
+                isfinite(hpj) || continue
+                budget = max(hpj, 0.0) * mass_per_m
+                tot = 0.0
+                for k in 1:nf
+                    pjk = state.pickup_fractions[j, k]
+                    pjk > 0.0 && (tot += pjk)
+                end
+                if tot > budget
+                    sc = budget / max(tot, 1e-300)
+                    for k in 1:nf
+                        if state.pickup_fractions[j, k] > 0.0
+                            state.pickup_fractions[j, k] *= sc
+                        end
+                    end
+                end
+            end
+        end
+        _ledger_on() && _ledger_add!("pk_after_hpcap", _pk_vol() - _prev_pk)
+        _prev_pk = _ledger_on() ? _pk_vol() : 0.0
         # --- Step 4: Zero-mean ADJUST over nonzero-pickup cells ----------
         # Enforces Σ pickup = 0 by subtracting the per-fraction mean
         # from cells whose pickup is not identically zero. Zero-pickup
