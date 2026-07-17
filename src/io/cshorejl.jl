@@ -168,6 +168,7 @@ function read_cshorejl(path::AbstractString)
     scour_floor_root = Float64(get(d, "scour_floor_z", -Inf))
     morph_diff       = Float64(get(d, "morph_diffusion", 0.0))
     aval_window     = Bool(get(d, "avalanche_per_window", false))
+    exact_mass      = Bool(get(d, "exact_mass", false))
     breaker_delay   = Float64(get(d, "breaker_delay",    0.0))
 
     # Apply spatial fractions if loaded
@@ -219,6 +220,7 @@ function read_cshorejl(path::AbstractString)
         scour_floor_z=scour_floor_root,
         morph_diffusion=morph_diff,
         avalanche_per_window=aval_window,
+        exact_mass=exact_mass,
         breaker_delay=breaker_delay,
         T_air=thermal_bc !== nothing ? thermal_bc.T_air : nothing,
         T_water=thermal_bc !== nothing ? thermal_bc.T_water : nothing,

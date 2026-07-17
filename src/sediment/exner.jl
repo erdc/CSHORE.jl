@@ -433,7 +433,15 @@ function compute_timestep!(state::CshoreState, config::CshoreConfig, l::Int,
                     continue       # no constraint
                 end
                 mass_out = cell_out[j] * delt * mass_per_m / dxc[j]
-                mass_avail = hp_j * mass_per_m
+                # exact_mass: authorize against hp NET of pending dzb_debt.
+                # The max_dzb limiter applies erosion lazily (banked as
+                # negative debt) while zb — and therefore hp — hasn't
+                # dropped yet, so successive sub-steps would re-authorize
+                # outflow the cell has already committed. That over-issue
+                # is what the floor guard later forgives (= minted mass).
+                hp_auth = config.exact_mass ?
+                          max(0.0, hp_j + state.dzb_debt[j, l]) : hp_j
+                mass_avail = hp_auth * mass_per_m
                 if mass_out > mass_avail && mass_out > 0
                     scale = mass_avail / mass_out
                     # Scale every OUTFLOWING face flux from this cell.
@@ -453,16 +461,74 @@ function compute_timestep!(state::CshoreState, config::CshoreConfig, l::Int,
                     end
                 end
             end
+
+            # exact_mass: PER-FRACTION outflow limiter at thin-cover cells.
+            # The total-hp scaling above bounds geometric availability, but
+            # a single fraction can still over-draw its own bed stock —
+            # downstream that fires the geometric guard in
+            # update_bed_composition!, which repairs dm[j] locally and
+            # MINTS mass. Capping the fraction's outflow at the face level
+            # is exactly conservative (the downstream cell just receives
+            # less). Restricted to cells within one layer_thickness of the
+            # hardbottom — elsewhere the deep-reservoir convention makes
+            # per-fraction stock effectively unbounded.
+            if config.exact_mass
+                nlayers_hb = size(state.bed_mass, 2)
+                layer_h_hb = config.multifraction.layer_thickness
+                @inbounds for j in 1:jmax_l
+                    hp_j = state.hp[j, l]
+                    (isfinite(hp_j) && hp_j < layer_h_hb) || continue
+                    for k in 1:nf
+                        out_k = 0.0
+                        if j <= n_faces && q_face[j, k] > 0
+                            out_k += q_face[j, k]
+                        end
+                        if j >= 2 && q_face[j - 1, k] < 0
+                            out_k += -q_face[j - 1, k]
+                        end
+                        out_k > 0 || continue
+                        need_k = out_k * delt * mass_per_m / dxc[j]
+                        avail_k = 0.0
+                        for il in 1:nlayers_hb
+                            avail_k += state.bed_mass[j, il, k]
+                        end
+                        if need_k > avail_k
+                            sc = max(avail_k, 0.0) / need_k
+                            if j <= n_faces && q_face[j, k] > 0
+                                q_face[j, k] *= sc
+                            end
+                            if j >= 2 && q_face[j - 1, k] < 0
+                                q_face[j - 1, k] *= sc
+                            end
+                        end
+                    end
+                end
+            end
         end
 
         # --- Step 3: Divergence of face fluxes → pickup ------------------
-        # Neumann BC at the boundary cells: ghost exterior face flux
-        # equals the adjacent interior-edge face flux, so
-        # pickup[1] = pickup[jmax] = 0 exactly.
+        # Legacy: Neumann BC at the boundary cells — ghost exterior face
+        # flux equals the adjacent interior-edge face flux, so
+        # pickup[1] = pickup[jmax] = 0 exactly. This is an OPEN boundary:
+        # whatever crosses face 1 exchanges with an implicit infinite
+        # reservoir, so Σ pickup ≠ 0 by that amount (the zero-mean ADJUST
+        # later forces Σ = 0 anyway, smearing the exchange over the domain).
+        #
+        # exact_mass: CLOSED boundary — the ghost exterior fluxes are zero
+        # and the boundary cells receive their true divergence. The seaward
+        # cell becomes an explicit reservoir (its bed rises/falls with the
+        # padding through-flux) and Σ pickup telescopes to zero EXACTLY.
         @inbounds for k in 1:nf
-            # Boundary cells: Neumann (zero divergence)
-            state.pickup_fractions[1, k] = 0.0
-            state.pickup_fractions[jmax_l, k] = 0.0
+            if config.exact_mass
+                state.pickup_fractions[1, k] =
+                    q_face[1, k] / dxc[1] * delt * mass_per_m
+                state.pickup_fractions[jmax_l, k] =
+                    -q_face[n_faces, k] / dxc[jmax_l] * delt * mass_per_m
+            else
+                # Boundary cells: Neumann (zero divergence)
+                state.pickup_fractions[1, k] = 0.0
+                state.pickup_fractions[jmax_l, k] = 0.0
+            end
             # Interior cells: standard two-face divergence
             for j in 2:(jmax_l - 1)
                 div_j = (q_face[j, k] - q_face[j - 1, k]) / dxc[j]
@@ -684,7 +750,12 @@ function compute_timestep!(state::CshoreState, config::CshoreConfig, l::Int,
         # back — injecting mass (ledger-measured: +6,780 m³/m per 12 yr at
         # the −2 m floor). Cap each cell's TOTAL positive pickup at its hp
         # budget; the mass-weighted ADJUST (Step 4) restores the global Σ.
-        if config.options.isedav != 0
+        # exact_mass: SKIPPED — the cap breaks Σ pickup and relies on the
+        # ADJUST to re-close it; over-erosion at hp≈0 cells is instead
+        # forgiven by the floor guard in update_bed_composition! (Step 9),
+        # which under exact_mass is a rounding-scale backstop because the
+        # depth-correct Step 2 face limiter already bounds outflow.
+        if config.options.isedav != 0 && !config.exact_mass
             @inbounds for j in 2:(jmax_l - 1)
                 hpj = state.hp[j, l]
                 isfinite(hpj) || continue
@@ -716,10 +787,14 @@ function compute_timestep!(state::CshoreState, config::CshoreConfig, l::Int,
         # the subtracted mean must be MASS-weighted: m̄ = Σ(p·dxc)/Σ(dxc)
         # over the nonzero cells; then Σ((p−m̄)·dxc) = 0 exactly. Uniform
         # path unchanged (bit-identity).
+        # exact_mass: SKIPPED — Σ pickup is already exactly zero by
+        # construction (closed boundaries + pure flux divergence), so the
+        # ADJUST would only smear boundary/patch through-flux over the
+        # domain as phantom erosion/deposition.
         eps_pk = 1e-30
         min_cells_for_adjust = 50  # skip ADJUST on tiny domains
         nonuni_adj = is_telescoping(config.grid)
-        @inbounds for k in 1:nf
+        @inbounds for k in (config.exact_mass ? (1:0) : (1:nf))
             s = 0.0
             wsum = 0.0
             cnt = 0
@@ -760,7 +835,11 @@ function compute_timestep!(state::CshoreState, config::CshoreConfig, l::Int,
         # have spare capacity, preserving Σ pickup and per-fraction sign.
         # Iterates until no cell violates the constraint or we hit a
         # safety cap (3 passes — 1-2-1's footprint converges fast).
-        if config.options.isedav != 0 &&
+        # exact_mass: redistribute + final ADJUST skipped — nothing upstream
+        # (no smoothing, no hp-cap, no Step-4 ADJUST) has perturbed the
+        # face-limited divergence, so there is nothing to re-clamp; the
+        # composition floor guard remains as a rounding-scale backstop.
+        if config.options.isedav != 0 && !config.exact_mass &&
            get(ENV, "CSHORE_DISABLE_HARDBOTTOM_REDISTRIBUTE", "0") != "1"
             _redistribute_pickup_for_hardbottom!(state, config, l, delt,
                                                   mass_per_m, jmax_l, nf)
@@ -1067,7 +1146,10 @@ function apply_hardbottom_clamp!(state::CshoreState, config::CshoreConfig, l::In
             # not exist, and re-applying it next sub-step would re-dig the
             # hole (debt→dig→clamp pump — see the floor guard in
             # update_bed_composition! Step 9).
-            if state.dzb_debt[j, l] < 0.0
+            # exact_mass: debt is BANKED, not forgiven — cancelling it here
+            # mints mass (the faces already exported it) and defeats the
+            # hp+debt authorization in the Step-2 limiter.
+            if !config.exact_mass && state.dzb_debt[j, l] < 0.0
                 state.dzb_debt[j, l] = 0.0
             end
         end

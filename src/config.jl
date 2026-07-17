@@ -1798,6 +1798,18 @@ Base.@kwdef struct CshoreConfig
     # window (after the sub-step loop) instead of every sub-step. Failure is
     # episodic; per-substep re-detection is O(200 sweeps × n) × substeps.
     avalanche_per_window::Bool = false
+    # EXACT mass conservation mode. The Exner pipeline becomes conservative
+    # by construction: (a) fully closed boundaries — boundary cells receive
+    # their true face-flux divergence (the seaward cell is an explicit
+    # reservoir) instead of the legacy Neumann ghost (implicit infinite
+    # offshore reservoir); (b) the swash-patch splice blends FACE FLUXES,
+    # not pickups, so the spliced divergence still telescopes to zero;
+    # (c) the hp-cap / zero-mean ADJUST / hardbottom-redistribute repair
+    # stages are skipped — the (depth-correct) outflow face limiter is the
+    # sole supply-limitation mechanism and is exactly conservative.
+    # Pickup smoothing is incompatible and rejected at config build.
+    # false = legacy pipeline (bit-identical).
+    exact_mass::Bool           = false
     min_depth_morph::Float64   = 0.05
     # Minimum water depth for wave-current interaction (IWCINT=1).
     # Below this depth, qdisp is zeroed to prevent spurious WCI

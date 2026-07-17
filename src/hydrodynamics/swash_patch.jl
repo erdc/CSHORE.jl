@@ -396,6 +396,125 @@ function _apply_swash_patch_pickup!(state::CshoreState, config::CshoreConfig,
     compute_timestep!(ps, pc, 1, Inf;
                       delt_override=delt, raw_pickup_only=true)
 
+    # ---- 6-exact. FLUX-SPACE splice (config.exact_mass) --------------------
+    # Blending PICKUPS (divergences) cannot be exactly conservative: the
+    # fine hydro legitimately disagrees with the coarse, so the spliced
+    # divergence no longer telescopes. Blending FACE FLUXES is exact by
+    # construction — whatever the blend weights, the divergence of a single
+    # consistent face-flux array sums to the (zero) boundary fluxes. The
+    # fine flux at each coarse-face position is sampled by linear
+    # interpolation between the two nearest fine faces; the blended fluxes
+    # are written back into the coarse q_face and the pickup of every cell
+    # in the window is recomputed from the standard divergence.
+    if config.exact_mass
+        qf_c = state.exner_ws.q_face          # coarse faces (f between cells f, f+1)
+        qf_f = ps.exner_ws.q_face             # fine faces
+        js_e = j0 + SWASH_PATCH_SPINUP
+        ρs = config.sediment.sg * 1000.0
+        mass_per_m = ρs * (1.0 - config.multifraction.porosity)
+        n_fine_faces = n_fine - 1
+        @inbounds for j in j0:(j1 - 1)        # coarse face index range in window
+            dmin = min(j - js_e, (j1 - 1) - j)
+            w = dmin >= 3 ? 1.0 : (dmin <= 0 ? 0.0 : dmin / 3.0)
+            w == 0.0 && continue
+            # Fine-face position of coarse face j: local (R+1)/2 faces in.
+            pos = (j - j0) * R + (R + 1) / 2
+            f1 = clamp(floor(Int, pos), 1, n_fine_faces)
+            f2 = min(f1 + 1, n_fine_faces)
+            t = clamp(pos - f1, 0.0, 1.0)
+            for k in 1:nf
+                qfine = (1.0 - t) * qf_f[f1, k] + t * qf_f[f2, k]
+                qf_c[j, k] = (1.0 - w) * qf_c[j, k] + w * qfine
+            end
+        end
+        # Re-apply the supply limiters to the blended window faces: the fine
+        # fluxes were limited against the PATCH workspace's interpolated
+        # stock, not the coarse cells' hp/bed_mass, so a blended face can
+        # over-draw a thin-cover coarse cell. Scaling faces is exactly
+        # conservative (the downstream cell just receives less).
+        if config.options.isedav != 0
+            nlayers_sp = size(state.bed_mass, 2)
+            layer_h_sp = config.multifraction.layer_thickness
+            n_faces_c = state.jmax[l] - 1
+            @inbounds for j in j0:j1
+                hp_j = state.hp[j, l]
+                isfinite(hp_j) || continue
+                hp_auth = max(0.0, hp_j + state.dzb_debt[j, l])
+                # Total-hp cap on the cell's outflow through its two faces.
+                out_tot = 0.0
+                for k in 1:nf
+                    if j <= n_faces_c && qf_c[j, k] > 0
+                        out_tot += qf_c[j, k]
+                    end
+                    if j >= 2 && qf_c[j - 1, k] < 0
+                        out_tot += -qf_c[j - 1, k]
+                    end
+                end
+                if out_tot > 0
+                    need = out_tot * delt / state.dxc[j]
+                    if need > hp_auth
+                        sc = hp_auth / need
+                        for k in 1:nf
+                            if j <= n_faces_c && qf_c[j, k] > 0
+                                qf_c[j, k] *= sc
+                            end
+                            if j >= 2 && qf_c[j - 1, k] < 0
+                                qf_c[j - 1, k] *= sc
+                            end
+                        end
+                    end
+                end
+                # Per-fraction stock cap at thin-cover cells.
+                hp_j < layer_h_sp || continue
+                for k in 1:nf
+                    out_k = 0.0
+                    if j <= n_faces_c && qf_c[j, k] > 0
+                        out_k += qf_c[j, k]
+                    end
+                    if j >= 2 && qf_c[j - 1, k] < 0
+                        out_k += -qf_c[j - 1, k]
+                    end
+                    out_k > 0 || continue
+                    need_k = out_k * delt * mass_per_m / state.dxc[j]
+                    avail_k = 0.0
+                    for il in 1:nlayers_sp
+                        avail_k += state.bed_mass[j, il, k]
+                    end
+                    if need_k > avail_k
+                        sc = max(avail_k, 0.0) / need_k
+                        if j <= n_faces_c && qf_c[j, k] > 0
+                            qf_c[j, k] *= sc
+                        end
+                        if j >= 2 && qf_c[j - 1, k] < 0
+                            qf_c[j - 1, k] *= sc
+                        end
+                    end
+                end
+            end
+        end
+        # Recompute pickup over the window from the blended flux field.
+        # Cells j0 and j1 mix one blended and one untouched face — still an
+        # exact divergence of the single coarse face array. The recompute
+        # range extends one cell past the window because the supply caps
+        # above may scale faces j0-1's and j1's shared faces, changing the
+        # divergence of cells j0-1 and j1+1 as well.
+        jlo_r = max(1, j0 - 1); jhi_r = min(state.jmax[l], j1 + 1)
+        @inbounds for k in 1:nf, j in jlo_r:jhi_r
+            if j == 1
+                state.pickup_fractions[1, k] =
+                    qf_c[1, k] / state.dxc[1] * delt * mass_per_m
+            elseif j == state.jmax[l]
+                state.pickup_fractions[j, k] =
+                    -qf_c[j - 1, k] / state.dxc[j] * delt * mass_per_m
+            else
+                state.pickup_fractions[j, k] =
+                    (qf_c[j, k] - qf_c[j - 1, k]) / state.dxc[j] * delt * mass_per_m
+            end
+        end
+        ws.n_applied += 1
+        return nothing
+    end
+
     # ---- 6. Conservative aggregation fine → coarse -------------------------
     # Fine cell i spans [e_{i-1}, e_i] with edges at node midpoints (patch
     # ends at the patch boundary nodes). Coarse cell j spans

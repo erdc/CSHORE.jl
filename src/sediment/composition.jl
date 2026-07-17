@@ -385,6 +385,12 @@ function update_bed_composition!(state::CshoreState, config::CshoreConfig,
         end
         dm[j] = -s
     end
+    if _ledger_on()
+        mpm0 = config.sediment.sg * 1000.0 * (1.0 - config.multifraction.porosity)
+        s0 = 0.0
+        @inbounds for j in 1:jmax_l; s0 += dm[j] * state.dxc[j]; end
+        _ledger_add!("bed_dm_entry", s0 / mpm0)   # should be ~0 (Σ pickup = 0)
+    end
 
     # Sub-view into state.bed_mass — we mutate it directly.
     m = view(state.bed_mass, 1:jmax_l, :, :)
@@ -415,6 +421,9 @@ function update_bed_composition!(state::CshoreState, config::CshoreConfig,
                         excess = pickup[j, k] - avail
                         pickup[j, k] = avail
                         dm[j] += excess   # less negative → smaller zb drop
+                        _ledger_on() && _ledger_add!("bed_geom_guard",
+                            excess * state.dxc[j] /
+                            (config.sediment.sg * 1000.0 * (1.0 - config.multifraction.porosity)))
                     end
                 end
             end
@@ -422,7 +431,18 @@ function update_bed_composition!(state::CshoreState, config::CshoreConfig,
     end
 
     # -------- 3. Prevent negative mass BEFORE shuffling --------
-    prevent_negative_mass!(m_arr, dm, pickup, jmax_l, nlayers, nf)
+    if _ledger_on()
+        mpm_l = config.sediment.sg * 1000.0 * (1.0 - config.multifraction.porosity)
+        s_before = 0.0
+        @inbounds for j in 1:jmax_l; s_before += dm[j] * state.dxc[j]; end
+        prevent_negative_mass!(m_arr, dm, pickup, jmax_l, nlayers, nf)
+        s_after = 0.0
+        @inbounds for j in 1:jmax_l; s_after += dm[j] * state.dxc[j]; end
+        abs(s_after - s_before) > 0.0 &&
+            _ledger_add!("bed_prevneg", (s_after - s_before) / mpm_l)
+    else
+        prevent_negative_mass!(m_arr, dm, pickup, jmax_l, nlayers, nf)
+    end
 
     # -------- 4. Snapshot per-layer normalized compositions --------
     # d[j, layer, k] = bed_mass[j, layer, k] / sum_k(bed_mass[j, layer, :])
@@ -567,6 +587,9 @@ function update_bed_composition!(state::CshoreState, config::CshoreConfig,
                     if deficit > 0.0
                         if get(ENV, "CSHORE_DISABLE_CLAMP_PASS3", "0") != "1"
                             dm[j] += deficit
+                            _ledger_on() && _ledger_add!("bed_pass3",
+                                deficit * state.dxc[j] /
+                                (config.sediment.sg * 1000.0 * (1.0 - config.multifraction.porosity)))
                         end
                         if MASS_DEBUG_ON[]
                             MASS_DEBUG_COUNTERS.m_clamp_unrecovered += deficit
@@ -615,9 +638,23 @@ function update_bed_composition!(state::CshoreState, config::CshoreConfig,
         # 2026). No-op where zb_hard = -Inf (floor_dz = -Inf).
         floor_dz = state.zb_hard[j, l] - state.zb[j, l]
         if dz < floor_dz
-            dz = floor_dz
-            dz_want = dz
+            if config.exact_mass
+                # BANK, don't forgive: the face fluxes already exported this
+                # sediment (Σ pickup = 0 accounted for it), so dropping the
+                # request would mint mass. The remainder stays in dzb_debt;
+                # the Step-2 limiter authorizes against hp+debt so it is
+                # never re-issued, and it executes when the thaw floor
+                # drops. dz_want is NOT reset.
+                dz = floor_dz
+            else
+                _ledger_on() && _ledger_add!("bed_floor_forgive",
+                    (floor_dz - dz) * state.dxc[j])
+                dz = floor_dz
+                dz_want = dz
+            end
         end
+        _ledger_on() && _ledger_add!("bed_dz_vs_dm",
+            (dz - dm[j] / mass_per_m) * state.dxc[j])
         state.dzb_debt[j, l] = dz_want - dz
         state.delzb[j, l] = dz
         state.zb[j, l] += dz
