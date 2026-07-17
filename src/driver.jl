@@ -120,6 +120,15 @@ function run_simulation!(config::CshoreConfig;
                 end
             end
         end
+        # Always flush the FINAL state: with a coarse output_interval_s the
+        # last partial window would otherwise never be written — a run whose
+        # duration is ≤ the interval records only the initial bed, and any
+        # longer run silently drops up to one interval of final evolution.
+        if writer !== nothing && state.time > writer.last_write_time + 1e-9
+            lock(NETCDF_IO_LOCK) do
+                write_step!(writer, state, state.time; prov_state=prov_state)
+            end
+        end
     finally
         writer !== nothing && lock(NETCDF_IO_LOCK) do
             close_netcdf!(writer)
