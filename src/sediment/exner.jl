@@ -420,19 +420,19 @@ function compute_timestep!(state::CshoreState, config::CshoreConfig, l::Int,
                 end
             end
             # `cell_out[j]` is in m²/s (outflow transport rate).
-            # Convert to mass leaving during `delt`: mass = q·dt·mass_per_m.
-            # Available sand: hp[j] * mass_per_m.
-            # NOTE (telescoping grids): this budget historically carries an
-            # implicit unit cell width (no division by dx). Kept unchanged on
-            # non-uniform grids for consistency with the uniform path; the
-            # hardbottom clamp + redistribute passes remain the exact
-            # enforcement mechanisms.
+            # Convert to the EROSION DEPTH it implies during `delt`:
+            # depth = q·dt / dxc[j] (m), compared against the available
+            # thickness hp[j] (m). The historical form omitted the /dxc —
+            # dimensionally an implicit 1 m cell width — which at dx=5
+            # let 5× the available sand leave before the limiter fired,
+            # forcing the downstream hp-cap/ADJUST/redistribute cascade
+            # (and its mass drift) to do the real enforcement.
             @inbounds for j in 1:jmax_l
                 hp_j = state.hp[j, l]
                 if hp_j == Inf
                     continue       # no constraint
                 end
-                mass_out = cell_out[j] * delt * mass_per_m
+                mass_out = cell_out[j] * delt * mass_per_m / dxc[j]
                 mass_avail = hp_j * mass_per_m
                 if mass_out > mass_avail && mass_out > 0
                     scale = mass_avail / mass_out
@@ -1062,6 +1062,14 @@ function apply_hardbottom_clamp!(state::CshoreState, config::CshoreConfig, l::In
             end
             state.zb[j, l] = zh
             d = 0.0
+            # Forgive any banked erosion debt at a cell the clamp had to
+            # lift: the debt refers to sediment below the floor that does
+            # not exist, and re-applying it next sub-step would re-dig the
+            # hole (debt→dig→clamp pump — see the floor guard in
+            # update_bed_composition! Step 9).
+            if state.dzb_debt[j, l] < 0.0
+                state.dzb_debt[j, l] = 0.0
+            end
         end
         state.hp[j, l] = d
     end

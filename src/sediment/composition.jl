@@ -605,6 +605,19 @@ function update_bed_composition!(state::CshoreState, config::CshoreConfig,
         if isfinite(max_dz) && max_dz > 0.0 && abs(dz_want) > max_dz
             dz = sign(dz_want) * max_dz
         end
+        # FLOOR GUARD: never erode below the hardbottom, and FORGIVE the
+        # below-floor part of the request instead of banking it. Banked
+        # below-floor debt is unpayable (that sediment is frozen substrate),
+        # and re-applying it every sub-step drives zb under zb_hard so the
+        # end-of-substep clamp lifts it back — a perpetual debt→dig→clamp
+        # pump measured at ±2000 m³/m/yr gross on the Tuk scour floor, whose
+        # imperfect cancellation was the dominant mass drift (ledger, July
+        # 2026). No-op where zb_hard = -Inf (floor_dz = -Inf).
+        floor_dz = state.zb_hard[j, l] - state.zb[j, l]
+        if dz < floor_dz
+            dz = floor_dz
+            dz_want = dz
+        end
         state.dzb_debt[j, l] = dz_want - dz
         state.delzb[j, l] = dz
         state.zb[j, l] += dz
