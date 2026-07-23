@@ -427,10 +427,27 @@ function compute_timestep!(state::CshoreState, config::CshoreConfig, l::Int,
             # let 5× the available sand leave before the limiter fired,
             # forcing the downstream hp-cap/ADJUST/redistribute cascade
             # (and its mass drift) to do the real enforcement.
+            # Substrate cap for exact_mass without a hardbottom (Option A,
+            # supply-cap branch — 2026). When zb_hard = -Inf the legacy
+            # convention treats sediment as an infinite reservoir (hp = Inf,
+            # authorizer skipped), which lets runaway erosion mint mass at
+            # the Step-7 reservoir feed. In exact_mass we instead cap outflow
+            # at the physical bed_mass thickness so face fluxes never over-
+            # draw the actual substrate. See composition.jl:489 for the paired
+            # gate that disables the reservoir feed under the same condition.
+            nlayers_bm = size(state.bed_mass, 2)
             @inbounds for j in 1:jmax_l
                 hp_j = state.hp[j, l]
                 if hp_j == Inf
-                    continue       # no constraint
+                    if config.exact_mass
+                        substrate_m = 0.0
+                        for il in 1:nlayers_bm, kbm in 1:nf
+                            substrate_m += state.bed_mass[j, il, kbm]
+                        end
+                        hp_j = substrate_m / mass_per_m
+                    else
+                        continue   # legacy: no constraint
+                    end
                 end
                 mass_out = cell_out[j] * delt * mass_per_m / dxc[j]
                 # exact_mass: authorize against hp NET of pending dzb_debt.
@@ -462,22 +479,92 @@ function compute_timestep!(state::CshoreState, config::CshoreConfig, l::Int,
                 end
             end
 
-            # exact_mass: PER-FRACTION outflow limiter at thin-cover cells.
+            # exact_mass INFLOW authorizer (Option A supply-cap, 2026).
+            # Symmetric to the outflow authorizer above: caps GROSS INFLOW
+            # into each cell at its layer-stack capacity so the downstream
+            # composition step never has to invoke Case-2 discard
+            # (composition.jl:243 sets pickup[j,k]=0 when the top n_full
+            # layers get filled with fresh deposit, silently dropping the
+            # leftover). Case 2 fires when `dm[j]/mx ≥ nlayers`, i.e. when
+            # net deposition exceeds `nlayers * mx` where mx is current
+            # top-layer mass. We cap net deposition by scaling the
+            # inflowing face fluxes; the sending cell just releases less
+            # (already-authorized outflow becomes a smaller flux, which
+            # remains consistent with its substrate cap). Exactly
+            # conservative — the un-transported mass stays in the sender.
+            if config.exact_mass
+                # MULTI-PASS inflow authorizer. Each pass recomputes cell_in
+                # and cell_out_now FROM SCRATCH against the current (mutated)
+                # q_face, then scales down inflowing faces at any cell whose
+                # net inflow exceeds `nlayers × mx` (the Case-2 discard
+                # threshold in composition.jl). Loop until no cell needs
+                # scaling, up to `max_sweeps`. Single-pass version had a
+                # stale-accumulator bug: scaling cell j's inflowing face
+                # also reduced its neighbor's outflow through that face, but
+                # the neighbor's `cell_out_now` snapshot pre-dated the scale,
+                # so subsequent iterations used the wrong balance.
+                max_sweeps = 10
+                for _sweep in 1:max_sweeps
+                    cell_in = zeros(Float64, jmax_l)
+                    cell_out_now = zeros(Float64, jmax_l)
+                    @inbounds for k in 1:nf
+                        for f in 1:n_faces
+                            q = q_face[f, k]
+                            if q > 0
+                                cell_in[f + 1] += q
+                                cell_out_now[f] += q
+                            elseif q < 0
+                                cell_in[f] += -q
+                                cell_out_now[f + 1] += -q
+                            end
+                        end
+                    end
+                    any_fire = false
+                    @inbounds for j in 1:jmax_l
+                        mx = 0.0
+                        for k in 1:nf
+                            mx += state.bed_mass[j, 1, k]
+                        end
+                        mx > 0.0 || continue
+                        net_in_mass = (cell_in[j] - cell_out_now[j]) *
+                                      delt * mass_per_m / dxc[j]
+                        cap_mass = nlayers_bm * mx
+                        net_in_mass > cap_mass || continue
+                        any_fire = true
+                        excess = net_in_mass - cap_mass
+                        gross_in_mass = cell_in[j] * delt * mass_per_m / dxc[j]
+                        gross_in_mass > 0.0 || continue
+                        scale = max(0.0, (gross_in_mass - excess) / gross_in_mass)
+                        for k in 1:nf
+                            if j >= 2 && q_face[j - 1, k] > 0
+                                q_face[j - 1, k] *= scale
+                            end
+                            if j <= n_faces && q_face[j, k] < 0
+                                q_face[j, k] *= scale
+                            end
+                        end
+                    end
+                    any_fire || break
+                end
+            end
+
+            # exact_mass: PER-FRACTION outflow limiter.
             # The total-hp scaling above bounds geometric availability, but
             # a single fraction can still over-draw its own bed stock —
-            # downstream that fires the geometric guard in
-            # update_bed_composition!, which repairs dm[j] locally and
-            # MINTS mass. Capping the fraction's outflow at the face level
-            # is exactly conservative (the downstream cell just receives
-            # less). Restricted to cells within one layer_thickness of the
-            # hardbottom — elsewhere the deep-reservoir convention makes
-            # per-fraction stock effectively unbounded.
+            # downstream that fires the composition-layer geom-guard/Pass-3
+            # cascade, which repairs dm[j] locally and MINTS mass. Capping
+            # the fraction's outflow at the face level is exactly
+            # conservative (the downstream cell just receives less).
+            #
+            # supply-cap branch (2026): fires UNCONDITIONALLY under
+            # exact_mass, not just at thin-cover cells. The original
+            # `hp < layer_h` gate assumed the Step-7 deep reservoir made
+            # per-fraction stock effectively unbounded elsewhere; Change 2
+            # gates that reservoir off in exact_mass mode, so per-fraction
+            # stock is bounded everywhere and the cap must apply everywhere.
             if config.exact_mass
                 nlayers_hb = size(state.bed_mass, 2)
-                layer_h_hb = config.multifraction.layer_thickness
                 @inbounds for j in 1:jmax_l
-                    hp_j = state.hp[j, l]
-                    (isfinite(hp_j) && hp_j < layer_h_hb) || continue
                     for k in 1:nf
                         out_k = 0.0
                         if j <= n_faces && q_face[j, k] > 0

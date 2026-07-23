@@ -489,15 +489,23 @@ function update_bed_composition!(state::CshoreState, config::CshoreConfig,
     # -------- 7. Feed deepest layer from infinite reservoir on erosion --------
     # For erosion cells, add back `-dm * initial_fractions[k]` to the deepest
     # layer so it doesn't drain (Aeolis convention).
-    init_frac = config.multifraction.initial_fractions
-    @inbounds for j in 1:jmax_l
-        if dm[j] < 0   # erosion cell
-            for k in 1:nf
-                # `-dm * initial_frac` is positive → adds mass to deepest layer
-                m_arr[j, nlayers, k] -= dm[j] * init_frac[k]
-            end
-            if MASS_DEBUG_ON[]
-                MASS_DEBUG_COUNTERS.m_step7_reservoir += -dm[j]
+    #
+    # In exact_mass mode the reservoir feed is DISABLED (supply-cap branch,
+    # 2026): this feed mints mass at every erosion step, which is inconsistent
+    # with the flux-space conservation guarantee. Instead, exner.jl's outflow
+    # authorizer supply-caps face fluxes at the actual bed_mass thickness so
+    # cells never over-erode in the first place, and no reservoir is needed.
+    if !config.exact_mass
+        init_frac = config.multifraction.initial_fractions
+        @inbounds for j in 1:jmax_l
+            if dm[j] < 0   # erosion cell
+                for k in 1:nf
+                    # `-dm * initial_frac` is positive → adds mass to deepest layer
+                    m_arr[j, nlayers, k] -= dm[j] * init_frac[k]
+                end
+                if MASS_DEBUG_ON[]
+                    MASS_DEBUG_COUNTERS.m_step7_reservoir += -dm[j]
+                end
             end
         end
     end
