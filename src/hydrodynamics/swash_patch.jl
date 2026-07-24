@@ -432,15 +432,27 @@ function _apply_swash_patch_pickup!(state::CshoreState, config::CshoreConfig,
         # stock, not the coarse cells' hp/bed_mass, so a blended face can
         # over-draw a thin-cover coarse cell. Scaling faces is exactly
         # conservative (the downstream cell just receives less).
+        #
+        # supply-cap branch (2026): applies to ALL cells, not just thin-cover.
+        # Outflow cap uses MIN(hp+debt, Σ bed_mass) — so ALT-only thermal
+        # cells with large hp but nominal 3×0.1m substrate get capped at the
+        # substrate limit. Also adds symmetric INFLOW cap so post-splice
+        # coarse fluxes never over-fill a cell (Case-2 discard in
+        # composition would otherwise mint mass silently).
         if config.options.isedav != 0
             nlayers_sp = size(state.bed_mass, 2)
-            layer_h_sp = config.multifraction.layer_thickness
             n_faces_c = state.jmax[l] - 1
             @inbounds for j in j0:j1
                 hp_j = state.hp[j, l]
-                isfinite(hp_j) || continue
-                hp_auth = max(0.0, hp_j + state.dzb_debt[j, l])
-                # Total-hp cap on the cell's outflow through its two faces.
+                # Substrate-based fallback: bounds hp at physical bed_mass.
+                substrate_m = 0.0
+                for il in 1:nlayers_sp, k in 1:nf
+                    substrate_m += state.bed_mass[j, il, k]
+                end
+                substrate_hp = substrate_m / mass_per_m
+                hp_eff = isfinite(hp_j) ? min(hp_j, substrate_hp) : substrate_hp
+                hp_auth = max(0.0, hp_eff + state.dzb_debt[j, l])
+                # OUTFLOW cap.
                 out_tot = 0.0
                 for k in 1:nf
                     if j <= n_faces_c && qf_c[j, k] > 0
@@ -464,8 +476,9 @@ function _apply_swash_patch_pickup!(state::CshoreState, config::CshoreConfig,
                         end
                     end
                 end
-                # Per-fraction stock cap at thin-cover cells.
-                hp_j < layer_h_sp || continue
+                # Per-fraction stock cap — UNCONDITIONAL (thin-cover gate
+                # removed because Step-7 reservoir feed is off under
+                # exact_mass, so per-fraction stock is bounded everywhere).
                 for k in 1:nf
                     out_k = 0.0
                     if j <= n_faces_c && qf_c[j, k] > 0
@@ -490,6 +503,45 @@ function _apply_swash_patch_pickup!(state::CshoreState, config::CshoreConfig,
                         end
                     end
                 end
+            end
+
+            # INFLOW cap — symmetric to the exner-time one. Multi-pass so
+            # scaling at cell j doesn't leave stale accumulators at neighbors.
+            for _sweep in 1:10
+                any_fire = false
+                cell_in_sp  = zeros(Float64, state.jmax[l])
+                cell_out_sp = zeros(Float64, state.jmax[l])
+                for k in 1:nf, f in 1:n_faces_c
+                    q = qf_c[f, k]
+                    if q > 0
+                        cell_in_sp[f + 1] += q; cell_out_sp[f] += q
+                    elseif q < 0
+                        cell_in_sp[f] += -q;    cell_out_sp[f + 1] += -q
+                    end
+                end
+                for j in j0:j1
+                    mx_c = 0.0
+                    for k in 1:nf; mx_c += state.bed_mass[j, 1, k]; end
+                    mx_c > 0 || continue
+                    net_in = (cell_in_sp[j] - cell_out_sp[j]) *
+                             delt * mass_per_m / state.dxc[j]
+                    cap = nlayers_sp * mx_c
+                    net_in > cap || continue
+                    any_fire = true
+                    excess = net_in - cap
+                    gross_in = cell_in_sp[j] * delt * mass_per_m / state.dxc[j]
+                    gross_in > 0 || continue
+                    sc = max(0.0, (gross_in - excess) / gross_in)
+                    for k in 1:nf
+                        if j >= 2 && qf_c[j - 1, k] > 0
+                            qf_c[j - 1, k] *= sc
+                        end
+                        if j <= n_faces_c && qf_c[j, k] < 0
+                            qf_c[j, k] *= sc
+                        end
+                    end
+                end
+                any_fire || break
             end
         end
         # Recompute pickup over the window from the blended flux field.
