@@ -507,7 +507,7 @@ function _apply_swash_patch_pickup!(state::CshoreState, config::CshoreConfig,
 
             # INFLOW cap — symmetric to the exner-time one. Multi-pass so
             # scaling at cell j doesn't leave stale accumulators at neighbors.
-            for _sweep in 1:10
+            for _sweep in 1:100    # bumped — extreme events need more sweeps to converge
                 any_fire = false
                 cell_in_sp  = zeros(Float64, state.jmax[l])
                 cell_out_sp = zeros(Float64, state.jmax[l])

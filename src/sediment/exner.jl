@@ -503,7 +503,7 @@ function compute_timestep!(state::CshoreState, config::CshoreConfig, l::Int,
                 # also reduced its neighbor's outflow through that face, but
                 # the neighbor's `cell_out_now` snapshot pre-dated the scale,
                 # so subsequent iterations used the wrong balance.
-                max_sweeps = 10
+                max_sweeps = 100    # bumped from 10 — extreme forcing events need more sweeps for the multi-cell scale-down to converge (drift attribution: 2014-2017 storm era accounted for 30 m² of the residual)
                 for _sweep in 1:max_sweeps
                     cell_in = zeros(Float64, jmax_l)
                     cell_out_now = zeros(Float64, jmax_l)
