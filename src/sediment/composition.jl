@@ -140,7 +140,8 @@ function prevent_negative_mass!(
     pickup::Matrix{Float64},
     jmax::Int,
     nlayers::Int,
-    nf::Int,
+    nf::Int;
+    dm_extra::Union{Nothing,Vector{Float64}} = nothing,
 )
     ero = zeros(nf)
     dep = zeros(nf)
@@ -189,6 +190,16 @@ function prevent_negative_mass!(
         # Deposition larger than one full layer mass. Fill top layers with
         # fresh deposit and shift existing sediment down whole-layers,
         # until remaining deposit is sub-layer-sized.
+        #
+        # supply-cap branch (2026): Case 2 reduces dm[j] by the whole-layer
+        # fills and zeroes the leftover — composition bookkeeping that also
+        # silently removes that deposit from the zb update (the bed never
+        # rises by the swallowed mass → the dominant exact_mass drift,
+        # −27 m³/m over the Line 5 23-yr hindcast). When `dm_extra` is
+        # provided, the swallowed amount is recorded there instead of being
+        # lost; update_bed_composition! adds it back at the Step-9 zb update
+        # (through the max_dzb/debt machinery, which is conservative).
+        dm_before_case2 = dm[j]
         if dm[j] > 0
             mx = 0.0
             for k in 1:nf
@@ -251,6 +262,13 @@ function prevent_negative_mass!(
                         dm[j] = new_dm
                     end
                 end
+            end
+        end
+        # Bank whatever Case 2 swallowed so the zb update stays conservative.
+        if dm_extra !== nothing
+            swallowed = dm_before_case2 - dm[j]
+            if swallowed != 0.0
+                dm_extra[j] += swallowed
             end
         end
     end
@@ -431,17 +449,25 @@ function update_bed_composition!(state::CshoreState, config::CshoreConfig,
     end
 
     # -------- 3. Prevent negative mass BEFORE shuffling --------
+    # exact_mass: dm_extra banks the deposit Case 2 swallows from dm so the
+    # Step-9 zb update can restore it (zb-volume conservation).
+    dm_extra = config.exact_mass ? zeros(jmax_l) : nothing
     if _ledger_on()
         mpm_l = config.sediment.sg * 1000.0 * (1.0 - config.multifraction.porosity)
         s_before = 0.0
         @inbounds for j in 1:jmax_l; s_before += dm[j] * state.dxc[j]; end
-        prevent_negative_mass!(m_arr, dm, pickup, jmax_l, nlayers, nf)
+        prevent_negative_mass!(m_arr, dm, pickup, jmax_l, nlayers, nf; dm_extra)
         s_after = 0.0
         @inbounds for j in 1:jmax_l; s_after += dm[j] * state.dxc[j]; end
         abs(s_after - s_before) > 0.0 &&
             _ledger_add!("bed_prevneg", (s_after - s_before) / mpm_l)
+        if dm_extra !== nothing
+            s_extra = 0.0
+            @inbounds for j in 1:jmax_l; s_extra += dm_extra[j] * state.dxc[j]; end
+            abs(s_extra) > 0.0 && _ledger_add!("bed_case2_restored", s_extra / mpm_l)
+        end
     else
-        prevent_negative_mass!(m_arr, dm, pickup, jmax_l, nlayers, nf)
+        prevent_negative_mass!(m_arr, dm, pickup, jmax_l, nlayers, nf; dm_extra)
     end
 
     # -------- 4. Snapshot per-layer normalized compositions --------
@@ -490,22 +516,23 @@ function update_bed_composition!(state::CshoreState, config::CshoreConfig,
     # For erosion cells, add back `-dm * initial_fractions[k]` to the deepest
     # layer so it doesn't drain (Aeolis convention).
     #
-    # In exact_mass mode the reservoir feed is DISABLED (supply-cap branch,
-    # 2026): this feed mints mass at every erosion step, which is inconsistent
-    # with the flux-space conservation guarantee. Instead, exner.jl's outflow
-    # authorizer supply-caps face fluxes at the actual bed_mass thickness so
-    # cells never over-erode in the first place, and no reservoir is needed.
-    if !config.exact_mass
-        init_frac = config.multifraction.initial_fractions
-        @inbounds for j in 1:jmax_l
-            if dm[j] < 0   # erosion cell
-                for k in 1:nf
-                    # `-dm * initial_frac` is positive → adds mass to deepest layer
-                    m_arr[j, nlayers, k] -= dm[j] * init_frac[k]
-                end
-                if MASS_DEBUG_ON[]
-                    MASS_DEBUG_COUNTERS.m_step7_reservoir += -dm[j]
-                end
+    # supply-cap note (2026): this feed is MOVING-WINDOW bookkeeping, not
+    # mass minting — the tracked nlayers×layer_h stack slides down with the
+    # eroding surface, and the feed represents substrate entering the window
+    # from below (the exact symmetric of the Case-2 bottom-layer overflow on
+    # deposition, where old content leaves the window). It never touches
+    # dm/zb, so it cannot cause zb-volume drift. An earlier supply-cap
+    # revision gated it off under exact_mass; that starved per-fraction
+    # stocks and over-constrained transport. Kept unconditional.
+    init_frac = config.multifraction.initial_fractions
+    @inbounds for j in 1:jmax_l
+        if dm[j] < 0   # erosion cell
+            for k in 1:nf
+                # `-dm * initial_frac` is positive → adds mass to deepest layer
+                m_arr[j, nlayers, k] -= dm[j] * init_frac[k]
+            end
+            if MASS_DEBUG_ON[]
+                MASS_DEBUG_COUNTERS.m_step7_reservoir += -dm[j]
             end
         end
     end
@@ -631,7 +658,11 @@ function update_bed_composition!(state::CshoreState, config::CshoreConfig,
         # +113 m³/m (telescoped) elevation-volume drift per 0.75 yr, with
         # positive sign because erosion spikes clamp more often than
         # deposition (mass-ledger attribution, July 2026).
-        dz_want = dm[j] / mass_per_m + state.dzb_debt[j, l]
+        # exact_mass: restore the deposit Case 2 swallowed (dm_extra) so zb
+        # integrates the full pickup mass. Goes through the same max_dzb
+        # clamp + debt banking as everything else — conservative.
+        dm_j_eff = dm_extra === nothing ? dm[j] : dm[j] + dm_extra[j]
+        dz_want = dm_j_eff / mass_per_m + state.dzb_debt[j, l]
         dz = dz_want
         if isfinite(max_dz) && max_dz > 0.0 && abs(dz_want) > max_dz
             dz = sign(dz_want) * max_dz
@@ -662,7 +693,7 @@ function update_bed_composition!(state::CshoreState, config::CshoreConfig,
             end
         end
         _ledger_on() && _ledger_add!("bed_dz_vs_dm",
-            (dz - dm[j] / mass_per_m) * state.dxc[j])
+            (dz - dm_j_eff / mass_per_m) * state.dxc[j])
         state.dzb_debt[j, l] = dz_want - dz
         state.delzb[j, l] = dz
         state.zb[j, l] += dz
