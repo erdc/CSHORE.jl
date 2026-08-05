@@ -412,8 +412,6 @@ using CSHORE: lwave_dispersion, trapz_integrate, smooth_tridiagonal!,
         @test sed.gsd50s ≈ 9.81 * 1.65 * 0.3e-3 * 0.05 rtol=1e-12
         # BLD = BLP / GSGM1 (FORTRAN line 1739)
         @test sed.bld ≈ 2e-3 / (9.81 * 1.65) rtol=1e-12
-        # CSEDIA = 2·d50 (FORTRAN line 1737)
-        @test sed.csedia ≈ 2.0 * 0.3e-3 rtol=1e-12
         # Fall velocity derived via Soulsby — should be positive and reasonable
         @test sed.wf > 0
         @test sed.wf < 0.1     # 0.3 mm sand ≈ 4 cm/s

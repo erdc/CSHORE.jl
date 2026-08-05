@@ -352,7 +352,6 @@ function _build_multifraction(d::Dict, base::String, n_bathy::Int)
         :nlayers => 3, :layer_thickness => 0.1, :porosity => 0.4,
         :transport_formula => :original,
         :use_size_dependent_shields => true, :use_hiding_exposure => false,
-        :use_grainsize_tadapt => true,
         :n_face_flux_smooth => 3, :n_pickup_smooth => 10,
         :n_composition_smooth => 1)
     merge!(kw, _overlay_struct_kwargs(MultifractionConfig, d;

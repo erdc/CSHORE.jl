@@ -710,9 +710,6 @@ function build_config(; dx::Float64, bathymetry_x::Vector{Float64},
                        windshear::Union{Nothing,WindShearConfig}=nothing,
                        ig::Union{Nothing,IgConfig}=nothing,
                        undertow::Union{Nothing,UndertowConfig}=nothing,
-                       asymm::Union{Nothing,AsymmetryConfig}=nothing,
-                       phase_lag::Union{Nothing,PhaseLagConfig}=nothing,
-                       bailard::Union{Nothing,BailardConfig}=nothing,
                        wave_nonlinearity::Union{Nothing,WaveNonlinearityConfig}=nothing,
                        groundwater::Union{Nothing,GroundwaterConfig}=nothing,
                        rcrest::Float64=NaN,
@@ -762,15 +759,12 @@ function build_config(; dx::Float64, bathymetry_x::Vector{Float64},
     if wave_nonlinearity === nothing
         legacy_used = (facSK != 1.0) || (facAS != 0.0) || (ur_sk_ref != 0.20) ||
                       (alpha_sk != 0.0) || (biphase_relax_L != 0.0) ||
-                      (asymm !== nothing) || (phase_lag !== nothing) ||
-                      (bailard !== nothing) ||
-                      (options.iasym != 0) || (options.iskew_spatial != 0)
+                      (options.iasym != 0)
         if legacy_used
             Base.depwarn(
                 "Legacy wave-nonlinearity kwargs (facSK / facAS / ur_sk_ref / " *
-                "alpha_sk / biphase_relax_L / asymm / phase_lag / bailard) and " *
-                "OptionFlags.iasym / iskew_spatial are deprecated. Pass " *
-                "`wave_nonlinearity = WaveNonlinearityConfig(...)` to build_config " *
+                "alpha_sk / biphase_relax_L) and OptionFlags.iasym are deprecated. " *
+                "Pass `wave_nonlinearity = WaveNonlinearityConfig(...)` to build_config " *
                 "instead — see the WaveNonlinearityConfig docstring for fields.",
                 :build_config)
         end
@@ -886,15 +880,6 @@ function build_config(; dx::Float64, bathymetry_x::Vector{Float64},
                              isedav=1)
     end
 
-    # Deprecation: the asymm/phase_lag/bailard sub-configs are superseded by
-    # the unified wave_nonlinearity surface. They still work (nonlinearity()
-    # fans them out) but warn so callers migrate.
-    if asymm !== nothing || phase_lag !== nothing || bailard !== nothing
-        @warn "build_config: `asymm`/`phase_lag`/`bailard` are deprecated — " *
-              "use `wave_nonlinearity=WaveNonlinearityConfig(...)` instead. " *
-              "These kwargs will be removed in a future release." maxlog=1
-    end
-
     # Optional thermal BCs: if any of thermal_time/T_air/T_water are
     # supplied, all three must be and must match. Falls back to the wave
     # BC time grid when `thermal_time` is omitted.
@@ -987,9 +972,6 @@ function build_config(; dx::Float64, bathymetry_x::Vector{Float64},
                          windshear=windshear,
                          ig=ig,
                          undertow=undertow,
-                         asymm=asymm,
-                         phase_lag=phase_lag,
-                         bailard=bailard,
                          wave_nonlinearity=wave_nonlinearity,
                          groundwater=groundwater,
                          diffusion=diffusion,
