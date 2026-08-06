@@ -543,6 +543,19 @@ end
 # ── Thermal ──────────────────────────────────────────────────────────────────
 
 function _build_thermal_config(d::Dict)
+    # Back-compat: the former alt_slope_projection(bool)+alt_slope_factor_max
+    # pair is now the single alt_lateral_max (max sec-θ factor; 1.0 = off).
+    # Translate old keys so existing .cshore files keep working.
+    if (haskey(d, "alt_slope_projection") || haskey(d, "alt_slope_factor_max")) &&
+       !haskey(d, "alt_lateral_max")
+        proj = get(d, "alt_slope_projection", false)
+        proj = proj isa Bool ? proj : (proj == 1 || proj == "true" || proj == "1")
+        d = merge(d, Dict("alt_lateral_max" =>
+            (proj ? Float64(get(d, "alt_slope_factor_max", 6.0)) : 1.0)))
+        @warn "read_cshorejl [thermal]: `alt_slope_projection`/`alt_slope_factor_max` " *
+              "are deprecated — use `alt_lateral_max` (1.0 = off). Translated to " *
+              "alt_lateral_max=$(d["alt_lateral_max"])." maxlog=1
+    end
     # Reader's historical defaults, then EVERY ThermalConfig field is settable
     # by name (alt_min, alt_max, scour_floor_factor, snow/insulation, ...).
     kw = Dict{Symbol,Any}(
@@ -551,7 +564,8 @@ function _build_thermal_config(d::Dict)
         :moisture => 0.35, :T_init => -5.0, :T_lower => -5.0,
         :z_bottom => -Inf, :cfl_safety => 0.4)
     merge!(kw, _overlay_struct_kwargs(ThermalConfig, d;
-        reserved=["active", "thermal_bc_file", "T_air", "T_water", "time"]))
+        reserved=["active", "thermal_bc_file", "T_air", "T_water", "time",
+                  "alt_slope_projection", "alt_slope_factor_max"]))
     ThermalConfig(; kw...)
 end
 

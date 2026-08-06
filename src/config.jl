@@ -899,15 +899,16 @@ Base.@kwdef struct ThermalConfig
     # Surface-normal ALT projection ("lateral thaw" on steep faces). The 1D
     # thermal columns measure thaw VERTICALLY from the local surface, but on a
     # steep bluff face heat enters laterally: the frozen boundary lies ~ALT
-    # along the surface NORMAL, not one ALT below the crest elevation. When
-    # enabled, the thermal hardbottom uses ALT·sec(θ) (θ = local surface
-    # slope): flat ground unchanged (sec 0 = 1), steep faces get an erodible
-    # layer measured along the face normal — enabling lateral, thaw-paced
-    # face retreat. Geometric proxy for the legacy `compute_hardbottom_combined`
-    # surface-distance projection dropped in the port. Factor capped at
-    # `alt_slope_factor_max` (near-vertical faces).
-    alt_slope_projection::Bool = false
-    alt_slope_factor_max::Float64 = 6.0
+    # along the surface NORMAL, so the vertical erodible depth is ALT·sec(θ)
+    # (θ = local surface slope) — enabling lateral, thaw-paced face retreat.
+    # `alt_lateral_max` is the MAX sec(θ) factor applied (a single dial):
+    #   1.0 → OFF (sec clamped to 1 = geometrically neutral; the default).
+    #   >1  → lateral thaw on, capped at this value (≈2 ≈ one summer's thaw
+    #         below the face; 6 = aggressive). NB the discrete slope steepens
+    #         on finer grids, so this cap also bounds grid-resolution
+    #         sensitivity of the projection. (Replaces the former
+    #         alt_slope_projection::Bool + alt_slope_factor_max::Float64 pair.)
+    alt_lateral_max::Float64 = 1.0
     scour_floor_z::Float64 = -Inf   # ABSOLUTE elevation floor (m): the bed may
                                     # never erode below this level anywhere.
                                     # Bounds subaqueous thaw-scour (warm-water BC
