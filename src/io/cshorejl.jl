@@ -165,6 +165,7 @@ function read_cshorejl(path::AbstractString)
     facAS           = Float64(get(d, "facAS", 0.0))
     max_dzb         = Float64(get(d, "max_dzb_per_step", 0.1))
     min_substep     = Float64(get(d, "min_substep_s", 0.0))
+    dzb_dt_ctrl     = Bool(get(d, "dzb_dt_control", false))
     scour_floor_root = Float64(get(d, "scour_floor_z", -Inf))
     morph_diff       = Float64(get(d, "morph_diffusion", 0.0))
     aval_window     = Bool(get(d, "avalanche_per_window", false))
@@ -216,6 +217,7 @@ function read_cshorejl(path::AbstractString)
         gamma_min=gamma_min, gamma_max=gamma_max,
         facSK=facSK, facAS=facAS,
         max_dzb_per_step=max_dzb,
+        dzb_dt_control=dzb_dt_ctrl,
         min_substep_s=min_substep,
         scour_floor_z=scour_floor_root,
         morph_diffusion=morph_diff,

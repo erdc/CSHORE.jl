@@ -1609,6 +1609,14 @@ Base.@kwdef struct CshoreConfig
     sismax::Float64 = 1.0
     # Morphology stability
     max_dzb_per_step::Float64 = 0.1
+    # Cap-as-timestep mode: fold max_dzb_per_step into the adaptive sub-step
+    # (delt ≤ cap / max bed-change rate) instead of clipping the bed update
+    # and banking the remainder in dzb_debt. The clip+debt path is sequence-
+    # dependent and has no continuum limit (results do not converge as the
+    # cap shrinks); with dt control the cap becomes a true discretization
+    # parameter — refining it converges. The downstream clip remains as a
+    # safety net (binds only when min_substep_s overrides the cap step).
+    dzb_dt_control::Bool = false
     morph_diffusion::Float64   = 0.0
     # Performance: floor on the adaptive morphodynamic sub-step (s). The CFL
     # step delt = min(dxf)/cbmax collapses to seconds when one avalanche-

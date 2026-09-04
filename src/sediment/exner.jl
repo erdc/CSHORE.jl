@@ -387,6 +387,48 @@ function compute_timestep!(state::CshoreState, config::CshoreConfig, l::Int,
             end
         end
 
+        # --- Cap-as-timestep refinement (config.dzb_dt_control) -----------
+        # Fold max_dzb_per_step into the sub-step: delt ≤ cap / max bed-
+        # change rate, computed from the assembled (pre-authorizer) face-
+        # flux divergence. With the cap in delt, the composition-layer
+        # clip+debt path should never bind (debt ≈ 0) and shrinking the
+        # cap is genuine dt-refinement with a continuum limit — unlike
+        # clip-and-bank, whose deferred repayments are sequence-dependent.
+        # Runs BEFORE the Step-2 authorizers, which scale q_face using the
+        # final delt. Skipped for the swash-patch caller (delt_override):
+        # the patch must reuse the coarse-grid sub-step.
+        if config.dzb_dt_control && delt_override === nothing &&
+           isfinite(config.max_dzb_per_step)
+            max_rate = 0.0
+            @inbounds for j in 1:jmax_l
+                div_j = 0.0
+                for k in 1:nf
+                    qR = j <= n_faces ? q_face[j, k] : 0.0
+                    qL = j >= 2      ? q_face[j - 1, k] : 0.0
+                    div_j += qR - qL
+                end
+                r = abs(div_j) / dxc[j]        # bed-change rate (m/s)
+                r > max_rate && (max_rate = r)
+            end
+            if max_rate > 0.0
+                delt_cap = config.max_dzb_per_step / max_rate
+                # min_substep_s performance floor still wins (the clip+debt
+                # safety net absorbs the overshoot in that regime).
+                if config.min_substep_s > 0.0 && delt_cap < config.min_substep_s
+                    delt_cap = config.min_substep_s
+                end
+                if delt_cap < delt
+                    delt = delt_cap
+                    iend = false
+                    if state.time + delt ≥ t_window_end
+                        delt = t_window_end - state.time
+                        iend = true
+                    end
+                    state.delt = delt
+                end
+            end
+        end
+
         # --- Step 2: Hardbottom limiter on outflow face fluxes -----------
         # For each cell j, compute the total mass that would leave
         # through its two faces in the current sub-step. If that exceeds
