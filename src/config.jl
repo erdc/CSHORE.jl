@@ -261,6 +261,7 @@ Base.@kwdef struct MultifractionConfig
     # doesn't. 0 = keep legacy pass-count behavior.
     pickup_smoothing_length::Float64    = 0.0   # σ for pickup smoothing (m)
     face_flux_smoothing_length::Float64 = 0.0   # σ for face-flux smoothing (m)
+    composition_smoothing_length::Float64 = 0.0 # σ for active_frac smoothing (m)
     pickup_smoother::Bool      = false # hp-weighted, locally NON-conservative; incompatible
                                        # with exact_mass (default). true = legacy smoothing.
     pickup_wetgate::Bool       = false # true = confine pickup smoothing to wet cells
@@ -2075,3 +2076,21 @@ const SQR8  = sqrt(8.0)
 const PI2   = 2π
 const SQRG1 = sqrt(GRAV)
 const SQRG2 = GRAV * sqrt(GRAV)
+
+
+"""
+    smoothing_passes(L, dx_ref, n_fallback) -> Int
+
+Unified smoothing-strength convention: a physical Gaussian-equivalent
+σ = `L` (meters) converts to 1-2-1 kernel pass count n = 2(L/dx_ref)².
+`L ≤ 0` falls back to the explicit pass count `n_fallback` (the legacy,
+grid-DEPENDENT spelling — prefer the length). Used by all three smoothers:
+pickup (`pickup_smoothing_length`), face flux (`face_flux_smoothing_length`),
+and active-composition (`composition_smoothing_length`).
+"""
+function smoothing_passes(L::Float64, dx_ref::Float64, n_fallback::Int)
+    L > 0.0 || return n_fallback
+    n = max(1, round(Int, 2.0 * (L / dx_ref)^2))
+    n > 1000 && @warn "smoothing length $(L) m at dx_ref=$(dx_ref) m → $(n) passes (slow)" maxlog=1
+    return n
+end

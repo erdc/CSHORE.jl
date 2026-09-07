@@ -266,13 +266,9 @@ function compute_timestep!(state::CshoreState, config::CshoreConfig, l::Int,
         # to skip this pass entirely. Useful for bisecting regressions
         # that look like upper-swash transport suppression.
         face_smoother_on = get(ENV, "CSHORE_DISABLE_FACE_SMOOTHER", "0") != "1"
-        n_face_smooth = config.multifraction.n_face_flux_smooth
-        # Grid-independent override: L (m) → n = 2(L/dx)² passes (σ = L).
-        let Lf = config.multifraction.face_flux_smoothing_length
-            if Lf > 0.0
-                n_face_smooth = max(1, round(Int, 2.0 * (Lf / dx_ref)^2))
-            end
-        end
+        n_face_smooth = smoothing_passes(
+            config.multifraction.face_flux_smoothing_length, dx_ref,
+            config.multifraction.n_face_flux_smooth)
         if face_smoother_on && n_face_smooth > 0 && nf >= 1 && n_faces >= 3
             tmp = state.exner_ws.tmp_face
             # Wet-zone gating with Neumann substitution at the swash edge:
@@ -668,18 +664,9 @@ function compute_timestep!(state::CshoreState, config::CshoreConfig, l::Int,
         # concentrated pickup at the swash edge / bluff toe.
         pickup_smoother_on = config.multifraction.pickup_smoother &&
             get(ENV, "CSHORE_DISABLE_PICKUP_SMOOTHER", "0") != "1"
-        n_pickup_smooth = config.multifraction.n_pickup_smooth
-        # Grid-independent override: L (m) → n = 2(L/dx)² passes (σ = L).
-        # NOTE: cost scales as (L/dx)² passes — fine grids with large L are
-        # expensive; warn once when the effective count is extreme.
-        let Lp = config.multifraction.pickup_smoothing_length
-            if Lp > 0.0
-                n_pickup_smooth = max(1, round(Int, 2.0 * (Lp / dx_ref)^2))
-                n_pickup_smooth > 1000 &&
-                    @warn "pickup_smoothing_length=$(Lp) m at dx=$(dx_ref) m → " *
-                          "$(n_pickup_smooth) smoothing passes (slow)" maxlog=1
-            end
-        end
+        n_pickup_smooth = smoothing_passes(
+            config.multifraction.pickup_smoothing_length, dx_ref,
+            config.multifraction.n_pickup_smooth)
         if pickup_smoother_on && n_pickup_smooth > 0 && jmax_l >= 3
             tmp2 = state.exner_ws.tmp_pick
             pw_thresh = 0.01

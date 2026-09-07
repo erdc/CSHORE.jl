@@ -18,6 +18,20 @@ using CSHORE: lwave_dispersion, trapz_integrate, smooth_tridiagonal!,
 
 @testset "CSHORE.jl" begin
 
+    @testset "unified smoothing-length convention" begin
+        # n = 2(L/dx_ref)^2, fallback to pass count when L <= 0
+        @test CSHORE.smoothing_passes(0.0, 5.0, 7) == 7
+        @test CSHORE.smoothing_passes(-1.0, 5.0, 3) == 3
+        @test CSHORE.smoothing_passes(5.0, 5.0, 99) == 2      # 2*(1)^2
+        @test CSHORE.smoothing_passes(10.0, 5.0, 99) == 8     # 2*(2)^2
+        @test CSHORE.smoothing_passes(1.0, 5.0, 99) == 1      # floor at 1 pass
+        # config carries the new composition length field
+        mf = MultifractionConfig(grain_sizes=[2e-4],
+                                 composition_smoothing_length=7.5)
+        @test mf.composition_smoothing_length == 7.5
+    end
+
+
     @testset "utilities" begin
         @testset "trapz_integrate" begin
             # ∫₀^π sin(x) dx = 2

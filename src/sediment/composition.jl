@@ -909,7 +909,10 @@ function smooth_active_composition!(state::CshoreState, config::CshoreConfig, l:
     nf ≤ 1 && return nothing
     jmax_l = state.jmax[l]
     jmax_l ≥ 3 || return nothing
-    n_passes = config.multifraction.n_composition_smooth
+    # Unified smoothing convention: physical length wins over pass count.
+    dx_ref = sum(view(state.dxf, 1:(jmax_l - 1))) / (jmax_l - 1)
+    n_passes = smoothing_passes(config.multifraction.composition_smoothing_length,
+                                dx_ref, config.multifraction.n_composition_smooth)
     n_passes ≤ 0 && return nothing
 
     @inbounds for k in 1:nf
