@@ -109,6 +109,7 @@ function open_netcdf(path::AbstractString, config::CshoreConfig, state::CshoreSt
     ds.attrib["history"]     = string("Created ",
         Dates.format(now(UTC), "yyyy-mm-ddTHH:MM:SS"), " UTC by CSHORE.jl")
     ds.attrib["institution"] = "CSHORE.jl project"
+    _provenance_attribs!(ds, config)
     ds.attrib["model_dx"]            = config.grid.dx
     if is_telescoping(config.grid)
         # Non-uniform grid: the "x" variable carries the true node coordinates.
@@ -465,5 +466,48 @@ Close the underlying NCDataset. Safe to call more than once.
 """
 function close_netcdf!(w::NetcdfWriter)
     close(w.ds)
+    return nothing
+end
+
+# ── Run provenance: git state + complete scalar config dump ──────────────────
+# Makes every output NetCDF self-describing: which code produced it (SHA,
+# branch, dirty flag) and the full resolved configuration (scalars recursed
+# through nested config structs; large arrays recorded by shape only).
+function _provenance_attribs!(ds, config)
+    try
+        root = pkgdir(@__MODULE__)
+        sha   = strip(read(`git -C $root rev-parse --short HEAD`, String))
+        br    = strip(read(`git -C $root rev-parse --abbrev-ref HEAD`, String))
+        dirty = !isempty(strip(read(`git -C $root status --porcelain`, String)))
+        ds.attrib["model_git_sha"]    = sha * (dirty ? "-dirty" : "")
+        ds.attrib["model_git_branch"] = br
+    catch
+        # git unavailable (registry install, no git binary) — skip silently
+    end
+    io = IOBuffer()
+    try
+        _dump_cfg!(io, config, "")
+        ds.attrib["model_config"] = String(take!(io))
+    catch
+    end
+    return nothing
+end
+
+function _dump_cfg!(io::IOBuffer, obj, prefix::String)
+    for f in fieldnames(typeof(obj))
+        v = getfield(obj, f)
+        name = isempty(prefix) ? String(f) : string(prefix, ".", f)
+        if v === nothing
+            println(io, name, " = nothing")
+        elseif v isa Union{Number,Bool,Symbol,AbstractString}
+            println(io, name, " = ", v)
+        elseif v isa AbstractVector && eltype(v) <: Number && length(v) <= 12
+            println(io, name, " = ", v)
+        elseif v isa AbstractArray
+            println(io, name, " = <", eltype(v), " ", join(size(v), "x"), ">")
+        elseif isstructtype(typeof(v)) && !(v isa Function)
+            _dump_cfg!(io, v, name)
+        end
+    end
     return nothing
 end

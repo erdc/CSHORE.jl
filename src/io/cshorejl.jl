@@ -150,6 +150,12 @@ function read_cshorejl(path::AbstractString)
         SwashPatchConfig(; _overlay_struct_kwargs(SwashPatchConfig, sp_d;
                               reserved=["active", "enabled"])...) : nothing
 
+    # ── [wave_nonlinearity] — skewness/asymmetry (non-deprecated path) ──────
+    wnl_d = get(d, "wave_nonlinearity", nothing)
+    wave_nonlin = wnl_d !== nothing && Bool(get(wnl_d, "enabled", get(wnl_d, "active", true))) ?
+        WaveNonlinearityConfig(; _overlay_struct_kwargs(WaveNonlinearityConfig, wnl_d;
+                                  reserved=["active", "enabled"])...) : nothing
+
     # ── [swash] — swash-zone extras ─────────────────────────────────────────
     swash_d = get(d, "swash", Dict())
     swash_taper_h = Float64(get(swash_d, "taper_h", get(d, "swash_taper_h", 0.0)))
@@ -181,7 +187,7 @@ function read_cshorejl(path::AbstractString)
         haskey(d, "min_substep_s") || haskey(d, "morph_diffusion"))
         @warn "read_cshorejl: root-level limiter keys are deprecated when a [limiters] section is present — the section wins." maxlog=1
     end
-    scour_floor_root = Float64(get(d, "scour_floor_z", -Inf))
+    scour_floor_root = Float64(get(lim_d, "scour_floor_z", get(d, "scour_floor_z", -Inf)))
     morph_diff       = Float64(get(lim_d, "morph_diffusion", get(d, "morph_diffusion", 0.0)))
     aval_window     = Bool(get(d, "avalanche_per_window", false))
     exact_mass      = Bool(get(d, "exact_mass", true))
@@ -225,6 +231,7 @@ function read_cshorejl(path::AbstractString)
         current=current,
         rcrest=Float64(rcrest),
         face_reflect=face_reflect,
+        wave_nonlinearity=wave_nonlin,
         swash_patch=swash_patch,
         swash_taper_h=swash_taper_h,
         gamma=gamma_val, gamma_method=gamma_method,
