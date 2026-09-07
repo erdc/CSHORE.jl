@@ -235,12 +235,33 @@ using CSHORE: build_config, initialize_state, apply_initial_bathymetry!,
         apply_initial_bathymetry!(st_run, cfg_run)
         prov_run = init_provenance(prov_cfg_run, st_run, cfg_run)
 
-        st_final = run_simulation!(cfg_run; provenance=prov_cfg_run)
+        # Drive the BC windows manually so prov_run stays accessible —
+        # run_simulation! creates (and discards) its own ProvenanceState.
+        for itime in 1:(ntimes - 1)
+            CSHORE.step_bc_window!(st_run, cfg_run, itime;
+                                   prov_state=prov_run, prov_cfg=prov_cfg_run)
+        end
+        @test !any(isnan, st_run.zb[1:st_run.jmax[1], 1])
 
-        # We can't access prov_run after run_simulation! since it creates its own.
-        # Instead, just verify no errors and the run completes.
-        @test st_final isa CshoreState
-        @test !any(isnan, st_final.zb[1:st_final.jmax[1], 1])
+        # THE INVARIANT (this test's name): the per-source ledger must
+        # account for the full surface-layer bed mass at every node —
+        # sum_s bed_mass_src[j,k,s] == bed_mass[j,1,k]. Before the
+        # deposition-renormalisation fix the ledger ended ~4% light
+        # (empty-donor mass silently dropped); this asserts closure.
+        jmax_l = st_run.jmax[1]
+        nf = size(st_run.bed_mass, 3)
+        ledger_total = 0.0
+        bed_total = 0.0
+        max_rel = 0.0
+        for j in 1:jmax_l, k in 1:nf
+            led = sum(prov_run.bed_mass_src[j, k, :])
+            bed = st_run.bed_mass[j, 1, k]
+            ledger_total += led
+            bed_total += bed
+            bed > 1e-6 && (max_rel = max(max_rel, abs(led - bed) / bed))
+        end
+        @test ledger_total ≈ bed_total rtol=1e-9
+        @test max_rel < 1e-6
     end
 
     # ── Test 8: Source mixing occurs after transport ───────────────────────

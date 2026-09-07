@@ -197,9 +197,18 @@ function step_provenance!(prov::ProvenanceState,
                 total_left  = max(total_left,  1e-14)
                 total_right = max(total_right, 1e-14)
 
+                # Renormalise: an empty donor ledger must not silently swallow
+                # the deposited mass. Fall back to the donor node's INITIAL
+                # source when its ledger for this fraction is empty.
+                empty_left  = total_left  <= 1e-13
+                empty_right = total_right <= 1e-13
+                s_left  = prov_cfg.source_mask[jleft]
+                s_right = prov_cfg.source_mask[jright]
                 for s in 1:ns
-                    frac_left  = bms[jleft,  k, s] / total_left
-                    frac_right = bms[jright, k, s] / total_right
+                    frac_left  = empty_left  ? (s == s_left  ? 1.0 : 0.0) :
+                                 bms[jleft,  k, s] / total_left
+                    frac_right = empty_right ? (s == s_right ? 1.0 : 0.0) :
+                                 bms[jright, k, s] / total_right
                     donor_frac = w_left * frac_left + w_right * frac_right
                     bms[j, k, s] += dm * donor_frac
                 end
@@ -209,6 +218,49 @@ function step_provenance!(prov::ProvenanceState,
             for s in 1:ns
                 if bms[j, k, s] < 0.0
                     bms[j, k, s] = 0.0
+                end
+            end
+        end
+    end
+
+    # ---- Boundary cells (j = 1, jmax) ------------------------------------
+    # Under exact_mass the domain is CLOSED: the seaward cell is an explicit
+    # reservoir that receives the through-flux divergence, and the landward
+    # cell can accrete swash deposition. The legacy loop skipped both (their
+    # pickup was identically zero under the Neumann ghost BC), which under
+    # exact_mass silently drops every kilogram they gain — the ledger ends
+    # far light on long runs. One-sided donor: the single interior
+    # neighbour, with the same empty-ledger fallback as the interior branch.
+    if jmax_l >= 3
+        @inbounds for (j, jn) in ((1, 2), (jmax_l, jmax_l - 1))
+            for k in 1:nf
+                dm = state.bed_mass[j, 1, k] - bed_mass_before[j, k]
+                if dm < -1e-14
+                    total_src = 0.0
+                    for s in 1:ns
+                        total_src += bms[j, k, s]
+                    end
+                    tss = max(total_src, 1e-14)
+                    for s in 1:ns
+                        bms[j, k, s] += dm * (bms[j, k, s] / tss)
+                    end
+                elseif dm > 1e-14
+                    total_n = 0.0
+                    for s in 1:ns
+                        total_n += bms[jn, k, s]
+                    end
+                    if total_n <= 1e-13
+                        bms[j, k, prov_cfg.source_mask[jn]] += dm
+                    else
+                        for s in 1:ns
+                            bms[j, k, s] += dm * (bms[jn, k, s] / total_n)
+                        end
+                    end
+                end
+                for s in 1:ns
+                    if bms[j, k, s] < 0.0
+                        bms[j, k, s] = 0.0
+                    end
                 end
             end
         end

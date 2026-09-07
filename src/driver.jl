@@ -292,6 +292,8 @@ function step_bc_window!(state::CshoreState, config::CshoreConfig, itime::Int;
     # tanphi_dry, hardbottom guards).
     if config.avalanche_per_window
         for l in 1:config.options.iline
+            aval_before = (prov_state !== nothing && prov_cfg !== nothing) ?
+                copy(state.bed_mass[1:state.jmax[l], 1, :]) : nothing
             if _ledger_on()
                 v = _ledger_vol(state, l)
                 apply_underwater_avalanche!(state, config, l)
@@ -301,6 +303,9 @@ function step_bc_window!(state::CshoreState, config::CshoreConfig, itime::Int;
             else
                 apply_underwater_avalanche!(state, config, l)
                 apply_subaerial_avalanche!(state, config, l)
+            end
+            if aval_before !== nothing
+                step_provenance!(prov_state, prov_cfg, aval_before, state, config, l)
             end
         end
     end
@@ -508,9 +513,9 @@ function _morphodynamic_substep!(state::CshoreState, config::CshoreConfig,
         update_bed_composition!(state, config, l, result.delt)
     end
 
-    if prov_state !== nothing && prov_cfg !== nothing && bed_mass_before !== nothing
-        step_provenance!(prov_state, prov_cfg, bed_mass_before, state, config, l)
-    end
+    # (Provenance stepping moved AFTER the clamp/avalanche block below:
+    # those passes mutate bed_mass, and differencing before them silently
+    # drops every avalanche/clamp delta from the ledger.)
 
     # 3. Hardbottom clamp + angle-of-repose avalanches (underwater at
     #    sediment.tanphi; subaerial/mixed faces at sediment.tanphi_dry when
@@ -531,6 +536,10 @@ function _morphodynamic_substep!(state::CshoreState, config::CshoreConfig,
             apply_underwater_avalanche!(state, config, l)
             apply_subaerial_avalanche!(state, config, l)
         end
+    end
+
+    if prov_state !== nothing && prov_cfg !== nothing && bed_mass_before !== nothing
+        step_provenance!(prov_state, prov_cfg, bed_mass_before, state, config, l)
     end
 
     # 4. ICLAY=1: additive clay erosion below the sand layer when HP<D50.
