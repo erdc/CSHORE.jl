@@ -261,7 +261,8 @@ Base.@kwdef struct MultifractionConfig
     # doesn't. 0 = keep legacy pass-count behavior.
     pickup_smoothing_length::Float64    = 0.0   # σ for pickup smoothing (m)
     face_flux_smoothing_length::Float64 = 0.0   # σ for face-flux smoothing (m)
-    pickup_smoother::Bool      = true # false = skip Step-3b pickup smoothing entirely
+    pickup_smoother::Bool      = false # hp-weighted, locally NON-conservative; incompatible
+                                       # with exact_mass (default). true = legacy smoothing.
     pickup_wetgate::Bool       = false # true = confine pickup smoothing to wet cells
                                        # (+2-cell buffer past landward-most wet cell);
                                        # blocks unphysical dry-bluff pickup spreading
@@ -1616,7 +1617,7 @@ Base.@kwdef struct CshoreConfig
     # cap shrinks); with dt control the cap becomes a true discretization
     # parameter — refining it converges. The downstream clip remains as a
     # safety net (binds only when min_substep_s overrides the cap step).
-    dzb_dt_control::Bool = false
+    dzb_dt_control::Bool = true
     morph_diffusion::Float64   = 0.0
     # Performance: floor on the adaptive morphodynamic sub-step (s). The CFL
     # step delt = min(dxf)/cbmax collapses to seconds when one avalanche-
@@ -1640,7 +1641,7 @@ Base.@kwdef struct CshoreConfig
     # sole supply-limitation mechanism and is exactly conservative.
     # Pickup smoothing is incompatible and rejected at config build.
     # false = legacy pipeline (bit-identical).
-    exact_mass::Bool           = false
+    exact_mass::Bool           = true   # legacy leaky pipeline = opt-in (exact_mass=false)
     # Minimum water depth for wave-current interaction (IWCINT=1).
     # Below this depth, qdisp is zeroed to prevent spurious WCI
     # amplification in very shallow water.

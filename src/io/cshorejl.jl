@@ -105,7 +105,7 @@ function read_cshorejl(path::AbstractString)
     # ── [thermal] ──────────────────────────────────────────────────────────
     therm_d = get(d, "thermal", nothing)
     thermal, thermal_bc = nothing, nothing
-    if therm_d !== nothing && get(therm_d, "active", true)
+    if therm_d !== nothing && Bool(get(therm_d, "enabled", get(therm_d, "active", true)))
         thermal    = _build_thermal_config(therm_d)
         thermal_bc = _load_thermal_bc(therm_d, base, timebc)
     end
@@ -113,7 +113,7 @@ function read_cshorejl(path::AbstractString)
     # ── [aeolian] ──────────────────────────────────────────────────────────
     aeol_d  = get(d, "aeolian", nothing)
     aeolian = nothing
-    if aeol_d !== nothing && get(aeol_d, "active", true)
+    if aeol_d !== nothing && Bool(get(aeol_d, "enabled", get(aeol_d, "active", true)))
         aeolian = _build_aeolian_config(aeol_d)
         if options.iaeolian == 0
             options = OptionFlags(; (f => getfield(options, f) for f in fieldnames(OptionFlags) if f != :iaeolian)...,
@@ -123,7 +123,7 @@ function read_cshorejl(path::AbstractString)
 
     # ── [diffusion] ────────────────────────────────────────────────────────
     diff_d   = get(d, "diffusion", nothing)
-    diffusion = diff_d !== nothing && get(diff_d, "active", true) ?
+    diffusion = diff_d !== nothing && Bool(get(diff_d, "enabled", get(diff_d, "active", true))) ?
                 _build_diffusion_config(diff_d) : nothing
 
     # ── [tidal] ────────────────────────────────────────────────────────────
@@ -140,15 +140,15 @@ function read_cshorejl(path::AbstractString)
 
     # ── [face_reflect] — wave reflection at steep faces ────────────────────
     fr_d = get(d, "face_reflect", nothing)
-    face_reflect = fr_d !== nothing && get(fr_d, "active", true) ?
+    face_reflect = fr_d !== nothing && Bool(get(fr_d, "enabled", get(fr_d, "active", true))) ?
         FaceReflectConfig(; _overlay_struct_kwargs(FaceReflectConfig, fr_d;
-                              reserved=["active"])...) : nothing
+                              reserved=["active", "enabled"])...) : nothing
 
     # ── [swash_patch] — dynamic nested swash patch ──────────────────────────
     sp_d = get(d, "swash_patch", nothing)
-    swash_patch = sp_d !== nothing && get(sp_d, "active", true) ?
+    swash_patch = sp_d !== nothing && Bool(get(sp_d, "enabled", get(sp_d, "active", true))) ?
         SwashPatchConfig(; _overlay_struct_kwargs(SwashPatchConfig, sp_d;
-                              reserved=["active"])...) : nothing
+                              reserved=["active", "enabled"])...) : nothing
 
     # ── [swash] — swash-zone extras ─────────────────────────────────────────
     swash_d = get(d, "swash", Dict())
@@ -163,13 +163,28 @@ function read_cshorejl(path::AbstractString)
     gamma_max       = Float64(get(d, "gamma_max", 0.90))
     facSK           = Float64(get(d, "facSK", 1.0))
     facAS           = Float64(get(d, "facAS", 0.0))
-    max_dzb         = Float64(get(d, "max_dzb_per_step", 0.1))
-    min_substep     = Float64(get(d, "min_substep_s", 0.0))
-    dzb_dt_ctrl     = Bool(get(d, "dzb_dt_control", false))
+    # ── [limiters] — rate/stability governors (preferred). Root-level
+    # spellings (max_dzb_per_step, dzb_dt_control, min_substep_s,
+    # morph_diffusion) remain accepted as deprecated aliases.
+    lim_d           = get(d, "limiters", Dict())
+    max_dzb         = Float64(get(lim_d, "dzb", get(d, "max_dzb_per_step", 0.1)))
+    min_substep     = Float64(get(lim_d, "min_substep_s", get(d, "min_substep_s", 0.0)))
+    dzb_dt_ctrl     = if haskey(lim_d, "dzb_mode")
+        m = lim_d["dzb_mode"]
+        m in ("dt", "clip") || error("limiters.dzb_mode must be \"dt\" or \"clip\", got \"$(m)\"")
+        m == "dt"
+    else
+        Bool(get(d, "dzb_dt_control", true))
+    end
+    if !isempty(lim_d) &&
+       (haskey(d, "max_dzb_per_step") || haskey(d, "dzb_dt_control") ||
+        haskey(d, "min_substep_s") || haskey(d, "morph_diffusion"))
+        @warn "read_cshorejl: root-level limiter keys are deprecated when a [limiters] section is present — the section wins." maxlog=1
+    end
     scour_floor_root = Float64(get(d, "scour_floor_z", -Inf))
-    morph_diff       = Float64(get(d, "morph_diffusion", 0.0))
+    morph_diff       = Float64(get(lim_d, "morph_diffusion", get(d, "morph_diffusion", 0.0)))
     aval_window     = Bool(get(d, "avalanche_per_window", false))
-    exact_mass      = Bool(get(d, "exact_mass", false))
+    exact_mass      = Bool(get(d, "exact_mass", true))
     breaker_delay   = Float64(get(d, "breaker_delay",    0.0))
 
     # Apply spatial fractions if loaded
@@ -357,7 +372,7 @@ function _build_multifraction(d::Dict, base::String, n_bathy::Int)
         :n_face_flux_smooth => 3, :n_pickup_smooth => 10,
         :n_composition_smooth => 1)
     merge!(kw, _overlay_struct_kwargs(MultifractionConfig, d;
-        reserved=["active", "grain_sizes", "initial_fractions",
+        reserved=["active", "enabled", "grain_sizes", "initial_fractions",
                   "fractions_file", "d50"]))
     kw[:grain_sizes] = grain_sizes
     kw[:initial_fractions] = init_fracs
@@ -566,7 +581,7 @@ function _build_thermal_config(d::Dict)
         :moisture => 0.35, :T_init => -5.0, :T_lower => -5.0,
         :z_bottom => -Inf, :cfl_safety => 0.4)
     merge!(kw, _overlay_struct_kwargs(ThermalConfig, d;
-        reserved=["active", "thermal_bc_file", "T_air", "T_water", "time",
+        reserved=["active", "enabled", "thermal_bc_file", "T_air", "T_water", "time",
                   "alt_slope_projection", "alt_slope_factor_max"]))
     ThermalConfig(; kw...)
 end
@@ -622,7 +637,7 @@ function _build_diffusion_config(d::Dict)
         :D_base => 0.01, :critical_slope => 0.7, :slope_exponent => 2.0,
         :critical_factor => 10.0, :max_diffusivity => 1000.0,
         :thermal_control => true, :thaw_threshold => 0.01)
-    merge!(kw, _overlay_struct_kwargs(DiffusionConfig, d; reserved=["active"]))
+    merge!(kw, _overlay_struct_kwargs(DiffusionConfig, d; reserved=["active", "enabled"]))
     DiffusionConfig(; kw...)
 end
 
