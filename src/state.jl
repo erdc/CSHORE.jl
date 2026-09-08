@@ -290,6 +290,11 @@ mutable struct CshoreState
     hewd::Vector{Float64}; uewd::Vector{Float64}; qewd::Vector{Float64}
     h1::Float64
     jwd::Int; jdry::Int
+    # ----- Runup statistics (FORTRAN QORATE ICALL=1 block) -----
+    # r13 = significant runup elevation, r2p / r1p = 2% / 1% exceedance
+    # runup elevation (all above datum z=0), rkappa = runup distribution
+    # shape parameter, potf = overtopping probability factor at the crest.
+    r13::Float64; r2p::Float64; r1p::Float64; rkappa::Float64; potf::Float64
 
     # ----- Multifraction bed composition -----
     bed_mass::Array{Float64,3}   # (nn, nlayers, nf) kg/m²
@@ -505,6 +510,7 @@ function initialize_state(config::CshoreConfig)
         zeros_nn(), zeros_nn(), zeros_nn(), zeros_nn(),
         zeros_nn(), zeros_nn(), zeros_nn(),
         0.0, 0, 0,
+        0.0, 0.0, 0.0, 0.0, 0.0,   # r13, r2p, r1p, rkappa, potf
 
         # Multifraction
         zeros(Float64, nn, nlayers, nf),

@@ -688,6 +688,10 @@ function read_infile(path::AbstractString; strict::Bool=true,
         # to what was parsed from the infile (vegetation_in).
         vegetation=vegetation_ext !== nothing ? vegetation_ext : vegetation_in,
         porous=porous_ext,
+        # RWH (runup wire height) was parsed but never propagated — the
+        # runup statistics read config.swash.rwh, so it stayed 0.0 and the
+        # wire sat exactly on the bed.
+        swash=SwashConfig(rwh=rwh),
     )
     validate(cfg)
     return cfg
@@ -737,6 +741,7 @@ function build_config(; dx::Float64, bathymetry_x::Vector{Float64},
                        min_substep_s::Float64=0.0,
                        avalanche_per_window::Bool=false,
                        exact_mass::Bool=false,
+                       rwh::Float64=0.0,
                        scour_floor_z::Float64=-Inf,
                        face_reflect::Union{Nothing,FaceReflectConfig}=nothing,
                        swash_patch::Union{Nothing,SwashPatchConfig}=nothing,
@@ -972,9 +977,9 @@ function build_config(; dx::Float64, bathymetry_x::Vector{Float64},
 
     # Swash config: set rcrest if provided
     swash_cfg = if !isnan(rcrest)
-        SwashConfig(rcrest=[rcrest], taper_h=swash_taper_h)
+        SwashConfig(rcrest=[rcrest], taper_h=swash_taper_h, rwh=rwh)
     else
-        SwashConfig(taper_h=swash_taper_h)
+        SwashConfig(taper_h=swash_taper_h, rwh=rwh)
     end
 
     return CshoreConfig(; options=opts, grid=grid, sediment=sediment,

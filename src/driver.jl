@@ -678,6 +678,11 @@ function _run_line_step!(state::CshoreState, config::CshoreConfig,
                     state.hrms[j] = SQR8 * state.sigma[j]
                 end
             end
+            # Runup statistics (FORTRAN QORATE ICALL=1, called from Subr.08
+            # OUTPUT — i.e. AFTER TRANWD, so it uses the BLENDED h/sigma
+            # fields). Populates r13, r2p, r1p, rkappa, potf.
+            runup_statistics!(state, config, itime, l)
+
             # Mark the wet zone as fully wet (pwet = 1 seaward of jwd)
             @inbounds for j in 1:min(jwd, jmax_l)
                 state.pwet[j] = 1.0
