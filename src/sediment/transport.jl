@@ -231,6 +231,16 @@ function sedtra!(state::CshoreState, config::CshoreConfig, l::Int;
             state.ps[j, k]  = ps_k
             state.vs[j, k]  = vs_k
             state.qbx[j, k] = qb_k
+
+            # Onshore suspended transport due to wave overtopping, WET zone
+            # (FORTRAN SEDTRA, F 4419-4426):
+            #   IF(IOVER==1) QSX(J) += SLPOT*VS(J)*QO(L)/max(H(J), HWDMIN)
+            # Julia previously applied SLPOT only in the swash block, so the
+            # surf zone never contributed to overwash supply.
+            if state.slpot > 0.0 && state.qo[l] != 0.0
+                qs_k += state.slpot * vs_k * state.qo[l] / max(state.h[j], 0.001)
+            end
+
             state.qsx[j, k] = qs_k
             qraw_k = (qb_k + qs_k) / sporo1
             state.q[j, k] = qraw_k

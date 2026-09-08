@@ -289,7 +289,24 @@ function wetdry!(state::CshoreState, config::CshoreConfig, itime::Int, l::Int, i
 
                 dum_qwx = qwx - qs
                 r = abs(dum_qwx) < 1e-3 ? 0.0 : cwd * qs / dum_qwx
-                dg_arr[j] = 0.0
+                # FORTRAN WETDRY:
+                #   IVEG==0 : DG(J) = 0        (bed friction killed, bdj 2014)
+                #   IVEG!=0 : DG(J) = AH*DX*(FB2*GBWD(R) + VEGINP*DUM*GDWD(R,X))
+                #             with DUM = HWD/PWET, X = VEGH/DUM,
+                #                  VEGINP = FB2*VEGFB
+                # The vegetation branch was never ported (gdwd was dead
+                # code), so vegetated dunes/marsh had no swash-zone drag.
+                if iveg == 0 || config.vegetation === nothing
+                    dg_arr[j] = 0.0
+                else
+                    vg = config.vegetation
+                    dum_v = state.hwd[j] / max(state.pwet[j], 1e-12)
+                    xv = dum_v > 0.0 ? state.vegh[j, l] / dum_v : 0.0
+                    fb2_j = state.fb2[j, l]
+                    veginp_j = size(vg.vegfb, 1) >= j ? fb2_j * vg.vegfb[j, l] : 0.0
+                    dg_arr[j] = ah * dxf[j] * (fb2_j * gbwd(r) +
+                                               veginp_j * dum_v * gdwd(r, xv))
+                end
                 lstart = 0
             end
 

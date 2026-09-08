@@ -598,9 +598,29 @@ function read_infile(path::AbstractString; strict::Bool=true,
         end
     end
 
+    # -------- Derive IANGLE (FORTRAN main loop, F lines 292-298) --------
+    # FORTRAN sets IANGLE per cross-shore line each time step:
+    #   IF (ANGLE .EQ. AGLINE(L)) IANGLE=0 ELSE IANGLE=1
+    # i.e. obliquity is the wave angle RELATIVE to the line's own shore-
+    # normal azimuth. The Julia config carries a single iangle, so derive
+    # it once: oblique if any BC wave angle differs from any line azimuth.
+    # (Previously hardcoded 0 — every infile with oblique waves silently
+    # ran shore-normal, with no longshore current or transport.)
+    iangle_derived = 0
+    if !isempty(wangbc)
+        agl_ref = iline > 1 ? agline_vec : zeros(iline)
+        for l in 1:iline, wa in wangbc
+            if abs(wa - agl_ref[l]) > 1e-10
+                iangle_derived = 1
+                break
+            end
+            iangle_derived == 1 && break
+        end
+    end
+
     # -------- Build CshoreConfig --------
     opt = OptionFlags(
-        iprofl=iprofl, iangle=0, iroll=iroll, iwind=iwind, iperm=iperm,
+        iprofl=iprofl, iangle=iangle_derived, iroll=iroll, iwind=iwind, iperm=iperm,
         iover=iover, iwcint=iwcint, isedav=isedav, iwtran=iwtran,
         ivwall=Int[], ilab=ilab, infilt=infilt, ipond=ipond, itide=itide,
         iline=iline, iqydy=iqydy, iveg=iveg, iclay=iclay, ismooth=ismooth,
