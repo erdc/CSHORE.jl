@@ -1642,6 +1642,24 @@ Base.@kwdef struct CshoreConfig
     # sole supply-limitation mechanism and is exactly conservative.
     # Pickup smoothing is incompatible and rejected at config build.
     # false = legacy pipeline (bit-identical).
+    # Sediment mass-closure / seaward boundary treatment.
+    #
+    #   mass_adjust = true  (default, legacy): after the divergence, a
+    #     zero-mean ADJUST subtracts the per-fraction mean so Sum(pickup)=0.
+    #     The domain neither gains nor loses sediment — whatever would have
+    #     left through the seaward boundary is smeared back over the profile.
+    #
+    #   mass_adjust = false: no ADJUST. With the Neumann boundary cells the
+    #     interior divergence telescopes to q_face[jmax-1] - q_face[1], i.e.
+    #     a genuine net flux — sediment can LEAVE the domain offshore, as in
+    #     FORTRAN CSHORE_USACE (which has no zero-mean adjustment). Use this
+    #     for open-coast storm erosion where offshore loss is physical.
+    #
+    #   exact_mass = true: a third, CLOSED regime — exterior faces pinned to
+    #     zero and the seaward cell acts as an explicit reservoir, so the
+    #     budget closes to machine precision by construction. ADJUST is
+    #     skipped automatically (it would only smear through-flux).
+    mass_adjust::Bool          = true
     exact_mass::Bool           = false  # NOT yet default: conservative by construction, but
                                         # degrades the ERDC sandy morpho benchmarks (GEE lab
                                         # dzb RMS 0.18 -> 0.81 m vs FORTRAN). Proven for the

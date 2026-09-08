@@ -851,7 +851,9 @@ function compute_timestep!(state::CshoreState, config::CshoreConfig, l::Int,
         eps_pk = 1e-30
         min_cells_for_adjust = 50  # skip ADJUST on tiny domains
         nonuni_adj = is_telescoping(config.grid)
-        @inbounds for k in (config.exact_mass ? (1:0) : (1:nf))
+        # Gated by config.mass_adjust (false => open seaward boundary)
+        # and skipped entirely under exact_mass (already closed).
+        @inbounds for k in ((config.exact_mass || !config.mass_adjust) ? (1:0) : (1:nf))
             s = 0.0
             wsum = 0.0
             cnt = 0
@@ -914,7 +916,9 @@ function compute_timestep!(state::CshoreState, config::CshoreConfig, l::Int,
             # version re-breaks mass across telescoping dx-transitions
             # (measured: +652 m³/m per 0.75 yr — THE dominant telescoped
             # leak; it undid the mass-weighted Step 4 one screen up).
-            @inbounds for k in 1:nf
+            # Also gated by mass_adjust: with an open seaward boundary the
+            # net flux is physical and must NOT be wiped.
+            @inbounds for k in (config.mass_adjust ? (1:nf) : (1:0))
                 s2 = 0.0
                 w2 = 0.0
                 cnt2 = 0
