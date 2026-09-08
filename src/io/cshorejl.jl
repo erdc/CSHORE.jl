@@ -190,7 +190,7 @@ function read_cshorejl(path::AbstractString)
     scour_floor_root = Float64(get(lim_d, "scour_floor_z", get(d, "scour_floor_z", -Inf)))
     morph_diff       = Float64(get(lim_d, "morph_diffusion", get(d, "morph_diffusion", 0.0)))
     aval_window     = Bool(get(d, "avalanche_per_window", false))
-    exact_mass      = Bool(get(d, "exact_mass", true))
+    exact_mass      = Bool(get(d, "exact_mass", false))
     breaker_delay   = Float64(get(d, "breaker_delay",    0.0))
 
     # Apply spatial fractions if loaded

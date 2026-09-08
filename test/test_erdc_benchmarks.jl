@@ -43,11 +43,7 @@ include(joinpath(@__DIR__, "..", "examples", "benchmarks", "erdc_usace", "compar
                 @test r.rms_dzb   < 0.85   # RMS Δzb  (m) — relaxed; see note above
                 @test r.rms_umean < 0.18   # RMS umean (m/s) — relaxed from 0.15
             else
-                @test r.rms_dzb   < 0.13   # RMS Δzb (m) — was 0.10 under the legacy
-                                           # defaults (pickup_smoother=true, exact_mass=false).
-                                           # The conservative default stack costs ~0.03 m RMS
-                                           # on FRF 070; TODO: recover sandy skill by tuning
-                                           # morph_diffusion as the conservative stabilizer.
+                @test r.rms_dzb   < 0.10   # RMS Δzb  (m)
                 @test r.rms_umean < 0.16   # RMS umean (m/s) — relaxed from 0.15 to account for
                                            # more accurate offshore setup calculation from radiation stress
             end

@@ -518,7 +518,6 @@ using CSHORE: lwave_dispersion, trapz_integrate, smooth_tridiagonal!,
         x = collect(0.0:1.0:500.0)
         z0 = range(-5.0, 2.0; length=length(x)) |> collect
         cfg = build_config(
-            exact_mass=false,  # testset asserts LEGACY reservoir/boundary bookkeeping
             dx=1.0, bathymetry_x=x, bathymetry_z=copy(z0), friction=0.002,
             timebc=collect(range(0.0, 86400.0; length=25)),  # hourly BCs
             tpbc=fill(8.0, 25), hrmsbc=fill(1.0, 25), swlbc=fill(0.0, 25),
@@ -582,7 +581,6 @@ using CSHORE: lwave_dispersion, trapz_integrate, smooth_tridiagonal!,
         x = collect(0.0:1.0:500.0)
         z0 = range(-5.0, 2.0; length=length(x)) |> collect
         cfg = build_config(
-            exact_mass=false,  # testset asserts LEGACY reservoir/boundary bookkeeping
             dx=1.0, bathymetry_x=x, bathymetry_z=copy(z0), friction=0.002,
             timebc=collect(range(0.0, 86400.0; length=25)),
             tpbc=fill(8.0, 25), hrmsbc=fill(1.0, 25), swlbc=fill(0.0, 25),
@@ -826,7 +824,6 @@ using CSHORE: lwave_dispersion, trapz_integrate, smooth_tridiagonal!,
         days = 7
         ntimes = days*24 + 1
         cfg = build_config(
-            exact_mass=false,  # testset asserts LEGACY reservoir/boundary bookkeeping
             dx=1.0, bathymetry_x=x, bathymetry_z=copy(z0), friction=0.002,
             timebc=collect(range(0.0, days*86400.0; length=ntimes)),
             tpbc=fill(8.0, ntimes), hrmsbc=fill(1.0, ntimes), swlbc=fill(0.0, ntimes),
@@ -944,7 +941,6 @@ using CSHORE: lwave_dispersion, trapz_integrate, smooth_tridiagonal!,
         )
         ntimes = 25
         cfg = build_config(
-            exact_mass=false,  # testset asserts LEGACY reservoir/boundary bookkeeping
             dx=1.0, bathymetry_x=x, bathymetry_z=copy(z0), friction=0.002,
             timebc=collect(range(0.0, 86400.0; length=ntimes)),
             tpbc=fill(8.0, ntimes), hrmsbc=fill(1.0, ntimes), swlbc=fill(0.0, ntimes),
@@ -1253,7 +1249,6 @@ using CSHORE: lwave_dispersion, trapz_integrate, smooth_tridiagonal!,
         t = collect(range(0.0, 7.0 * 86400.0; length=ntimes))
 
         cfg = build_config(
-            exact_mass=false,  # testset asserts LEGACY reservoir/boundary bookkeeping
             dx=1.0, bathymetry_x=x, bathymetry_z=copy(z0), friction=0.002,
             timebc=t, tpbc=fill(8.0, ntimes), hrmsbc=fill(0.8, ntimes),
             swlbc=fill(0.0, ntimes),
@@ -1376,7 +1371,6 @@ using CSHORE: lwave_dispersion, trapz_integrate, smooth_tridiagonal!,
         t = collect(range(0.0, 7 * 86400.0; length=ntimes))
 
         cfg = build_config(
-            exact_mass=false,  # testset asserts LEGACY reservoir/boundary bookkeeping
             dx=1.0, bathymetry_x=x, bathymetry_z=copy(z0), friction=0.002,
             timebc=t, tpbc=fill(8.0, ntimes), hrmsbc=fill(0.8, ntimes),
             swlbc=fill(1.0, ntimes),

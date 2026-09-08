@@ -262,8 +262,8 @@ Base.@kwdef struct MultifractionConfig
     pickup_smoothing_length::Float64    = 0.0   # σ for pickup smoothing (m)
     face_flux_smoothing_length::Float64 = 0.0   # σ for face-flux smoothing (m)
     composition_smoothing_length::Float64 = 0.0 # σ for active_frac smoothing (m)
-    pickup_smoother::Bool      = false # hp-weighted, locally NON-conservative; incompatible
-                                       # with exact_mass (default). true = legacy smoothing.
+    pickup_smoother::Bool      = true # hp-weighted, locally NON-conservative — MUST be false
+                                      # when exact_mass=true (rejected at build otherwise).
     pickup_wetgate::Bool       = false # true = confine pickup smoothing to wet cells
                                        # (+2-cell buffer past landward-most wet cell);
                                        # blocks unphysical dry-bluff pickup spreading
@@ -1642,7 +1642,10 @@ Base.@kwdef struct CshoreConfig
     # sole supply-limitation mechanism and is exactly conservative.
     # Pickup smoothing is incompatible and rejected at config build.
     # false = legacy pipeline (bit-identical).
-    exact_mass::Bool           = true   # legacy leaky pipeline = opt-in (exact_mass=false)
+    exact_mass::Bool           = false  # NOT yet default: conservative by construction, but
+                                        # degrades the ERDC sandy morpho benchmarks (GEE lab
+                                        # dzb RMS 0.18 -> 0.81 m vs FORTRAN). Proven for the
+                                        # permafrost/thermal stack; opt in explicitly there.
     # Minimum water depth for wave-current interaction (IWCINT=1).
     # Below this depth, qdisp is zeroed to prevent spurious WCI
     # amplification in very shallow water.
