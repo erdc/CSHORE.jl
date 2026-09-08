@@ -656,6 +656,20 @@ function _run_line_step!(state::CshoreState, config::CshoreConfig,
                 tranwd!(state.sigma, jr, state.sigwd,  jwd, jdry)
                 tranwd!(state.umean, jr, state.umeawd, jwd, jdry)
                 tranwd!(state.ustd,  jr, state.ustdwd, jwd, jdry)
+                # HRMS is a DERIVED quantity (= √8·σ), not an independent
+                # field: the wave march sets it only out to the runup limit
+                # jr, but TRANWD then rewrites σ across the swash zone
+                # (jwd..jdry). Without this refresh, hrms landward of jr
+                # keeps whatever value the march last wrote there — i.e. the
+                # value from an earlier BC window when the runup reached
+                # farther inland — producing a frozen storm-peak watermark
+                # with Hrms/h up to O(100) and a sawtooth wherever adjacent
+                # nodes froze in different windows. Matches FORTRAN, where
+                # HRMS is likewise recovered from SIGMA after TRANWD.
+                # No-op seaward of the swash zone (hrms == √8·σ already).
+                @inbounds for j in 1:min(jdry, jmax_l)
+                    state.hrms[j] = SQR8 * state.sigma[j]
+                end
             end
             # Mark the wet zone as fully wet (pwet = 1 seaward of jwd)
             @inbounds for j in 1:min(jwd, jmax_l)
