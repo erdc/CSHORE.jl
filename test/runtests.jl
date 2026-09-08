@@ -1119,11 +1119,15 @@ using CSHORE: lwave_dispersion, trapz_integrate, smooth_tridiagonal!,
 
         # In the vegetation zone, wave height should be reduced vs bare
         jveg_start = findfirst(j -> x[j] ≥ 200.0, 1:length(x))
-        jmax = min(st_veg.jmax[1], st_bare.jmax[1])
-        if jveg_start !== nothing && jveg_start < jmax
-            # Compare Hrms in the vegetated zone — veg run should have lower waves
-            hrms_veg_zone  = sum(st_veg.hrms[jveg_start:jmax])
-            hrms_bare_zone = sum(st_bare.hrms[jveg_start:jmax])
+        # Compare over the WAVE zone only (out to the shared runup limit).
+        # Summing through the swash zone to jmax compares two different
+        # physical extents — the runs' runup limits differ by a node or two,
+        # and swash-zone Hrms is a wet-probability-weighted quantity, so that
+        # difference swamps the vegetation signal being tested here.
+        jr_common = min(st_veg.jr, st_bare.jr)
+        if jveg_start !== nothing && jveg_start < jr_common
+            hrms_veg_zone  = sum(st_veg.hrms[jveg_start:jr_common])
+            hrms_bare_zone = sum(st_bare.hrms[jveg_start:jr_common])
             @test hrms_veg_zone < hrms_bare_zone
         end
     end

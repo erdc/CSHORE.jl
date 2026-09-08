@@ -124,9 +124,15 @@ function wetdry!(state::CshoreState, config::CshoreConfig, itime::Int, l::Int, i
 
     # Swash parameters (from SwashConfig or defaults)
     oc = config.swash
-    awd  = oc.awd  > 0 ? oc.awd  : 1.6    # default for erodible profiles
-    ewd  = oc.ewd  > 0 ? oc.ewd  : 0.01
-    cwd  = 0.75 * sqrt(π) * awd
+    # FORTRAN Subr.04 PARAM:
+    #   AWD = 2.0;  AWD = 1.6 if (IPROFL==1 && IPERM==0)  [erodible sand]
+    #   EWD = 0.015; EWD = 0.01 if IPERM==1
+    #   CWD  = 0.75*sqrt(pi)          (NO awd factor)
+    #   AQWD = CWD*AWD
+    awd  = oc.awd  > 0 ? oc.awd  :
+           ((config.options.iprofl == 1 && config.options.iperm == 0) ? 1.6 : 2.0)
+    ewd  = oc.ewd  > 0 ? oc.ewd  : (config.options.iperm == 1 ? 0.01 : 0.015)
+    cwd  = 0.75 * sqrt(π)
     aqwd = cwd * awd
     bwd  = (2.0 - 9.0 * π / 16.0) * awd^2 + 1.0
     agwd = awd^2
@@ -225,7 +231,9 @@ function wetdry!(state::CshoreState, config::CshoreConfig, itime::Int, l::Int, i
     a1 = a_val
 
     # Empirical wet probability parameter
-    wdn = 1.01 + 0.98 * tanh((state.qo[l]^2 / bgh3)^0.3)
+    # FORTRAN: WDN = 1.01 + 0.98*DTANH(QO*QO/BGH3)**0.3 — the 0.3 power
+    # applies to the TANH RESULT, not to its argument.
+    wdn = 1.01 + 0.98 * tanh(state.qo[l]^2 / bgh3)^0.3
     w1  = wdn - 1.0
     bnwd = bwd * (1.0 + a1) * (2.0 - wdn) / max(w1, 1e-12)
 
