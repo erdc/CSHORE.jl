@@ -404,6 +404,17 @@ function sedtra!(state::CshoreState, config::CshoreConfig, l::Int;
                     hdip_j = max(hdip[j], hwdmin)
                     qsxwd[j] += slpot_val * vswd[j] * qo_l / hdip_j
                 end
+
+                # Bed-slope correction on LANDWARD-OF-CREST suspended load
+                # (FORTRAN bdj 2026-08-04, "overwash includes slope effect"):
+                #   IF (J > JCREST(L)) QSXWD(J) = QSXWD(J)*GSLOPE(J)
+                # Added upstream "to reduce the height of the unrealistic
+                # dune predicted during over-wash" — without it, suspended
+                # load deposits on the back slope with no slope penalty and
+                # builds a spurious crest.
+                if j > jcr
+                    qsxwd[j] *= state.gslope[j]
+                end
             end
 
             # TRANWD: blend wet-zone (1:jr) and swash (jwd:jdry) transport
