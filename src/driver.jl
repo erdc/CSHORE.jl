@@ -937,6 +937,49 @@ loop is the MAXITE convergence sweep that uses trapezoidal averaging).
 Boundary condition: at J=1, `HRMS = hrms0`, `WSETUP = 0`.
 Termination: either J reaches JMAX-1 or the water depth drops below EPS1.
 """
+
+"""
+    srfsp!(state, config, wave, l)
+
+Surf similarity parameter ξ = tanβ / √(H₀/L₀), stored in `state.ssp`.
+
+Direct port of FORTRAN CSHORE_USACE Subr.23 SRFSP:
+
+    CO     = g·Tp / 2π                        (deep-water celerity)
+    θ₀     = asin(min(|CO/CP(1)·sinθ(1)|, √2/2))
+    Hrms₀  = HRMS(1)·√( CP(1)·WN(1)·cosθ(1) / (0.5·CO·cosθ₀) )
+    tanβ   = (zb[jr+1] − zb[jr−1]) / (xb[jr+1] − xb[jr−1])
+    SSP    = tanβ / √( √2·Hrms₀ / (2π/WKPO) )
+
+`√2·Hrms₀` is the deep-water significant height and `2π/WKPO` the
+deep-water wavelength, so this is the standard Iribarren number.
+"""
+function srfsp!(state::CshoreState, config::CshoreConfig, wave::WaveParams, l::Int)
+    jr = state.jr
+    jmax_l = state.jmax[l]
+    (jr > 1 && jr < jmax_l) || return nothing          # need both neighbours
+    cp1 = state.cp[1]
+    (isfinite(cp1) && cp1 > 0.0) || return nothing
+
+    co  = GRAV * wave.tp / PI2
+    arg = min(abs(co / cp1 * state.stheta[1]), SQR2 / 2.0)   # ≤ 45° deep-water
+    thetao = asin(arg)
+    denom = 0.5 * co * cos(thetao)
+    denom > 0.0 || return nothing
+    hrmso = state.hrms[1] * sqrt(max((cp1 * state.wn[1] * state.ctheta[1]) / denom, 0.0))
+
+    dxr = state.xb[jr + 1] - state.xb[jr - 1]
+    dxr != 0.0 || return nothing
+    tanb = (state.zb[jr + 1, l] - state.zb[jr - 1, l]) / dxr
+
+    l0 = PI2 / wave.wkpo
+    steep = SQR2 * hrmso / l0
+    steep > 0.0 || return nothing
+    ssp = tanb / sqrt(steep)
+    isfinite(ssp) && (state.ssp = ssp)
+    return nothing
+end
+
 function transform_waves!(state::CshoreState, config::CshoreConfig,
                           wave::WaveParams, l::Int;
                           hold_bc_setup::Bool=false,
@@ -1246,6 +1289,12 @@ function transform_waves!(state::CshoreState, config::CshoreConfig,
     state.jr = jp1
     state.xr = state.xb[jp1]
     state.zr = state.zb[jp1, l]
+
+    # Surf similarity parameter (FORTRAN Subr.23 SRFSP, called at label 400
+    # immediately after the landward march sets JR). Feeds the WETDRY swash
+    # correction factor; previously never computed in the Julia port, so
+    # state.ssp stayed 0.0 and pinned CORRECT at its dissipative extreme.
+    srfsp!(state, config, wave, l)
 
     # Velocity moments
     @inbounds for i in 1:jp1
