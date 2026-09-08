@@ -633,17 +633,24 @@ function _run_line_step!(state::CshoreState, config::CshoreConfig,
             # In both cases tranwd! blends wave and swash fields when a swash
             # zone exists (jdry > jr), so that sedtra! always sees consistent
             # h, ustd, umean across the wet→swash transition.
-            if iover == 1
-                itemax = config.options.iprofl ≥ 1 ? 4 : 20
-                for iteqo in 1:itemax
+            # AUTO-DETECTION: wetdry! computes the overtopping flux qotf on
+            # every path — iover only ever decided whether to ITERATE the
+            # wave transform against it until qo converged. So the regime
+            # does not need to be declared: run the first pass, then let the
+            # model's own qotf decide. `iover=1` still forces iteration
+            # (legacy explicit); `iover=0` now iterates only if the first
+            # pass reveals overtopping, using the same 1e-5 m²/s threshold
+            # overtopping_rate! applies internally. Non-overtopping runs are
+            # bit-identical to before (one pass, qo≈0, no iteration).
+            itemax = config.options.iprofl ≥ 1 ? 4 : 20
+            transform_waves!(state, config, wave, l)
+            converged = overtopping_rate!(state, config, itime, l, 1)
+            if !converged || iover == 1
+                for iteqo in 2:itemax
                     transform_waves!(state, config, wave, l)
                     converged = overtopping_rate!(state, config, itime, l, iteqo)
                     if converged; break; end
                 end
-            else
-                transform_waves!(state, config, wave, l)
-                # Single-pass swash: qo[l] stays 0, no iteration needed.
-                overtopping_rate!(state, config, itime, l, 1)
             end
 
             # Blend wave field (1:jr) with swash field (jwd:jdry).
