@@ -584,8 +584,27 @@ function compute_timestep!(state::CshoreState, config::CshoreConfig, l::Int,
         # and the boundary cells receive their true divergence. The seaward
         # cell becomes an explicit reservoir (its bed rises/falls with the
         # padding through-flux) and Σ pickup telescopes to zero EXACTLY.
+        # OPEN seaward boundary under exact_mass: instead of pinning the
+        # exterior face at j=1/2 to zero (closed), let it carry the
+        # first interior face flux (zero-gradient extrapolation), so
+        # sediment moving seaward actually LEAVES the domain. The budget
+        # stays exact — the departing volume is accumulated in
+        # state.sed_export_seaward rather than being silently dropped —
+        # giving machine-precision accounting WITH physical export.
+        open_seaward = config.exact_mass && !config.mass_adjust
         @inbounds for k in 1:nf
-            if config.exact_mass
+            if open_seaward
+                # exterior face = q_face[1] -> zero divergence at cell 1
+                state.pickup_fractions[1, k] = 0.0
+                state.pickup_fractions[jmax_l, k] =
+                    -q_face[n_faces, k] / dxc[jmax_l] * delt * mass_per_m
+                # Volume flux through a face is q_face*delt (m³/m): q_face
+                # already carries the /sporo1 conversion from sedtra!, and
+                # pickup/mass_per_m returns bulk bed thickness, so no extra
+                # porosity factor belongs here. q>0 is landward, so seaward
+                # export is -q_face[1] (negative values = import).
+                state.sed_export_seaward += -q_face[1, k] * delt
+            elseif config.exact_mass
                 state.pickup_fractions[1, k] =
                     q_face[1, k] / dxc[1] * delt * mass_per_m
                 state.pickup_fractions[jmax_l, k] =
