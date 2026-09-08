@@ -190,8 +190,35 @@ function read_cshorejl(path::AbstractString)
     scour_floor_root = Float64(get(lim_d, "scour_floor_z", get(d, "scour_floor_z", -Inf)))
     morph_diff       = Float64(get(lim_d, "morph_diffusion", get(d, "morph_diffusion", 0.0)))
     aval_window     = Bool(get(d, "avalanche_per_window", false))
-    exact_mass      = Bool(get(d, "exact_mass", false))
-    mass_adjust     = Bool(get(lim_d, "mass_adjust", get(d, "mass_adjust", true)))
+    # ── Sediment scheme / seaward boundary ──────────────────────────────
+    # Preferred: sediment_scheme = "conservative"|"legacy"
+    #            seaward_sediment = "closed"|"open"
+    # Deprecated: exact_mass (bool), mass_adjust (bool) — translated below.
+    _sym(v, name) = begin
+        sv = Symbol(String(v))
+        sv
+    end
+    has_new = haskey(d, "sediment_scheme") || haskey(d, "seaward_sediment") ||
+              haskey(lim_d, "sediment_scheme") || haskey(lim_d, "seaward_sediment")
+    has_old = haskey(d, "exact_mass") || haskey(d, "mass_adjust") ||
+              haskey(lim_d, "mass_adjust")
+    if has_old && !has_new
+        @warn "read_cshorejl: `exact_mass`/`mass_adjust` are deprecated — use " *
+              "`sediment_scheme` (\"conservative\"|\"legacy\") and " *
+              "`seaward_sediment` (\"closed\"|\"open\")." maxlog=1
+    end
+    _em = Bool(get(d, "exact_mass", false))
+    _ma = Bool(get(lim_d, "mass_adjust", get(d, "mass_adjust", true)))
+    sediment_scheme = Symbol(get(lim_d, "sediment_scheme",
+                             get(d, "sediment_scheme",
+                                 _em ? "conservative" : "legacy")))
+    seaward_sediment = Symbol(get(lim_d, "seaward_sediment",
+                              get(d, "seaward_sediment",
+                                  (_em || _ma) ? "closed" : "open")))
+    sediment_scheme in (:conservative, :legacy) ||
+        throw(ArgumentError("sediment_scheme must be \"conservative\" or \"legacy\", got \"$(sediment_scheme)\""))
+    seaward_sediment in (:closed, :open) ||
+        throw(ArgumentError("seaward_sediment must be \"closed\" or \"open\", got \"$(seaward_sediment)\""))
     breaker_delay   = Float64(get(d, "breaker_delay",    0.0))
 
     # Apply spatial fractions if loaded
@@ -245,8 +272,8 @@ function read_cshorejl(path::AbstractString)
         scour_floor_z=scour_floor_root,
         morph_diffusion=morph_diff,
         avalanche_per_window=aval_window,
-        exact_mass=exact_mass,
-        mass_adjust=mass_adjust,
+        sediment_scheme=sediment_scheme,
+        seaward_sediment=seaward_sediment,
         breaker_delay=breaker_delay,
         T_air=thermal_bc !== nothing ? thermal_bc.T_air : nothing,
         T_water=thermal_bc !== nothing ? thermal_bc.T_water : nothing,

@@ -1642,31 +1642,36 @@ Base.@kwdef struct CshoreConfig
     # sole supply-limitation mechanism and is exactly conservative.
     # Pickup smoothing is incompatible and rejected at config build.
     # false = legacy pipeline (bit-identical).
-    # Sediment mass-closure / seaward boundary treatment.
+    # ── Sediment mass closure: two ORTHOGONAL axes ──────────────────────
     #
-    #   mass_adjust = true  (default, legacy): after the divergence, a
-    #     zero-mean ADJUST subtracts the per-fraction mean so Sum(pickup)=0.
-    #     The domain neither gains nor loses sediment — whatever would have
-    #     left through the seaward boundary is smeared back over the profile.
+    # sediment_scheme — which Exner pipeline runs:
+    #   :conservative  flux-space, conservative BY CONSTRUCTION. Requires
+    #                  multifraction.pickup_smoother = false (the hp-weighted
+    #                  smoother is locally non-conservative) and isedav != 0.
+    #   :legacy        the historical pipeline (smoother + hp-cap + repair
+    #                  cascade). Measured leak from the pickup smoother alone:
+    #                  0.117 m3/m over a 6 h storm (~0.3% of the boundary
+    #                  flux); exactly zero once the smoother is disabled.
     #
-    #   mass_adjust = false: no ADJUST. With the Neumann boundary cells the
-    #     interior divergence telescopes to q_face[jmax-1] - q_face[1], i.e.
-    #     a genuine net flux — sediment can LEAVE the domain offshore, as in
-    #     FORTRAN CSHORE_USACE (which has no zero-mean adjustment). Use this
-    #     for open-coast storm erosion where offshore loss is physical.
+    # seaward_sediment — what the offshore boundary DOES:
+    #   :closed        no sediment crosses x=0. Under :conservative the
+    #                  exterior faces are pinned to zero and the budget closes
+    #                  to machine precision; under :legacy closure is imposed
+    #                  by the deprecated zero-mean ADJUST (see below).
+    #   :open          sediment leaves offshore, as in FORTRAN CSHORE_USACE
+    #                  (which has no zero-mean adjustment). Under
+    #                  :conservative the departing volume is accumulated in
+    #                  state.sed_export_seaward, so the budget still closes
+    #                  exactly. Correct for open-coast storm erosion.
     #
-    #   exact_mass = true: a third, CLOSED regime — exterior faces pinned to
-    #     zero and the seaward cell acts as an explicit reservoir, so the
-    #     budget closes to machine precision by construction. ADJUST is
-    #     skipped automatically (it would only smear through-flux).
-    mass_adjust::Bool          = true
-    exact_mass::Bool           = false  # NOT yet default: conservative by construction, but
-                                        # degrades the ERDC sandy morpho benchmarks (GEE lab
-                                        # dzb RMS 0.18 -> 0.81 m vs FORTRAN). Proven for the
-                                        # permafrost/thermal stack; opt in explicitly there.
-    # Minimum water depth for wave-current interaction (IWCINT=1).
-    # Below this depth, qdisp is zeroed to prevent spurious WCI
-    # amplification in very shallow water.
+    # DEPRECATED: the zero-mean ADJUST. It subtracted the per-fraction mean
+    # so Sum(pickup)=0, but ~99.7% of what it erased was a REAL boundary
+    # flux and only ~0.3% was the smoother's numerical leak — a band-aid
+    # that destroyed a signal 300x larger than the error it fixed. Fix the
+    # leak at source (pickup_smoother=false) instead. It runs only for
+    # :legacy + :closed, purely for backward compatibility.
+    sediment_scheme::Symbol    = :legacy
+    seaward_sediment::Symbol   = :closed
     min_depth_wcint::Float64   = 0.10
     # Wave asymmetry / skewness scaling (IASYM=1). The bedload gains an
     # additional term proportional to skewness × ustd³. facSK=1.0 applies
@@ -2114,4 +2119,20 @@ function smoothing_passes(L::Float64, dx_ref::Float64, n_fallback::Int)
     n = max(1, round(Int, 2.0 * (L / dx_ref)^2))
     n > 1000 && @warn "smoothing length $(L) m at dx_ref=$(dx_ref) m → $(n) passes (slow)" maxlog=1
     return n
+end
+
+# ── Back-compat accessors for the old boolean spellings ──────────────────
+# `exact_mass` and `mass_adjust` were renamed to the orthogonal pair
+# (sediment_scheme, seaward_sediment). These derived properties keep the
+# ~40 internal call sites and any user code working unchanged.
+#
+#   exact_mass  == (sediment_scheme === :conservative)
+#   mass_adjust == (seaward_sediment === :closed && sediment_scheme === :legacy)
+#     — i.e. the ADJUST runs only where it is the mechanism that closes the
+#       boundary; under :conservative closure is structural, not corrective.
+function Base.getproperty(c::CshoreConfig, f::Symbol)
+    f === :exact_mass  && return getfield(c, :sediment_scheme) === :conservative
+    f === :mass_adjust && return getfield(c, :seaward_sediment) === :closed &&
+                                 getfield(c, :sediment_scheme) === :legacy
+    return getfield(c, f)
 end

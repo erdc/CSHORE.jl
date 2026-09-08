@@ -740,8 +740,10 @@ function build_config(; dx::Float64, bathymetry_x::Vector{Float64},
                        swash_taper_h::Float64=0.0,
                        min_substep_s::Float64=0.0,
                        avalanche_per_window::Bool=false,
-                       exact_mass::Bool=false,
-                       mass_adjust::Bool=true,
+                       exact_mass::Union{Nothing,Bool}=nothing,
+                       mass_adjust::Union{Nothing,Bool}=nothing,
+                       sediment_scheme::Union{Nothing,Symbol}=nothing,
+                       seaward_sediment::Union{Nothing,Symbol}=nothing,
                        rwh::Float64=0.0,
                        scour_floor_z::Float64=-Inf,
                        face_reflect::Union{Nothing,FaceReflectConfig}=nothing,
@@ -824,11 +826,27 @@ function build_config(; dx::Float64, bathymetry_x::Vector{Float64},
         end
     end
 
+    # Resolve the sediment scheme / seaward boundary from either the new
+    # symbols or the deprecated booleans (exact_mass, mass_adjust).
+    if (exact_mass !== nothing || mass_adjust !== nothing) &&
+       (sediment_scheme === nothing && seaward_sediment === nothing)
+        @warn "build_config: `exact_mass`/`mass_adjust` are deprecated — use " *
+              "`sediment_scheme=:conservative|:legacy` and " *
+              "`seaward_sediment=:closed|:open`." maxlog=1
+    end
+    _em = exact_mass === nothing ? false : exact_mass
+    _ma = mass_adjust === nothing ? true  : mass_adjust
+    _scheme_kw  = sediment_scheme  === nothing ? (_em ? :conservative : :legacy) :
+                  sediment_scheme
+    _seaward_kw = seaward_sediment === nothing ? ((_em || _ma) ? :closed : :open) :
+                  seaward_sediment
+
     # exact_mass is conservative by construction ONLY if nothing downstream
     # redistributes pickup non-conservatively: the 1-2-1 pickup smoother is
     # hp-weighted (locally non-conservative) and is rejected outright.
-    if exact_mass && multifraction.pickup_smoother
-        error("exact_mass=true is incompatible with multifraction.pickup_smoother=true: " *
+    if _scheme_kw === :conservative && multifraction.pickup_smoother
+        error("sediment_scheme=:conservative is incompatible with " *
+              "multifraction.pickup_smoother=true: " *
               "the hp-weighted pickup smoothing is locally non-conservative. " *
               "Disable the smoother (morph_diffusion remains available for stabilization).")
     end
@@ -1007,8 +1025,7 @@ function build_config(; dx::Float64, bathymetry_x::Vector{Float64},
                          face_reflect=face_reflect,
                          min_substep_s=min_substep_s,
                          avalanche_per_window=avalanche_per_window,
-                         exact_mass=exact_mass,
-                         mass_adjust=mass_adjust,
+                         sediment_scheme=_scheme_kw, seaward_sediment=_seaward_kw,
                          swash_patch=swash_patch,
                          thermal=thermal, thermal_bc=thermal_bc,
                          snow=snow,
