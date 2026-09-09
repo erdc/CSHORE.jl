@@ -84,8 +84,16 @@ end
             @test all(isfinite, r2p)
             twl = filter(isfinite, collect(skipmissing(ds["twl_R2p"][:])))
             @test length(twl) == length(r2p)
-            swl_back = twl .- r2p
-            @test all(abs.(swl_back .- swl_back[1]) .< 1e-9)   # constant SWL case
+            # TWL - runup recovers the SWL, but ONLY where the runup was not
+            # clamped at zero (there twl - 0 = twl, not the SWL).
+            unclamped = findall(>(0.0), r2p)
+            @test !isempty(unclamped)
+            swl_back = twl[unclamped] .- r2p[unclamped]
+            # This case has a time-varying tide, so the recovered SWL must
+            # track the boundary SWL series rather than be constant: every
+            # recovered value has to be one of the prescribed swlbc values.
+            swlbc = cfg.boundary.swlbc
+            @test all(any(abs(sb - s) < 1e-6 for s in swlbc) for sb in swl_back)
         end
 
         # opt-out must actually omit them
