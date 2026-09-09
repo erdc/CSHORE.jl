@@ -1764,6 +1764,24 @@ end
 function validate(c::CshoreConfig)
     validate(c.multifraction)
     c.grid.dx > 0 || throw(ArgumentError("dx must be > 0"))
+    # sediment_scheme = :conservative is conservative BY CONSTRUCTION only if
+    # nothing downstream redistributes pickup non-conservatively. The 1-2-1
+    # pickup smoother is hp-weighted (locally non-conservative) and silently
+    # breaks the exactness claim — measured: +11.5 m³/m of sediment CREATED
+    # over a 6 h storm. Enforced here (not only in build_config) so every
+    # construction path is covered, including read_infile and direct
+    # CshoreConfig(...) calls.
+    if c.sediment_scheme === :conservative && c.multifraction.pickup_smoother
+        throw(ArgumentError(
+            "sediment_scheme=:conservative requires multifraction.pickup_smoother=false " *
+            "— the hp-weighted pickup smoothing is locally non-conservative and " *
+            "breaks the exact mass budget. Set pickup_smoother=false, or use " *
+            "sediment_scheme=:legacy if you need the smoother."))
+    end
+    c.sediment_scheme in (:conservative, :legacy) || throw(ArgumentError(
+        "sediment_scheme must be :conservative or :legacy, got $(c.sediment_scheme)"))
+    c.seaward_sediment in (:closed, :open) || throw(ArgumentError(
+        "seaward_sediment must be :closed or :open, got $(c.seaward_sediment)"))
     if is_telescoping(c.grid)
         g = c.grid
         g.dx_fine < g.dx || throw(ArgumentError(
