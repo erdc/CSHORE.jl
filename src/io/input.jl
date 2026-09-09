@@ -571,8 +571,25 @@ function read_infile(path::AbstractString; strict::Bool=true,
         nothing
     end
 
+    # Hardbottom / impermeable layer (NPINP block). Parsed above into
+    # xpinp_cols/zpinp_cols but previously NEVER passed into BathyInput —
+    # so any infile with ISEDAV=+/-1 silently ran with NO hardbottom
+    # constraint. Interpolate each line's (xp, zp) onto that line's
+    # bathymetry x so zhinp is node-aligned with zbinp.
+    zhinp_mat = zeros(0, 0)
+    if (iperm == 1 || abs(isedav) >= 1) && any(!isempty, zpinp_cols)
+        nb_max = maximum(nbinp_vec)
+        zhinp_mat = fill(-Inf, nb_max, iline)
+        for l in 1:iline
+            isempty(zpinp_cols[l]) && continue
+            for i in 1:nbinp_vec[l]
+                zhinp_mat[i, l] = interp1(xpinp_cols[l], zpinp_cols[l], xbinp[i, l])
+            end
+        end
+    end
+
     bathy = BathyInput(
-        xbinp=xbinp, zbinp=zbinp, fbinp=fbinp,
+        xbinp=xbinp, zbinp=zbinp, fbinp=fbinp, zhinp=zhinp_mat,
         nbinp=nbinp_vec,
         xs=[xbinp[1, l] for l in 1:iline],
         yline=iline > 1 ? yline_vec : Float64[],
@@ -626,7 +643,18 @@ function read_infile(path::AbstractString; strict::Bool=true,
         iline=iline, iqydy=iqydy, iveg=iveg, iclay=iclay, ismooth=ismooth,
         idiss=idiss, ifv=ifv, iweibull=0,
     )
+    # FORTRAN Subr.INPUT sets BEDLM from the ISEDAV sign (F 1709-1710):
+    #   ISEDAV >=  1  ->  BEDLM = 1.0  (linear BRF taper over the last D50)
+    #   ISEDAV == -1  ->  BEDLM = 0.0  (BRF == 1: NO transport taper, the
+    #                                   post-update clamp does all the work)
+    # Julia's SedimentConfig default is 1.0 regardless, so an ISEDAV=-1
+    # infile previously got a taper FORTRAN would not apply. Derived here on
+    # the infile path only — .cshore/TOML configs keep the struct default so
+    # existing calibrations are unaffected.
+    bedlm_derived = isedav == -1 ? 0.0 : 1.0
+
     sed = make_sediment(
+        bedlm=bedlm_derived,
         d50=d50_mm * 1e-3,   # infile stores mm; convert to m
         sg=sg,
         sporo=0.4,   # not read from infile; use default
