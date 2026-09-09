@@ -1700,5 +1700,6 @@ using CSHORE: lwave_dispersion, trapz_integrate, smooth_tridiagonal!,
     include("test_swash_patch.jl")
 
     # ERDC USACE testbed benchmarks (Julia vs FORTRAN CSHORE_USACE)
+    include("test_hardbottom.jl")
     include("test_erdc_benchmarks.jl")
 end

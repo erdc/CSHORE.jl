@@ -381,6 +381,9 @@ function _build_sediment_config(d::Dict)
         tanphi_dry = _f("tanphi_dry", 0.0),
         effb    = _f("effb",    0.005),
         efff    = _f("efff",    0.005),
+        # Hardbottom BRF exponent (FORTRAN BEDLM). Previously had no TOML
+        # surface at all despite being a documented tunable.
+        bedlm   = _f("bedlm",   1.0),
         slp     = _f("slp",     0.2),
         slpot   = _f("slpot",   0.1),
         wf      = haskey(d, "wf") ? Float64(d["wf"]) : nothing,

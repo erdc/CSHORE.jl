@@ -1,0 +1,56 @@
+#==============================================================================
+test_hardbottom.jl — non-erodible substrate (ISEDAV) end-to-end.
+
+Guards three failure modes that all shipped silently at some point:
+
+  1. read_infile parsed the NPINP hardbottom block and then DROPPED it, so
+     every ISEDAV infile ran with no constraint at all.
+  2. bedlm was not derived from the ISEDAV sign (FORTRAN: >=1 -> 1.0,
+     -1 -> 0.0).
+  3. Under sediment_scheme=:conservative the face-flux supply limiter must
+     make the hardbottom clamp unreachable — i.e. it must inject exactly
+     zero volume.
+
+Case: plane 1:50 slope, Hrms0 2.5 m, 6 h, with a non-erodible layer only
+5 cm below the initial bed over x = 300-430 m, so the constraint binds.
+==============================================================================#
+
+@testset "hardbottom (ISEDAV) end-to-end" begin
+    infile = joinpath(@__DIR__, "data", "hardbottom_infile")
+    @test isfile(infile)
+    cfg = read_infile(infile; strict=false)
+
+    # (1) the hardbottom must actually reach the config
+    @test cfg.options.isedav == 1
+    zh = cfg.bathymetry.zhinp
+    @test !isempty(zh)
+    @test count(isfinite, zh) == cfg.bathymetry.nbinp[1]
+
+    # it must describe the thin band we asked for
+    x  = cfg.bathymetry.xbinp[:, 1]
+    zb = cfg.bathymetry.zbinp[:, 1]
+    band = findall(j -> 300.0 <= x[j] <= 430.0, 1:cfg.bathymetry.nbinp[1])
+    thick_band = [zb[j] - zh[j, 1] for j in band]
+    @test maximum(thick_band) < 0.06        # ~5 cm cover
+    @test minimum(thick_band) > 0.04
+
+    # (2) bedlm follows the ISEDAV sign on the infile path
+    @test cfg.sediment.bedlm == 1.0
+
+    # (3) run it: the bed may never go below the hardbottom, and under the
+    #     conservative scheme the clamp must inject nothing.
+    cfg_c = CshoreConfig(; (f => (f === :sediment_scheme ? :conservative :
+                                  f === :multifraction ?
+                                      MultifractionConfig(;
+                                          (g => (g === :pickup_smoother ? false :
+                                                 getfield(cfg.multifraction, g))
+                                           for g in fieldnames(MultifractionConfig))...) :
+                                  getfield(cfg, f))
+                            for f in fieldnames(CshoreConfig))...)
+    st = run_simulation!(cfg_c)
+    n  = st.jmax[1]
+    penetration = minimum(st.zb[j, 1] - st.zb_hard[j, 1]
+                          for j in 1:n if isfinite(st.zb_hard[j, 1]))
+    @test penetration > -1e-9                      # never below the hardbottom
+    @test st.hardbottom_injected == 0.0            # clamp never fired
+end

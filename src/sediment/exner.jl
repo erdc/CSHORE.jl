@@ -1216,6 +1216,8 @@ function apply_hardbottom_clamp!(state::CshoreState, config::CshoreConfig, l::In
             depth_below = -d
             n_clamped += 1
             sum_d += depth_below
+            # Volume of sediment created by lifting zb back to zb_hard.
+            state.hardbottom_injected += depth_below * state.dxc[j]
             if depth_below > max_d
                 max_d = depth_below
             end

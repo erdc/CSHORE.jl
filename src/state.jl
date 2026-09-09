@@ -299,6 +299,12 @@ mutable struct CshoreState
     # (m³/m, positive = left the domain). Only accumulates when the seaward
     # boundary is open (exact_mass && !mass_adjust); zero otherwise.
     sed_export_seaward::Float64
+    # Cumulative volume INJECTED by the hardbottom clamp (m³/m, positive =
+    # sediment created to lift zb back to zb_hard). Under
+    # sediment_scheme=:conservative this must remain identically zero — the
+    # face-flux supply limiter should make the clamp unreachable — so it is
+    # an assertion, not merely a diagnostic.
+    hardbottom_injected::Float64
 
     # ----- Multifraction bed composition -----
     bed_mass::Array{Float64,3}   # (nn, nlayers, nf) kg/m²
@@ -516,6 +522,7 @@ function initialize_state(config::CshoreConfig)
         0.0, 0, 0,
         0.0, 0.0, 0.0, 0.0, 0.0,   # r13, r2p, r1p, rkappa, potf
         0.0,                       # sed_export_seaward
+        0.0,                       # hardbottom_injected
 
         # Multifraction
         zeros(Float64, nn, nlayers, nf),
