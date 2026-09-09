@@ -1,33 +1,21 @@
-# CSHORE.jl Web GUI (scaffold)
+# CSHORE.jl Web GUI
 
-Browser-based GUI for CSHORE.jl quick-runs, built with
-[GenieFramework](https://genieframework.com) + [Stipple](https://github.com/GenieFramework/Stipple.jl).
-Companion to `qml_gui/` — same physics, same `run_simulation!` call,
-different front-end.
+Browser-based front-end for CSHORE.jl quick-runs. Companion to
+`qml_gui/` (desktop QML app) — same physics, same `run_simulation!`
+call, different front-end.
 
-## Status: scaffold
+The stack is intentionally minimal:
 
-A minimal but working starting point that demonstrates the architecture:
+- **Server:** `HTTP.jl` in `app.jl` (~370 lines). Two routes — `GET /`
+  serves the static HTML page, `POST /run` builds a `CshoreConfig` from
+  form JSON, runs the simulation, reads the resulting NetCDF, and
+  returns the plot arrays as JSON.
+- **Frontend:** one static HTML file (`public/index.html`) with vanilla
+  JS. Plotly.js (loaded from CDN) renders the charts client-side.
+- **Deps:** `HTTP`, `JSON3`, `NCDatasets`, `CSHORE`. That's it.
 
-- Form for case / geometry / waves / one NBS slot
-- Validation banner (live, on every field edit)
-- Run button → background simulation on `Threads.@spawn`
-- Status + progress bar stream to the browser over WebSocket
-- Result plot served back as a static PNG
-- Recent-runs list (in-memory)
-
-**What's intentionally NOT here yet** (compared with `qml_gui/`):
-
-- Second NBS slot, SLR, tide overlay
-- Snow / permafrost UI
-- CSV upload for bathy / waves / thermal
-- MP4 movie generation
-- Preset save/load + bundled preset library
-- Click-to-enlarge plot
-- Param-diff / runtime-estimate / per-run history JSON
-
-These all map cleanly onto the same `@in`/`@out`/`@onbutton` pattern;
-extend `app.jl` the same way the QML version does.
+No Genie / Stipple / Alpine / CairoMakie. Cold image fits inside Fly's
+2 GB builder.
 
 ## Run locally
 
@@ -35,83 +23,83 @@ extend `app.jl` the same way the QML version does.
 julia --project=web_gui --threads=auto web_gui/app.jl
 ```
 
-Then open <http://localhost:8000>. First launch resolves the Genie/Stipple
-dependency stack (~5 min download); subsequent launches are seconds.
+Then open <http://localhost:8000>. First launch downloads + compiles
+deps (~5 min); subsequent launches are fast.
 
-## Deploy on JuliaHub
+To skip the startup warmup (useful when iterating on `app.jl` and you
+don't need the JIT pre-pay):
 
-JuliaHub natively hosts Genie applications — no Dockerfile required.
+```bash
+WEB_GUI_SKIP_WARMUP=1 julia --project=web_gui --threads=auto web_gui/app.jl
+```
 
-1. Push this repo to GitHub (`web_gui/` directory must be on `main`).
-2. JuliaHub → **Applications** → **New Application**.
-3. Connect your GitHub repo.
-4. Set:
-   - **Project directory:** `web_gui`
-   - **Entry-point file:** `web_gui/app.jl`
-   - **Compute size:** at minimum 2 vCPU / 4 GB RAM (CairoMakie + CSHORE
-     compile takes memory).
-5. Hit **Deploy**. JuliaHub:
-   - Resolves your `Project.toml` against the public Julia registry,
-   - Precompiles everything once at build time,
-   - Serves the app at `https://<your-app>.juliahub.app` with HTTPS,
-   - Restarts on push to the tracked branch.
+## Deploy
 
-`Genie.up()` reads `$PORT` and `$HOST` from the environment — JuliaHub sets
-these automatically.
+See [`DEPLOY.md`](DEPLOY.md) for the Fly.io walkthrough. Single
+`Dockerfile`, single `fly deploy` command.
 
-## Architecture notes (for future development)
+## What the form covers
 
-### Reactivity model
+| Tab          | Inputs                                                                                 |
+| ------------ | -------------------------------------------------------------------------------------- |
+| Case         | name, profile preset (planar / beach-dune), depth, slope, backshore, dune, grid dx     |
+| Env          | Hrms / Tp / SWL / duration; optional sinusoidal tide; optional sin² storm recurrence   |
+| Sediment     | grain sizes + mass fractions (multifraction supported; fractions auto-normalized)      |
+| Thermal      | T_air / T_water / T_init (Arctic permafrost / active-layer model)                      |
+| Structures   | marsh / dune grass / oyster reef / breakwater; per-type fields only                    |
+| Params       | free CSHORE coefficients (`effb`, `efff`, `blp`, `slp`, `tanphi`)                      |
 
-The `@app begin … end` block defines the reactive store:
+Output panel renders three plots via Plotly:
 
-- `@in field = default` — two-way binding; the browser writes back.
-- `@out field = default` — Julia writes, browser reads.
-- `@onbutton field begin … end` — fires when the named `@in` goes true.
-- `@onchange a, b, c begin … end` — fires whenever any of these change.
+- Bed elevation snapshots over time
+- Δz heatmap (bed change vs. time and cross-shore distance)
+- Multifraction-only: surface composition + d50 heatmap
 
-This maps almost 1-to-1 onto the QML GUI's `JuliaPropertyMap` + Observable
-pattern — porting `_do_run` / `_apply_slot!` / `_make_plot` from
-`qml_gui/cshore_qml.jl` is mostly mechanical substitution.
+Each plot's hover toolbar includes a camera icon that exports a 2× PNG.
 
-### Threading
+## Architecture notes
 
-The simulation is launched on a `Threads.@spawn` worker so the WebSocket
-event loop stays responsive. Status and progress updates are bare
-assignments to `@out` fields; Stipple's diff engine pushes them to the
-browser automatically.
+### Static asset
 
-If you launch with `--threads=auto` you get parallel runs; without it
-the UI will freeze for the duration of each run. JuliaHub instances
-default to multithreaded.
+`public/index.html` is the entire UI. Vanilla JS, no framework, no
+build step. The form fields use plain `name=` attributes;
+`readForm()` scrapes them into a plain object and POSTs to `/run`.
 
-### Static-file serving
+If a CDN dep (Plotly) fails to load or any JS error fires, a red
+banner appears at the top of the page surfacing the error — no need
+to open devtools to diagnose "the button doesn't do anything".
 
-PNG plots and (future) MP4 movies are saved into `web_gui/public/`,
-which Genie serves at `/public/<file>` by default. A cache-busting
-`?t=<ms>` query is appended to `plot_url` so the browser always reloads.
+### Server warmup
 
-### Shared logic with qml_gui/
+`app.jl::_warmup()` runs one tiny single-fraction and one tiny
+multifraction simulation before `HTTP.serve` binds. This pre-pays JIT
+specialization for both code paths so the user's first real `/run` is
+just the simulation work (~10–60 s) instead of multi-minute compile.
 
-Right now `_planar_beach` and `_beach_dune` are duplicated in this
-scaffold. The right move before further development is to extract the
-non-UI logic out of `qml_gui/cshore_qml.jl` (the `_do_run`, `_apply_slot!`,
-`_make_plot`, CSV loaders, profile generators) into a shared
-`cshore_core/` module that both `qml_gui/` and `web_gui/` import. That
-prevents two divergent copies of the same physics-dispatch code.
+Set `WEB_GUI_SKIP_WARMUP=1` to bypass during local iteration.
+
+### Cost cap
+
+Each request is rejected if `duration_h / dx_m² > 50_000` (`MAX_COST_PROXY`
+in `app.jl`). Tune to your VM size. Default is calibrated for
+shared-cpu-2x — roughly 10 minutes worst case.
+
+### Multifraction normalization
+
+The form-side validation auto-normalizes mass fractions to sum to 1.0
+within ±0.05, then `app.jl` renormalizes again to floating-point
+exact before calling `MultifractionConfig` (whose `validate` requires
+sum == 1.0 at atol=1e-9).
 
 ## Resource limits to add before public deploy
 
-The scaffold is fine for an internal/team deploy. Before exposing the
-URL publicly:
+The defaults are fine for a small trusted audience. Before posting the
+URL widely:
 
-1. **Server-side parameter caps.** Reject any request where
-   `duration_h * 3600 / dx_m^2 > some_threshold` to prevent
-   compute-bomb attacks.
-2. **Auth or invite-only.** Even a single hard-coded API key in the
-   header is enough for a small team.
-3. **Output directory janitor.** Cron a cleanup job that deletes runs
-   older than N days; otherwise the public/ + runs/ dirs grow forever.
-4. **One-job-at-a-time queue.** Right now two concurrent users will both
-   `Threads.@spawn` — fine if you have enough cores; otherwise wrap the
-   `@onbutton` body in a `lock(simulation_mutex)` block.
+1. **Rate limiter** — Fly's edge doesn't include one. Either token-
+   bucket inside `handler()` keyed by IP or put Cloudflare in front.
+2. **`runs/` janitor** — runs accumulate inside the machine until the
+   next restart. A small periodic cleanup keeps disk usage bounded.
+3. **One-job-at-a-time queue** — if you expect concurrent users on a
+   small VM, wrap `run_simulation_json` in a `lock(::ReentrantLock)`
+   so Julia's JIT doesn't thrash on contended specialization.

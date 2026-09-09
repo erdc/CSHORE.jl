@@ -1,30 +1,21 @@
 # fly.toml app configuration file for cshore-jl
 #
-# Deploy with LOCAL Docker build (recommended — bypasses Fly's 2-GB
-# remote builder so the eager Makie/CairoMakie precompile doesn't get
-# OOM-killed). Requires Docker Desktop running locally and ~8 GB free
-# RAM during the build:
-#   $ fly deploy --local-only
+# See https://fly.io/docs/reference/configuration/ for information about how to use this file.
 #
-# See web_gui/DEPLOY.md "Local Docker build (recommended)" for the full
-# walkthrough, including the Apple-Silicon cross-build note.
+# Deploys pull a prebuilt image from Fly's own registry (built by the
+# .github/workflows/docker-publish.yml workflow on push to main).
+# `fly deploy` from a terminal will pull `:latest`; the GH Actions
+# workflow uses `--image …:<sha>` so each deploy is reproducible.
+# For an emergency one-off rebuild from the local Dockerfile, run
+# `fly deploy --dockerfile web_gui/Dockerfile` to override.
 
 app = 'cshore-jl'
 primary_region = 'yyz'
 
 [build]
-  # Memory-bounded chunked Dockerfile — required for Fly's REMOTE
-  # builder (2 GB RAM). Splits Makie/CairoMakie precompile into
-  # serial chunks so peak memory stays ~1.5 GB per chunk. Use this
-  # when deploying via Fly's GitHub integration or plain `fly deploy`.
-  #
-  # For LOCAL builds (`fly deploy --local-only`) on a laptop with
-  # 8+ GB RAM, swap to web_gui/Dockerfile for a faster one-shot
-  # precompile (peak ~4 GB).
-  dockerfile = 'web_gui/Dockerfile.chunked-precompile'
+  image = 'registry.fly.io/cshore-jl:latest'
 
 [env]
-  GENIE_ENV = 'prod'
   HOST = '0.0.0.0'
   JULIA_DEPOT_PATH = '/app/.julia'
   JULIA_PROJECT = '/app/web_gui'
@@ -33,44 +24,18 @@ primary_region = 'yyz'
 [http_service]
   internal_port = 8000
   force_https = true
-  # Cold-start is multi-minute even with everything precompiled into the
-  # image (Julia still has to load the depot). Don't let the machine
-  # auto-stop or every visitor after an idle period gets a stalled page.
   auto_stop_machines = 'off'
   auto_start_machines = true
   min_machines_running = 1
   processes = ['app']
 
   [http_service.concurrency]
-    # Stipple holds one Vue model per connected client; the Julia
-    # process is single-process / multi-thread. Concurrent users share
-    # CPU. Keep concurrency moderate to avoid GC pressure.
     type = 'requests'
     hard_limit = 50
     soft_limit = 20
 
-  # Health check tuned for our long cold-start. On boot the app runs
-  # `_warmup_pipeline()` (see web_gui/app.jl) — a tiny synthetic CSHORE
-  # run that JIT-compiles the whole simulation + NetCDF read path so
-  # the FIRST real user request doesn't pay a 30-90 s compile tax.
-  # That warmup, on top of Julia's own depot-load time, means the
-  # machine isn't ready to answer HTTP for ~2-3 min after start.
-  # Fly's default grace_period (10s) would kill the machine mid-warmup
-  # and loop. 5 minutes is generous but leaves room for a slow boot.
-  # Set WEBGUI_SKIP_WARMUP=1 (in [env] above) to bypass the warmup and
-  # shrink grace back to ~30s if you ever need faster restarts.
-  [[http_service.checks]]
-    interval = '30s'
-    timeout = '10s'
-    grace_period = '5m0s'
-    method = 'GET'
-    path = '/'
-
-# VM size. CairoMakie's mounted-state peak is ~3 GB; 4 GB gives ~1 GB
-# of headroom for ~5 concurrent simulating users. Bump with
-# `fly scale memory 8192` if you see OOMs in runtime logs.
 [[vm]]
-  size = 'shared-cpu-2x'
+  size = 'shared-cpu-4x'
   cpu_kind = 'shared'
-  cpus = 2
-  memory_mb = 4096
+  cpus = 4
+  memory_mb = 8192

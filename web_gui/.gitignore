@@ -1,3 +1,0 @@
-# Per-deployment cookie/session secret — auto-generated on first boot.
-# Never commit; never share between machines.
-.secret_token

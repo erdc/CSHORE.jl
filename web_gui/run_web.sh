@@ -1,13 +1,11 @@
 #!/usr/bin/env bash
-# Launcher for the Stipple/Genie web GUI. Mirrors qml_gui/run_qml.sh.
+# Launcher for the CSHORE.jl web GUI (HTTP.jl + Plotly stack). Mirrors
+# qml_gui/run_qml.sh.
 #
-# 1. Kills any pre-existing julia processes that are running web_gui/app.jl —
-#    these otherwise hold port 8000 and serve a stale model schema to the
-#    browser, which manifests as "the interface doesn't load" (Stipple's
-#    <div v-if="isready"> stays hidden because the JS can't reconcile the
-#    cached old model with the new fields).
-# 2. Runs Julia with --threads=auto so the simulation worker doesn't block
-#    the WebSocket event loop.
+# 1. Kills any pre-existing julia processes running web_gui/app.jl — they
+#    otherwise hold port 8000 and the new process fails to bind.
+# 2. Runs Julia with --threads=auto so simulations don't block the HTTP
+#    event loop.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 

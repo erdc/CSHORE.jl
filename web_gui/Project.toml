@@ -1,27 +1,20 @@
-# Plain Julia environment for the Stipple/Genie web GUI. Mirrors qml_gui/
-# in spirit — runnable from this directory, not a package. JuliaHub picks
-# up Project.toml + Manifest.toml automatically on deploy.
+# LEAN VARIANT for Fly.io: drops the entire Stipple / Genie / StippleUI
+# web stack and replaces it with HTTP.jl + handwritten HTML/JS. The web
+# server becomes one Julia file (~250 lines), the UI is a static HTML
+# page that POSTs form JSON to /run and renders the response via
+# Plotly.js (loaded from CDN).
+#
+# Floor estimate from earlier benchmarking: ~125 packages with NCDatasets
+# + CSHORE + HTTP.jl + JSON3. Cold compile ~2-3 min.
 
 [deps]
-CSHORE          = "a1c92f1e-4d5b-4a7e-9f8c-2b3c4d5e6f70"
-CSV             = "336ed68f-0bac-5ca0-87d4-7b16caf5d00b"
-CairoMakie      = "13f3f980-e62b-5c42-98c6-ff1f3baf88f0"
-DataFrames      = "a93c6f00-e57d-5684-b7b6-d8193f3e46c0"
-Dates           = "ade2ca70-3891-5945-98fb-dc099432e06a"
-GenieFramework  = "a59fdf5c-6bf0-4f5d-949c-a137c9e2f353"
-JSON3           = "0f8b85d8-7281-11e9-16c2-39a750bddbf1"
-NCDatasets      = "85f8d34a-cbdd-5861-8df4-14fed0d494ab"
-Pkg             = "44cfe95a-1eb2-52ea-b672-e2afdf69b78f"
-Stipple         = "4acbeb90-81a0-11ea-1966-bdaff8155998"
-StippleUI       = "a3c5d34a-b254-4859-a8fa-b86abb7e84a3"
+CSHORE     = "a1c92f1e-4d5b-4a7e-9f8c-2b3c4d5e6f70"
+HTTP       = "cd3eb016-35fb-5094-929b-558a96fad6f3"
+JSON3      = "0f8b85d8-7281-11e9-16c2-39a750bddbf1"
+NCDatasets = "85f8d34a-cbdd-5861-8df4-14fed0d494ab"
 
 [compat]
-CairoMakie     = "0.15"
-CSV            = "0.10"
-DataFrames     = "1"
-GenieFramework = "2, 3"
-JSON3          = "1"
-NCDatasets     = "0.14"
-Stipple        = "0.31"
-StippleUI      = "0.24"
-julia          = "1.10"
+HTTP       = "1"
+JSON3      = "1"
+NCDatasets = "0.14"
+julia      = "1.10"
