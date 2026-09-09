@@ -831,12 +831,12 @@ function build_config(; dx::Float64, bathymetry_x::Vector{Float64},
     if (exact_mass !== nothing || mass_adjust !== nothing) &&
        (sediment_scheme === nothing && seaward_sediment === nothing)
         @warn "build_config: `exact_mass`/`mass_adjust` are deprecated — use " *
-              "`sediment_scheme=:conservative|:legacy` and " *
+              "`sediment_scheme=:conservative|:original` and " *
               "`seaward_sediment=:closed|:open`." maxlog=1
     end
     _em = exact_mass === nothing ? false : exact_mass
     _ma = mass_adjust === nothing ? true  : mass_adjust
-    _scheme_kw  = sediment_scheme  === nothing ? (_em ? :conservative : :legacy) :
+    _scheme_kw  = sediment_scheme  === nothing ? (_em ? :conservative : :original) :
                   sediment_scheme
     _seaward_kw = seaward_sediment === nothing ? ((_em || _ma) ? :closed : :open) :
                   seaward_sediment

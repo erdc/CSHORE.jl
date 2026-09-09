@@ -191,7 +191,7 @@ function read_cshorejl(path::AbstractString)
     morph_diff       = Float64(get(lim_d, "morph_diffusion", get(d, "morph_diffusion", 0.0)))
     aval_window     = Bool(get(d, "avalanche_per_window", false))
     # ── Sediment scheme / seaward boundary ──────────────────────────────
-    # Preferred: sediment_scheme = "conservative"|"legacy"
+    # Preferred: sediment_scheme = "conservative"|"original"
     #            seaward_sediment = "closed"|"open"
     # Deprecated: exact_mass (bool), mass_adjust (bool) — translated below.
     _sym(v, name) = begin
@@ -211,11 +211,16 @@ function read_cshorejl(path::AbstractString)
     _ma = Bool(get(lim_d, "mass_adjust", get(d, "mass_adjust", true)))
     sediment_scheme = Symbol(get(lim_d, "sediment_scheme",
                              get(d, "sediment_scheme",
-                                 _em ? "conservative" : "legacy")))
+                                 _em ? "conservative" : "original")))
     seaward_sediment = Symbol(get(lim_d, "seaward_sediment",
                               get(d, "seaward_sediment",
                                   (_em || _ma) ? "closed" : "open")))
-    sediment_scheme in (:conservative, :legacy) ||
+    # accept the former spelling "legacy" as a deprecated alias
+    if sediment_scheme === :legacy
+        @warn "read_cshorejl: sediment_scheme=\"legacy\" renamed to \"original\"." maxlog=1
+        sediment_scheme = :original
+    end
+    sediment_scheme in (:conservative, :original) ||
         throw(ArgumentError("sediment_scheme must be \"conservative\" or \"legacy\", got \"$(sediment_scheme)\""))
     seaward_sediment in (:closed, :open) ||
         throw(ArgumentError("seaward_sediment must be \"closed\" or \"open\", got \"$(seaward_sediment)\""))

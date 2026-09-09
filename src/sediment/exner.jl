@@ -592,7 +592,7 @@ function compute_timestep!(state::CshoreState, config::CshoreConfig, l::Int,
         # state.sed_export_seaward rather than being silently dropped —
         # giving machine-precision accounting WITH physical export.
         # Open seaward face with exact accounting: conservative scheme +
-        # open boundary. (Under :legacy the openness comes from skipping
+        # open boundary. (Under :original the openness comes from skipping
         # the ADJUST instead — no exterior-face change needed.)
         open_seaward = config.sediment_scheme === :conservative &&
                        config.seaward_sediment === :open

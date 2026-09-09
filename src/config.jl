@@ -1648,7 +1648,7 @@ Base.@kwdef struct CshoreConfig
     #   :conservative  flux-space, conservative BY CONSTRUCTION. Requires
     #                  multifraction.pickup_smoother = false (the hp-weighted
     #                  smoother is locally non-conservative) and isedav != 0.
-    #   :legacy        the historical pipeline (smoother + hp-cap + repair
+    #   :original        the historical pipeline (smoother + hp-cap + repair
     #                  cascade). Measured leak from the pickup smoother alone:
     #                  0.117 m3/m over a 6 h storm (~0.3% of the boundary
     #                  flux); exactly zero once the smoother is disabled.
@@ -1656,7 +1656,7 @@ Base.@kwdef struct CshoreConfig
     # seaward_sediment — what the offshore boundary DOES:
     #   :closed        no sediment crosses x=0. Under :conservative the
     #                  exterior faces are pinned to zero and the budget closes
-    #                  to machine precision; under :legacy closure is imposed
+    #                  to machine precision; under :original closure is imposed
     #                  by the deprecated zero-mean ADJUST (see below).
     #   :open          sediment leaves offshore, as in FORTRAN CSHORE_USACE
     #                  (which has no zero-mean adjustment). Under
@@ -1669,8 +1669,8 @@ Base.@kwdef struct CshoreConfig
     # flux and only ~0.3% was the smoother's numerical leak — a band-aid
     # that destroyed a signal 300x larger than the error it fixed. Fix the
     # leak at source (pickup_smoother=false) instead. It runs only for
-    # :legacy + :closed, purely for backward compatibility.
-    sediment_scheme::Symbol    = :legacy
+    # :original + :closed, purely for backward compatibility.
+    sediment_scheme::Symbol    = :original
     seaward_sediment::Symbol   = :closed
     min_depth_wcint::Float64   = 0.10
     # Wave asymmetry / skewness scaling (IASYM=1). The bedload gains an
@@ -1776,10 +1776,10 @@ function validate(c::CshoreConfig)
             "sediment_scheme=:conservative requires multifraction.pickup_smoother=false " *
             "— the hp-weighted pickup smoothing is locally non-conservative and " *
             "breaks the exact mass budget. Set pickup_smoother=false, or use " *
-            "sediment_scheme=:legacy if you need the smoother."))
+            "sediment_scheme=:original if you need the smoother."))
     end
-    c.sediment_scheme in (:conservative, :legacy) || throw(ArgumentError(
-        "sediment_scheme must be :conservative or :legacy, got $(c.sediment_scheme)"))
+    c.sediment_scheme in (:conservative, :original) || throw(ArgumentError(
+        "sediment_scheme must be :conservative or :original, got $(c.sediment_scheme)"))
     c.seaward_sediment in (:closed, :open) || throw(ArgumentError(
         "seaward_sediment must be :closed or :open, got $(c.seaward_sediment)"))
     if is_telescoping(c.grid)
@@ -2145,12 +2145,12 @@ end
 # ~40 internal call sites and any user code working unchanged.
 #
 #   exact_mass  == (sediment_scheme === :conservative)
-#   mass_adjust == (seaward_sediment === :closed && sediment_scheme === :legacy)
+#   mass_adjust == (seaward_sediment === :closed && sediment_scheme === :original)
 #     — i.e. the ADJUST runs only where it is the mechanism that closes the
 #       boundary; under :conservative closure is structural, not corrective.
 function Base.getproperty(c::CshoreConfig, f::Symbol)
     f === :exact_mass  && return getfield(c, :sediment_scheme) === :conservative
     f === :mass_adjust && return getfield(c, :seaward_sediment) === :closed &&
-                                 getfield(c, :sediment_scheme) === :legacy
+                                 getfield(c, :sediment_scheme) === :original
     return getfield(c, f)
 end
