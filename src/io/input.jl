@@ -296,16 +296,22 @@ function read_infile(path::AbstractString; strict::Bool=true,
         end
         tanphi = _next_float(t)
         blp    = _next_float(t)
-        if iperm == 1
-            _next_float(t); _next_float(t); _next_float(t)  # SNP SDP CSTABN (skipped)
-        end
-        if iprofl == 2 || iclay == 1
-            _next_float(t); _next_float(t)  # DEEB DEEF (skipped)
-        end
     end
-    # RWH is read whenever IOVER=1, independent of IPROFL
+    # FORTRAN Subr.INPUT order (F 1745-1760), all OUTSIDE the IPROFL block:
+    #   1. RWH               if IOVER  == 1
+    #   2. SNP,SDP,CSTABN    if IPERM  == 1
+    #   3. DEEB,DEEF         if IPROFL == 2 or ICLAY == 1
+    # Julia previously read SNP and DEEB INSIDE `if iprofl == 1` and BEFORE
+    # RWH, so IPROFL=1 + IOVER=1 + IPERM=1 shifted every subsequent token by
+    # one line, and IPROFL=2 never read DEEB/DEEF at all.
     if iover == 1
         rwh = _next_float(t)
+    end
+    if iperm == 1
+        _next_float(t); _next_float(t); _next_float(t)  # SNP SDP CSTABN (out of scope)
+    end
+    if iprofl == 2 || iclay == 1
+        _next_float(t); _next_float(t)                  # DEEB DEEF (out of scope)
     end
 
     # -------- Wave / SWL time series --------
