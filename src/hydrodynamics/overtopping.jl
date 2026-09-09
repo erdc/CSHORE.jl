@@ -193,5 +193,6 @@ function runup_statistics!(state::CshoreState, config::CshoreConfig,
 
     state.r13 = r13; state.r2p = r2p; state.r1p = r1p
     state.rkappa = rkappa; state.potf = potf
+    state.runup_swl = swl
     return nothing
 end

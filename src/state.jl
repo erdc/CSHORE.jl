@@ -294,7 +294,13 @@ mutable struct CshoreState
     # r13 = significant runup elevation, r2p / r1p = 2% / 1% exceedance
     # runup elevation (all above datum z=0), rkappa = runup distribution
     # shape parameter, potf = overtopping probability factor at the crest.
+    # NOTE: r13/r2p/r1p are ELEVATIONS above datum (FORTRAN convention:
+    # the height above SWL is formed, then SWL is added back). The RUNUP
+    # COMPONENT is r2p - runup_swl, which is the quantity conventionally
+    # called R2% and is >= 0 by definition. runup_swl records the still
+    # water level the statistic was evaluated at so both can be reported.
     r13::Float64; r2p::Float64; r1p::Float64; rkappa::Float64; potf::Float64
+    runup_swl::Float64
     # Cumulative sediment volume exported through the OPEN seaward boundary
     # (m³/m, positive = left the domain). Only accumulates when the seaward
     # boundary is open (exact_mass && !mass_adjust); zero otherwise.
@@ -521,6 +527,7 @@ function initialize_state(config::CshoreConfig)
         zeros_nn(), zeros_nn(), zeros_nn(),
         0.0, 0, 0,
         0.0, 0.0, 0.0, 0.0, 0.0,   # r13, r2p, r1p, rkappa, potf
+        0.0,                       # runup_swl
         0.0,                       # sed_export_seaward
         0.0,                       # hardbottom_injected
 

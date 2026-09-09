@@ -254,19 +254,39 @@ function open_netcdf(path::AbstractString, config::CshoreConfig, state::CshoreSt
     # elevations from the runup probability distribution — distinct from
     # runup_z above, which is the instantaneous swash-limit elevation.
     if write_runup_stats
+        # RUNUP COMPONENT (vertical excursion above the still water level).
+        # This is the quantity conventionally denoted R2% / R1% / R1/3 and
+        # is >= 0 by definition.
         defVar(ds, "runup_R2p", Float64, ("time",); attrib = [
             "units"     => "m",
-            "long_name" => "2% exceedance runup elevation above datum (R2%)",
+            "long_name" => "2% exceedance wave runup height above still water level (R2%)",
             "_FillValue" => NaN,
         ])
         defVar(ds, "runup_R1p", Float64, ("time",); attrib = [
             "units"     => "m",
-            "long_name" => "1% exceedance runup elevation above datum (R1%)",
+            "long_name" => "1% exceedance wave runup height above still water level (R1%)",
             "_FillValue" => NaN,
         ])
         defVar(ds, "runup_R13", Float64, ("time",); attrib = [
             "units"     => "m",
-            "long_name" => "significant runup elevation above datum (R1/3)",
+            "long_name" => "significant wave runup height above still water level (R1/3)",
+            "_FillValue" => NaN,
+        ])
+        # TOTAL WATER LEVEL = still water level + the runup component,
+        # i.e. an ELEVATION relative to the vertical datum.
+        defVar(ds, "twl_R2p", Float64, ("time",); attrib = [
+            "units"     => "m",
+            "long_name" => "total water level at 2% exceedance = SWL + R2% (elevation above datum)",
+            "_FillValue" => NaN,
+        ])
+        defVar(ds, "twl_R1p", Float64, ("time",); attrib = [
+            "units"     => "m",
+            "long_name" => "total water level at 1% exceedance = SWL + R1% (elevation above datum)",
+            "_FillValue" => NaN,
+        ])
+        defVar(ds, "twl_R13", Float64, ("time",); attrib = [
+            "units"     => "m",
+            "long_name" => "total water level at significant runup = SWL + R1/3 (elevation above datum)",
             "_FillValue" => NaN,
         ])
         defVar(ds, "runup_kappa", Float64, ("time",); attrib = [
@@ -431,9 +451,16 @@ function write_step!(w::NetcdfWriter, state::CshoreState, t::Float64;
     w.ds["overtopping_flux"][it] = state.qotf
 
     if w.write_runup_stats
-        w.ds["runup_R2p"][it]   = state.r2p
-        w.ds["runup_R1p"][it]   = state.r1p
-        w.ds["runup_R13"][it]   = state.r13
+        # state.r13/r2p/r1p are FORTRAN-convention ELEVATIONS (SWL already
+        # added back). Split them into the runup component (>= 0) and the
+        # total water level.
+        swl_r = state.runup_swl
+        w.ds["runup_R2p"][it]   = max(state.r2p - swl_r, 0.0)
+        w.ds["runup_R1p"][it]   = max(state.r1p - swl_r, 0.0)
+        w.ds["runup_R13"][it]   = max(state.r13 - swl_r, 0.0)
+        w.ds["twl_R2p"][it]     = state.r2p
+        w.ds["twl_R1p"][it]     = state.r1p
+        w.ds["twl_R13"][it]     = state.r13
         w.ds["runup_kappa"][it] = state.rkappa
         w.ds["overtopping_probability"][it] = state.potf
     end

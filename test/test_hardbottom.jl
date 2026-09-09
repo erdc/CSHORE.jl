@@ -65,8 +65,9 @@ end
         tmp = mktempdir()
         run_simulation!(cfg; outdir=tmp, outfile="r.nc", output_interval_s=3600.0)
         NCDatasets.NCDataset(joinpath(tmp, "r.nc")) do ds
-            for v in ("runup_R2p", "runup_R1p", "runup_R13", "runup_kappa",
-                      "overtopping_probability")
+            for v in ("runup_R2p", "runup_R1p", "runup_R13",
+                      "twl_R2p", "twl_R1p", "twl_R13",
+                      "runup_kappa", "overtopping_probability")
                 @test haskey(ds, v)
             end
             r2p = filter(isfinite, collect(skipmissing(ds["runup_R2p"][:])))
@@ -76,12 +77,15 @@ end
             # exceedance ordering must hold: R1/3 <= R2% <= R1%
             @test all(r13 .<= r2p .+ 1e-9)
             @test all(r2p .<= r1p .+ 1e-9)
-            # NB: R2% is an ELEVATION above datum, not a height above SWL —
-            # it may legitimately be negative when the datum sits above the
-            # runup (this case runs at SWL = -0.398 m). Assert finiteness and
-            # a sane bound instead of positivity.
+            # R2% is the RUNUP COMPONENT (excursion above SWL), so it is
+            # >= 0 by definition. The elevation relative to datum is the
+            # separate twl_* group, and TWL - runup must recover the SWL.
+            @test all(r2p .>= 0.0)
             @test all(isfinite, r2p)
-            @test all(abs.(r2p) .< 50.0)
+            twl = filter(isfinite, collect(skipmissing(ds["twl_R2p"][:])))
+            @test length(twl) == length(r2p)
+            swl_back = twl .- r2p
+            @test all(abs.(swl_back .- swl_back[1]) .< 1e-9)   # constant SWL case
         end
 
         # opt-out must actually omit them
