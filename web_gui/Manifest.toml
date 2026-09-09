@@ -140,7 +140,7 @@ version = "1.0.1+0"
 
 [[deps.CSHORE]]
 deps = ["BasicModelInterface", "Dates", "FFTW", "LinearAlgebra", "MAT", "NCDatasets", "Printf", "SpecialFunctions", "Statistics", "TOML"]
-path = "/Users/ncohn/Documents/GitHub/CSHORE.jl"
+path = "/Users/ncohn/Documents/GitHub/cshore_supplycap"
 uuid = "a1c92f1e-4d5b-4a7e-9f8c-2b3c4d5e6f70"
 version = "0.1.0-dev"
 weakdeps = ["CSV", "CairoMakie", "DataFrames", "HTTP", "JSON3"]
