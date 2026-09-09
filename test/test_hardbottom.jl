@@ -54,3 +54,42 @@ Case: plane 1:50 slope, Hrms0 2.5 m, 6 h, with a non-erodible layer only
     @test penetration > -1e-9                      # never below the hardbottom
     @test st.hardbottom_injected == 0.0            # clamp never fired
 end
+
+@testset "runup statistics in NetCDF" begin
+    # R2% etc. are computed in QORATE's ICALL=1 block; before this they had
+    # no output path at all — reachable only from the live state object.
+    infile = joinpath(@__DIR__, "..", "examples", "benchmarks", "erdc_usace",
+                      "cases", "frf_runup_2", "infile")
+    if isfile(infile)
+        cfg = read_infile(infile; strict=false)
+        tmp = mktempdir()
+        run_simulation!(cfg; outdir=tmp, outfile="r.nc", output_interval_s=3600.0)
+        NCDatasets.NCDataset(joinpath(tmp, "r.nc")) do ds
+            for v in ("runup_R2p", "runup_R1p", "runup_R13", "runup_kappa",
+                      "overtopping_probability")
+                @test haskey(ds, v)
+            end
+            r2p = filter(isfinite, collect(skipmissing(ds["runup_R2p"][:])))
+            r13 = filter(isfinite, collect(skipmissing(ds["runup_R13"][:])))
+            r1p = filter(isfinite, collect(skipmissing(ds["runup_R1p"][:])))
+            @test !isempty(r2p)
+            # exceedance ordering must hold: R1/3 <= R2% <= R1%
+            @test all(r13 .<= r2p .+ 1e-9)
+            @test all(r2p .<= r1p .+ 1e-9)
+            # NB: R2% is an ELEVATION above datum, not a height above SWL —
+            # it may legitimately be negative when the datum sits above the
+            # runup (this case runs at SWL = -0.398 m). Assert finiteness and
+            # a sane bound instead of positivity.
+            @test all(isfinite, r2p)
+            @test all(abs.(r2p) .< 50.0)
+        end
+
+        # opt-out must actually omit them
+        tmp2 = mktempdir()
+        run_simulation!(cfg; outdir=tmp2, outfile="r2.nc",
+                        output_interval_s=3600.0, write_runup_stats=false)
+        NCDatasets.NCDataset(joinpath(tmp2, "r2.nc")) do ds
+            @test !haskey(ds, "runup_R2p")
+        end
+    end
+end

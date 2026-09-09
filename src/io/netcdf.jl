@@ -46,6 +46,8 @@ Fields:
 - `write_T_profile`     — write full `T_profile(x, depth, time)` (default true;
                            set false to save ~5 GB/run; ALT and zb_hard still written)
 - `write_transport`     — write per-fraction `qbx` / `qsx` arrays (default true)
+- `write_runup_stats`   — write `runup_R2p`, `runup_R1p`, `runup_R13`,
+  `runup_kappa`, `overtopping_probability` (default true)
 """
 mutable struct NetcdfWriter
     ds::NCDataset
@@ -57,6 +59,7 @@ mutable struct NetcdfWriter
     write_composition::Bool
     write_T_profile::Bool
     write_transport::Bool
+    write_runup_stats::Bool
     has_provenance::Bool
 end
 
@@ -89,6 +92,7 @@ function open_netcdf(path::AbstractString, config::CshoreConfig, state::CshoreSt
                      write_composition::Bool=true,
                      write_T_profile::Bool=true,
                      write_transport::Bool=true,
+                     write_runup_stats::Bool=true,
                      provenance::Union{ProvenanceConfig,Nothing}=nothing,
                      prov_state::Union{ProvenanceState,Nothing}=nothing)
     ds = NCDataset(path, "c"; format=:netcdf4)
@@ -246,6 +250,39 @@ function open_netcdf(path::AbstractString, config::CshoreConfig, state::CshoreSt
                        "0.0 when iover=0 or when swash does not reach the crest",
     ])
 
+    # Runup statistics (FORTRAN QORATE ICALL=1). These are EXCEEDANCE
+    # elevations from the runup probability distribution — distinct from
+    # runup_z above, which is the instantaneous swash-limit elevation.
+    if write_runup_stats
+        defVar(ds, "runup_R2p", Float64, ("time",); attrib = [
+            "units"     => "m",
+            "long_name" => "2% exceedance runup elevation above datum (R2%)",
+            "_FillValue" => NaN,
+        ])
+        defVar(ds, "runup_R1p", Float64, ("time",); attrib = [
+            "units"     => "m",
+            "long_name" => "1% exceedance runup elevation above datum (R1%)",
+            "_FillValue" => NaN,
+        ])
+        defVar(ds, "runup_R13", Float64, ("time",); attrib = [
+            "units"     => "m",
+            "long_name" => "significant runup elevation above datum (R1/3)",
+            "_FillValue" => NaN,
+        ])
+        defVar(ds, "runup_kappa", Float64, ("time",); attrib = [
+            "units"     => "1",
+            "long_name" => "shape parameter of the runup exceedance distribution " *
+                           "(1000 when the crest is below the mean runup elevation)",
+            "_FillValue" => NaN,
+        ])
+        defVar(ds, "overtopping_probability", Float64, ("time",); attrib = [
+            "units"     => "1",
+            "long_name" => "crest overtopping probability factor (POTF); " *
+                           "0 when the swash does not reach the crest",
+            "_FillValue" => NaN,
+        ])
+    end
+
     if write_transport
         defVar(ds, "qbx", Float64, ("x", "fraction", "time"); attrib =
             _attrs("m2 s-1", "per-fraction cross-shore bedload transport rate"))
@@ -328,7 +365,7 @@ function open_netcdf(path::AbstractString, config::CshoreConfig, state::CshoreSt
     return NetcdfWriter(ds, 0, -Inf, Float64(output_interval_s),
                         has_mf, has_therm,
                         write_composition, write_T_profile, write_transport,
-                        has_prov)
+                        write_runup_stats, has_prov)
 end
 
 """
@@ -392,6 +429,14 @@ function write_step!(w::NetcdfWriter, state::CshoreState, t::Float64;
         end
     end
     w.ds["overtopping_flux"][it] = state.qotf
+
+    if w.write_runup_stats
+        w.ds["runup_R2p"][it]   = state.r2p
+        w.ds["runup_R1p"][it]   = state.r1p
+        w.ds["runup_R13"][it]   = state.r13
+        w.ds["runup_kappa"][it] = state.rkappa
+        w.ds["overtopping_probability"][it] = state.potf
+    end
 
     if w.write_transport
         w.ds["qbx"][:, :, it] = view(state.qbx, 1:nn, :)

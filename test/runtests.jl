@@ -1,5 +1,6 @@
 using Test
 using CSHORE
+import NCDatasets
 using CSHORE: lwave_dispersion, trapz_integrate, smooth_tridiagonal!,
               extrapolate_boundary!, interp1, time_series_interp, erfcc,
               fall_velocity, critical_shields, hiding_exposure_factor,

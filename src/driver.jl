@@ -38,6 +38,7 @@ function run_simulation!(config::CshoreConfig;
                          write_composition::Bool=true,
                          write_T_profile::Bool=true,
                          write_transport::Bool=true,
+                         write_runup_stats::Bool=true,
                          provenance::Union{ProvenanceConfig,Nothing}=nothing,
                          progress_callback::Union{Function,Nothing}=nothing)
     state = initialize_state(config)
@@ -83,6 +84,7 @@ function run_simulation!(config::CshoreConfig;
                              write_composition=write_composition,
                              write_T_profile=write_T_profile,
                              write_transport=write_transport,
+                             write_runup_stats=write_runup_stats,
                              provenance=provenance,
                              prov_state=prov_state)
              end
