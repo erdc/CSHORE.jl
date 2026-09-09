@@ -543,7 +543,22 @@ function run_ensemble_json(spec)
             snaps = r[:plot_z_snapshots]
             z_init  = snaps[1]
             z_final = snaps[end]
-            ero = _erosion_above_threshold(r[:plot_x], z_init, z_final, z_thresh)
+            # Erosion is measured against the BASELINE's initial profile,
+            # not the member's own. A member that adds erodible material
+            # (beach_nourishment) starts from a raised bed; scoring it
+            # against its own z_init counts the placed sand reprofiling
+            # as "erosion" and makes nourishment look worse the more sand
+            # is placed. Referencing the un-nourished profile means fill
+            # that survives counts as protection and only loss of the
+            # original beach counts as erosion. Falls back to the member's
+            # own z_init if the baseline failed or its grid differs.
+            z_ref = z_init
+            if i > 1 && isassigned(out_members, 1) &&
+               out_members[1][:status] == "ok" &&
+               length(out_members[1][:z_initial]) == length(z_init)
+                z_ref = out_members[1][:z_initial]
+            end
+            ero = _erosion_above_threshold(r[:plot_x], z_ref, z_final, z_thresh)
             out_members[i] = Dict{Symbol,Any}(
                 :label           => lbl,
                 :status          => "ok",
