@@ -1,0 +1,275 @@
+
+NO CONVERGENCE OF QO ITERATION
+Landward end node JR=    51 Line=  1 TIME=        0.000
+Iteration number ITEQO=  1   assumed QO=  0.000000000
+computed QO=  0.091870921
+
+NO CONVERGENCE OF QO ITERATION
+Landward end node JR=    51 Line=  1 TIME=        0.000
+Iteration number ITEQO=  2   assumed QO=  0.091870921
+computed QO=  0.119025523
+
+NO CONVERGENCE OF QO ITERATION
+Landward end node JR=    51 Line=  1 TIME=        0.000
+Iteration number ITEQO=  3   assumed QO=  0.119025523
+computed QO=  0.124819371
+
+NO CONVERGENCE OF QO ITERATION
+Landward end node JR=    51 Line=  1 TIME=        0.000
+Iteration number ITEQO=  4   assumed QO=  0.124819371
+computed QO=  0.126364092
+
+NO CONVERGENCE OF QO ITERATION
+Landward end node JR=    51 Line=  1 TIME=      250.000
+Iteration number ITEQO=  1   assumed QO=  0.126364092
+computed QO=  0.139390698
+
+NO CONVERGENCE OF QO ITERATION
+Landward end node JR=    51 Line=  1 TIME=      500.000
+Iteration number ITEQO=  1   assumed QO=  0.139464984
+computed QO=  0.150469060
+
+NO CONVERGENCE OF QO ITERATION
+Landward end node JR=    51 Line=  1 TIME=      500.000
+Iteration number ITEQO=  2   assumed QO=  0.150469060
+computed QO=  0.149962005
+
+NO CONVERGENCE OF QO ITERATION
+Landward end node JR=    51 Line=  1 TIME=      750.000
+Iteration number ITEQO=  1   assumed QO=  0.149720760
+computed QO=  0.162727485
+
+NO CONVERGENCE OF QO ITERATION
+Landward end node JR=    51 Line=  1 TIME=      750.000
+Iteration number ITEQO=  2   assumed QO=  0.162727485
+computed QO=  0.161677903
+
+NO CONVERGENCE OF QO ITERATION
+Landward end node JR=    51 Line=  1 TIME=     1000.000
+Iteration number ITEQO=  1   assumed QO=  0.161350415
+computed QO=  0.176871822
+
+NO CONVERGENCE OF QO ITERATION
+Landward end node JR=    51 Line=  1 TIME=     1000.000
+Iteration number ITEQO=  2   assumed QO=  0.176871822
+computed QO=  0.174928370
+
+NO CONVERGENCE OF QO ITERATION
+Landward end node JR=    50 Line=  1 TIME=     1250.000
+Iteration number ITEQO=  1   assumed QO=  0.174741101
+computed QO=  0.243024183
+
+NO CONVERGENCE OF QO ITERATION
+Landward end node JR=    50 Line=  1 TIME=     1250.000
+Iteration number ITEQO=  2   assumed QO=  0.243024183
+computed QO=  0.273751570
+
+NO CONVERGENCE OF QO ITERATION
+Landward end node JR=    50 Line=  1 TIME=     1250.000
+Iteration number ITEQO=  3   assumed QO=  0.273751570
+computed QO=  0.288091017
+
+NO CONVERGENCE OF QO ITERATION
+Landward end node JR=    50 Line=  1 TIME=     1250.000
+Iteration number ITEQO=  4   assumed QO=  0.288091017
+computed QO=  0.293826796
+
+NO CONVERGENCE OF QO ITERATION
+Landward end node JR=    50 Line=  1 TIME=     1500.000
+Iteration number ITEQO=  1   assumed QO=  0.293826796
+computed QO=  0.196267389
+
+NO CONVERGENCE OF QO ITERATION
+Landward end node JR=    50 Line=  1 TIME=     1500.000
+Iteration number ITEQO=  2   assumed QO=  0.196267389
+computed QO=  0.178775173
+
+NO CONVERGENCE OF QO ITERATION
+Landward end node JR=    50 Line=  1 TIME=     1500.000
+Iteration number ITEQO=  3   assumed QO=  0.178775173
+computed QO=  0.174333050
+
+NO CONVERGENCE OF QO ITERATION
+Landward end node JR=    50 Line=  1 TIME=     1500.000
+Iteration number ITEQO=  4   assumed QO=  0.174333050
+computed QO=  0.173613069
+
+NO CONVERGENCE OF QO ITERATION
+Landward end node JR=    50 Line=  1 TIME=     1750.000
+Iteration number ITEQO=  1   assumed QO=  0.173613069
+computed QO=  0.247533878
+
+NO CONVERGENCE OF QO ITERATION
+Landward end node JR=    50 Line=  1 TIME=     1750.000
+Iteration number ITEQO=  2   assumed QO=  0.247533878
+computed QO=  0.280798241
+
+NO CONVERGENCE OF QO ITERATION
+Landward end node JR=    50 Line=  1 TIME=     1750.000
+Iteration number ITEQO=  3   assumed QO=  0.280798241
+computed QO=  0.296321611
+
+NO CONVERGENCE OF QO ITERATION
+Landward end node JR=    50 Line=  1 TIME=     1750.000
+Iteration number ITEQO=  4   assumed QO=  0.296321611
+computed QO=  0.302530959
+
+NO CONVERGENCE OF QO ITERATION
+Landward end node JR=    50 Line=  1 TIME=     1800.000
+Iteration number ITEQO=  1   assumed QO=  0.000000000
+computed QO=  0.141776180
+
+NO CONVERGENCE OF QO ITERATION
+Landward end node JR=    50 Line=  1 TIME=     1800.000
+Iteration number ITEQO=  2   assumed QO=  0.141776180
+computed QO=  0.205575460
+
+NO CONVERGENCE OF QO ITERATION
+Landward end node JR=    50 Line=  1 TIME=     1800.000
+Iteration number ITEQO=  3   assumed QO=  0.205575460
+computed QO=  0.235348458
+
+NO CONVERGENCE OF QO ITERATION
+Landward end node JR=    50 Line=  1 TIME=     1800.000
+Iteration number ITEQO=  4   assumed QO=  0.235348458
+computed QO=  0.247257657
+
+NO CONVERGENCE OF QO ITERATION
+Landward end node JR=    50 Line=  1 TIME=     2050.000
+Iteration number ITEQO=  1   assumed QO=  0.247257657
+computed QO=  0.286893574
+
+NO CONVERGENCE OF QO ITERATION
+Landward end node JR=    50 Line=  1 TIME=     2050.000
+Iteration number ITEQO=  2   assumed QO=  0.286893574
+computed QO=  0.304729737
+
+NO CONVERGENCE OF QO ITERATION
+Landward end node JR=    50 Line=  1 TIME=     2050.000
+Iteration number ITEQO=  3   assumed QO=  0.304729737
+computed QO=  0.313053280
+
+NO CONVERGENCE OF QO ITERATION
+Landward end node JR=    50 Line=  1 TIME=     2050.000
+Iteration number ITEQO=  4   assumed QO=  0.313053280
+computed QO=  0.316382697
+
+NO CONVERGENCE OF QO ITERATION
+Landward end node JR=    50 Line=  1 TIME=     2300.000
+Iteration number ITEQO=  1   assumed QO=  0.316382697
+computed QO=  0.205453269
+
+NO CONVERGENCE OF QO ITERATION
+Landward end node JR=    50 Line=  1 TIME=     2300.000
+Iteration number ITEQO=  2   assumed QO=  0.205453269
+computed QO=  0.175615804
+
+NO CONVERGENCE OF QO ITERATION
+Landward end node JR=    50 Line=  1 TIME=     2300.000
+Iteration number ITEQO=  3   assumed QO=  0.175615804
+computed QO=  0.168370358
+
+NO CONVERGENCE OF QO ITERATION
+Landward end node JR=    50 Line=  1 TIME=     2300.000
+Iteration number ITEQO=  4   assumed QO=  0.168370358
+computed QO=  0.166228363
+
+NO CONVERGENCE OF QO ITERATION
+Landward end node JR=    50 Line=  1 TIME=     2550.000
+Iteration number ITEQO=  1   assumed QO=  0.166228363
+computed QO=  0.247890107
+
+NO CONVERGENCE OF QO ITERATION
+Landward end node JR=    50 Line=  1 TIME=     2550.000
+Iteration number ITEQO=  2   assumed QO=  0.247890107
+computed QO=  0.284637891
+
+NO CONVERGENCE OF QO ITERATION
+Landward end node JR=    50 Line=  1 TIME=     2550.000
+Iteration number ITEQO=  3   assumed QO=  0.284637891
+computed QO=  0.301786858
+
+NO CONVERGENCE OF QO ITERATION
+Landward end node JR=    50 Line=  1 TIME=     2550.000
+Iteration number ITEQO=  4   assumed QO=  0.301786858
+computed QO=  0.308646444
+
+NO CONVERGENCE OF QO ITERATION
+Landward end node JR=    50 Line=  1 TIME=     2800.000
+Iteration number ITEQO=  1   assumed QO=  0.308646444
+computed QO=  0.325708758
+
+NO CONVERGENCE OF QO ITERATION
+Landward end node JR=    50 Line=  1 TIME=     2800.000
+Iteration number ITEQO=  2   assumed QO=  0.325708758
+computed QO=  0.333386800
+
+NO CONVERGENCE OF QO ITERATION
+Landward end node JR=    50 Line=  1 TIME=     2800.000
+Iteration number ITEQO=  3   assumed QO=  0.333386800
+computed QO=  0.336969886
+
+NO CONVERGENCE OF QO ITERATION
+Landward end node JR=    50 Line=  1 TIME=     2800.000
+Iteration number ITEQO=  4   assumed QO=  0.336969886
+computed QO=  0.338403120
+
+NO CONVERGENCE OF QO ITERATION
+Landward end node JR=    50 Line=  1 TIME=     3050.000
+Iteration number ITEQO=  1   assumed QO=  0.338403120
+computed QO=  0.215394087
+
+NO CONVERGENCE OF QO ITERATION
+Landward end node JR=    50 Line=  1 TIME=     3050.000
+Iteration number ITEQO=  2   assumed QO=  0.215394087
+computed QO=  0.161521468
+
+NO CONVERGENCE OF QO ITERATION
+Landward end node JR=    50 Line=  1 TIME=     3050.000
+Iteration number ITEQO=  3   assumed QO=  0.161521468
+computed QO=  0.145564025
+
+NO CONVERGENCE OF QO ITERATION
+Landward end node JR=    50 Line=  1 TIME=     3050.000
+Iteration number ITEQO=  4   assumed QO=  0.145564025
+computed QO=  0.140834785
+
+NO CONVERGENCE OF QO ITERATION
+Landward end node JR=    50 Line=  1 TIME=     3300.000
+Iteration number ITEQO=  1   assumed QO=  0.140834785
+computed QO=  0.219433070
+
+NO CONVERGENCE OF QO ITERATION
+Landward end node JR=    50 Line=  1 TIME=     3300.000
+Iteration number ITEQO=  2   assumed QO=  0.219433070
+computed QO=  0.254802298
+
+NO CONVERGENCE OF QO ITERATION
+Landward end node JR=    50 Line=  1 TIME=     3300.000
+Iteration number ITEQO=  3   assumed QO=  0.254802298
+computed QO=  0.271307938
+
+NO CONVERGENCE OF QO ITERATION
+Landward end node JR=    50 Line=  1 TIME=     3300.000
+Iteration number ITEQO=  4   assumed QO=  0.271307938
+computed QO=  0.277910194
+
+NO CONVERGENCE OF QO ITERATION
+Landward end node JR=    50 Line=  1 TIME=     3550.000
+Iteration number ITEQO=  1   assumed QO=  0.277910194
+computed QO=  0.296489519
+
+NO CONVERGENCE OF QO ITERATION
+Landward end node JR=    50 Line=  1 TIME=     3550.000
+Iteration number ITEQO=  2   assumed QO=  0.296489519
+computed QO=  0.304850216
+
+NO CONVERGENCE OF QO ITERATION
+Landward end node JR=    50 Line=  1 TIME=     3550.000
+Iteration number ITEQO=  3   assumed QO=  0.304850216
+computed QO=  0.308751874
+
+NO CONVERGENCE OF QO ITERATION
+Landward end node JR=    50 Line=  1 TIME=     3550.000
+Iteration number ITEQO=  4   assumed QO=  0.308751874
+computed QO=  0.310312538

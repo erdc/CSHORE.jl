@@ -1,0 +1,29 @@
+mode = "extended"
+
+[options]
+iprofl = 1
+iangle = 1
+iover  = 1
+isedav = -1
+
+[breaking]
+gamma = 0.757
+
+[grid]
+dx = 1.0
+
+[bathymetry]
+file = "dorian_duck_2019_profile.csv"
+friction     = 0.015
+hardbottom_z = -20.0
+
+[sediment]
+d50    = 3.0e-4
+effb   = 0.00507
+efff   = 0.00321
+slp    = 0.262
+tanphi = 0.63
+blp    = 0.00143
+
+[boundary]
+bc_file = "dorian_duck_2019_waves.csv"

@@ -1,0 +1,30 @@
+3
+------------------------------------------------------------
+minimal: porous layer bottom breakpoints between bathymetry points
+------------------------------------------------------------
+1        ->ILINE
+0        ->IPROFL
+1        ->IPERM
+0        ->IOVER
+0        ->IWCINT
+0        ->IROLL
+0        ->IWIND
+0        ->ITIDE
+0        ->IVEG
+1.0      ->DXC
+0.7      ->GAMMA
+0.4 0.05 0.8 ->SNP SDP CSTABN
+0        ->ILAB
+1        ->NWAVE
+1        ->NSURGE
+0.0  6.0  0.3  0.0
+1.0 6.0 0.3  0.0
+0.0  0.0
+1.0 0.0
+2        ->NBINP
+4        ->NPINP
+0.0   -3.0
+60.0   2.0   0.02
+20.0  -2.5
+30.0  -0.9
+60.0   1.0

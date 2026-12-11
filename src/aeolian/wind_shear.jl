@@ -1,77 +1,12 @@
 # Developed by N. Cohn, US Army Engineer Research and Development Center —
 # Coastal and Hydraulics Laboratory (2026).
 
-#==============================================================================
-wind_shear.jl — Wind-flow-over-topography shear-stress perturbation.
-
-Spatially varies the friction velocity over a non-flat bed so the aeolian
-kernel sees the right local u* — bigger over the dune crest (speed-up),
-smaller in the lee shadow (separation), and unchanged in the wet zone
-(masked out so submerged bars don't generate spurious shear bumps).
-
-Two pieces:
-
-  1. **Kroy / Sauermann / Herrmann (2002) "minimal-model" perturbation**:
-     an analytical Hilbert-transform of the local bed slope plus a
-     local-slope term:
-
-         τ/τ₀(x) = 1 + α [ H[∂z/∂x](x) + β · ∂z/∂x(x) ]
-
-     The Hilbert transform captures the upstream-asymmetric pressure
-     perturbation that decelerates flow on the stoss face approach,
-     accelerates over the crest, and decelerates again past the brink;
-     the local-slope term tunes the magnitude of stoss-vs-lee asymmetry.
-     Inputs: bed elevation z(x) on a uniform-dx grid. Output: τ/τ₀(x).
-
-     Two implementations are provided, selectable via
-     `WindShearConfig.kroy_solver`:
-
-       :direct (default) — discrete real-space convolution, O(N²):
-           `H[f](x_i) ≈ (1/π) Σ_{j ≠ i} f(x_j) · dx / (x_i - x_j)`.
-         Direct convolution has no boundary artifacts since it never
-         assumes periodicity.
-
-       :fft — O(N log N) via the spectral identity that the Hilbert
-         transform is multiplication by `−i · sign(k)` in Fourier
-         space. Uses `FFTW.jl` (real-valued FFT). For high-resolution
-         decadal runs (N ≳ 500), this is materially faster. Zero-padded
-         (non-periodic) FFT can introduce edge ringing in the slope
-         field; we mitigate by linearly extending the input outside the
-         domain before the FFT, which removes the boundary discontinuity
-         that drives Gibbs artifacts.
-
-  2. **Lee separation mask**: project a constant-slope plane downwind of
-     every landward-facing brink (where the bed transitions from rising
-     to falling). Cells under that plane are inside the recirculation
-     bubble; their τ is collapsed to 0.
-
-The output `τ/τ₀(x)` is multiplied by the uniform u* in the aeolian
-kernel, giving a per-cell `u*(x) = u*_uniform · √(τ/τ₀)`.
-
-Reference for the Kroy perturbation:
-- Kroy, K., Sauermann, G., & Herrmann, H.J. (2002). "Minimal model for
-  sand dunes." Phys. Rev. Lett., 88, 054301.
-- Roelvink, D. — DUNA implementation: https://github.com/danoroelvink/duna
-==============================================================================#
-
 """
     kroy_shear_perturbation(x::Vector, zb::Vector; alpha=3.0, beta=0.2,
                              clamp_floor=0.1) -> Vector
 
-Compute τ/τ₀(x) at each cell from the Kroy-Sauermann-Herrmann minimal
-model. `x` and `zb` must be co-located, equispaced (dx = constant), and
-have the same length.
-
-- `alpha` — overall amplitude of the perturbation (DUNA default 3.0).
-  Tunes how much the shear responds to bed-slope features.
-- `beta` — local-slope contribution weight (DUNA default 0.2). Controls
-  stoss-vs-lee asymmetry: positive β biases the perturbation onshore
-  of the crest.
-- `clamp_floor` — minimum allowed τ/τ₀ (DUNA default 0.1). Prevents
-  unphysical negative shear in deep lee zones; the lee separation
-  mask handles the actual bubble.
-
-Returns a vector of length `length(x)` with τ/τ₀ at each cell.
+τ/τ₀ at each cell of an equispaced grid. `alpha`: amplitude; `beta`: weight of the local-slope
+term; `clamp_floor`: minimum τ/τ₀ (DUNA defaults).
 """
 function kroy_shear_perturbation(x::Vector{Float64}, zb::Vector{Float64};
                                   alpha::Float64 = 3.0,
@@ -87,7 +22,6 @@ function kroy_shear_perturbation(x::Vector{Float64}, zb::Vector{Float64};
     dx = x[2] - x[1]
     dx > 0 || throw(ArgumentError("x must be ascending and equispaced (got dx=$dx)"))
 
-    # Local bed slope ∂z/∂x via central differences (one-sided at boundaries)
     dzdx = Vector{Float64}(undef, n)
     @inbounds begin
         dzdx[1] = (zb[2] - zb[1]) / dx
@@ -97,12 +31,10 @@ function kroy_shear_perturbation(x::Vector{Float64}, zb::Vector{Float64};
         dzdx[n] = (zb[n] - zb[n - 1]) / dx
     end
 
-    # Hilbert transform of dzdx — choice of solver
     Hdz = solver == :direct ?
         _hilbert_direct(dzdx) :
         _hilbert_fft(dzdx)
 
-    # Kroy perturbation
     tau_ratio = Vector{Float64}(undef, n)
     @inbounds for i in 1:n
         tau_ratio[i] = max(clamp_floor, 1.0 + alpha * (Hdz[i] + beta * dzdx[i]))
@@ -113,18 +45,20 @@ end
 """
     _hilbert_direct(f) -> Vector
 
-Discrete Hilbert transform via direct O(N²) convolution:
-`H[f](x_i) ≈ (1/π) · Σ_{j ≠ i} f(x_j) / (i − j)`
-(the `dx` cancels because `(x_i - x_j) = (i-j)·dx` and we have a `dx`
-in the numerator from the Σ over cells).
+Discrete Hilbert transform, `H[f](x_i) ≈ (1/π) Σ_{j ≠ i} f(x_j) / (i − j)`.
 """
 function _hilbert_direct(f::Vector{Float64})
     n = length(f)
+    n > _HILBERT_DIRECT_MAX && return _hilbert_direct_conv(f)
     inv_pi = 1.0 / π
     out = zeros(Float64, n)
+    src = Int[]
+    @inbounds for j in 1:n
+        f[j] != 0.0 && push!(src, j)
+    end
     @inbounds for i in 1:n
         s = 0.0
-        for j in 1:n
+        for j in src
             i == j && continue
             s += f[j] / (i - j)
         end
@@ -133,63 +67,46 @@ function _hilbert_direct(f::Vector{Float64})
     return out
 end
 
+const _HILBERT_DIRECT_MAX = 512
+
+function _hilbert_direct_conv(f::Vector{Float64})
+    n = length(f)
+    N = nextpow(2, 2 * n)
+    a = zeros(Float64, N); b = zeros(Float64, N)
+    @inbounds for i in 1:n; a[i] = f[i]; end
+    @inbounds for m in 1:(n - 1)
+        b[1 + m] = 1.0 / m
+        b[N + 1 - m] = -1.0 / m
+    end
+    c = FFTW.irfft(FFTW.rfft(a) .* FFTW.rfft(b), N)
+    return c[1:n] ./ π
+end
+
 """
     _hilbert_fft(f) -> Vector
 
-Discrete Hilbert transform via FFT, O(N log N). Uses the spectral
-identity that the Hilbert transform corresponds to multiplication by
-`−i · sign(k)` in Fourier space. Real-input rfft / irfft for efficiency.
-
-To suppress edge ringing (Gibbs artifacts from non-periodic input), the
-slope field is symmetrically reflected before the transform, then
-cropped back to the original length. The reflection makes the
-extended signal continuous at both boundaries — the FFT only "sees"
-a smoothly periodic signal, so no spurious high-k content gets
-generated by the wrap-around discontinuity.
+Discrete Hilbert transform by FFT (`−i · sign(k)`) of the even-reflected field.
 """
 function _hilbert_fft(f::Vector{Float64})
     n = length(f)
-    n < 4 && return _hilbert_direct(f)        # FFT not worth it for tiny n
+    n < 4 && return _hilbert_direct(f)
 
-    # Even-symmetric reflection: extend f → [f; reverse(f)] (length 2n).
-    # This is C¹-smooth at both endpoints (since reverse(f) ends with f[1]
-    # and starts with f[end], no jumps), so the periodic FFT doesn't
-    # create boundary spikes.
     g = vcat(f, reverse(f))
     N = length(g)
 
     F = FFTW.rfft(g)
-    # Multiply by -i · sign(k) — the spectral Hilbert kernel.
-    # rfft frequencies: k = 0, 1, 2, ..., N/2 (all non-negative).
-    # sign(0) = 0, sign(k>0) = +1.
-    F[1] = 0.0 + 0.0im                         # DC: zeroed
+    F[1] = 0.0 + 0.0im
     @inbounds for k in 2:length(F)
         F[k] = -im * F[k]
     end
     g_h = FFTW.irfft(F, N)
-    return g_h[1:n]                            # crop back to original length
+    return g_h[1:n]
 end
 
 """
     aeolis_kroy_alpha_beta(L, z0; karman=0.4) -> (α, β)
 
-Compute Kroy 2002 self-consistent `(α, β)` from a feature length-scale
-`L` (m) and roughness `z0` (m). In dimensionless form with `Φ = L/z₀`
-and `φ = ℓ_inner/z₀`, the inner layer satisfies the implicit relation
-
-    φ · log(φ) = 2κ² · Φ
-
-(solved here by Newton-Raphson). Then
-
-    fact = 1 + log(φ) + 2·log(π/2) + 4·γ_E
-    α = (log(Φ² / log Φ))² / (2 · log(φ)³) · fact
-    β = π / fact
-
-For typical coastal foredune scales (L ≈ 10–30 m, z₀ ≈ 1e-5–1e-4 m),
-`α ≈ 3–5` and `β ≈ 0.20–0.25`. The self-consistent formulation gives a
-principled parameter dependence on the feature scale rather than a single
-calibrated number, useful when running across very different dune
-geometries with the same model.
+Self-consistent `(α, β)` of Kroy et al. (2002) from a length scale `L` (m) and roughness `z0` (m).
 """
 function aeolis_kroy_alpha_beta(L::Float64, z0::Float64; karman::Float64 = 0.4)
     L > 0 && z0 > 0 || throw(ArgumentError(
@@ -199,8 +116,6 @@ function aeolis_kroy_alpha_beta(L::Float64, z0::Float64; karman::Float64 = 0.4)
     log_Φ = log(Φ)
     rhs = 2 * karman * karman * Φ
 
-    # Newton solve for φ: f(φ) = φ - rhs/log(φ) = 0
-    # Initial guess from the regime where φ·log(φ) ≈ rhs:
     φ = max(rhs / log_Φ, 2.0)
     for _ in 1:80
         lp = log(φ)
@@ -209,7 +124,7 @@ function aeolis_kroy_alpha_beta(L::Float64, z0::Float64; karman::Float64 = 0.4)
         Δ  = f / f′
         φ_new = φ - Δ
         if !isfinite(φ_new) || φ_new <= 1.0
-            φ_new = 0.5 * (φ + 1.001)         # safeguard
+            φ_new = 0.5 * (φ + 1.001)
         end
         if abs(φ_new - φ) < 1e-10 * abs(φ_new)
             φ = φ_new; break
@@ -227,11 +142,7 @@ end
 """
     gaussian_smooth_mass_conserving(h, sigma, dx) -> Vector
 
-Convolve `h` with a discrete Gaussian (σ in metres, ±3σ truncated,
-zero-padded boundaries), then rescale so the smoothed area equals the
-input area. Used to filter sub-meter Hilbert-transform noise out of the
-τ/τ₀ profile while preserving the macroscopic crest speed-up. Returns
-a copy; does not modify input.
+Gaussian smoothing (σ = `sigma` m, truncated at ±3σ) rescaled to conserve the total. Returns a copy.
 """
 function gaussian_smooth_mass_conserving(h::Vector{Float64}, sigma::Float64,
                                           dx::Float64)
@@ -264,17 +175,8 @@ end
     lee_separation_mask(x::Vector, zb::Vector; slope=0.4,
                         min_brink_drop=0.0) -> Vector{Bool}
 
-Identify cells inside lee-separation bubbles. For each "brink" (cell
-where the bed transitions from rising landward to falling landward),
-project a downwind plane `z_lee(x') = zb_brink - slope · (x' - x_brink)`
-landward; cells where `zb < z_lee` are inside the bubble and have their
-shear stress effectively zeroed.
-
-- `slope` — recirculation-bubble slope (DUNA default 0.4 = ~22°). Steeper
-  values produce shorter, deeper bubbles; gentler values give longer
-  shadows.
-- `min_brink_drop` (m) — only consider brinks where the bed drops by at
-  least this much within ~5 cells downwind. Filters out tiny ripples.
+Cells below a plane of slope `slope` projected downwind from each brink (local crest) whose bed
+drops at least `min_brink_drop` (m) within 5 cells downwind.
 """
 function lee_separation_mask(x::Vector{Float64}, zb::Vector{Float64};
                               slope::Float64 = 0.4,
@@ -284,34 +186,35 @@ function lee_separation_mask(x::Vector{Float64}, zb::Vector{Float64};
     mask = falses(n)
     n < 3 && return mask
     dx = x[2] - x[1]
-    look = max(1, ceil(Int, 5))     # 5-cell sniff window for "real" brinks
+    look = max(1, ceil(Int, 5))
+    zmin_after = similar(zb); zmin_before = similar(zb)
+    zmin_after[n] = zb[n]
+    @inbounds for j in (n - 1):-1:1; zmin_after[j] = min(zb[j], zmin_after[j + 1]); end
+    zmin_before[1] = zb[1]
+    @inbounds for j in 2:n; zmin_before[j] = min(zb[j], zmin_before[j - 1]); end
 
-    # For onshore wind the brinks are landward-facing peaks: cells where
-    # the bed rises seaward of and falls landward of the cell. We sweep
-    # landward (j increasing) and at each candidate brink project the
-    # lee plane.
     if wind_direction == :onshore
         @inbounds for i in 2:(n - 1)
             rising_seaward = zb[i] > zb[i - 1]
             falling_landward = zb[i] > zb[min(i + 1, n)]
             if !(rising_seaward && falling_landward); continue; end
-            # Confirm a real drop within `look` cells
             j_end = min(n, i + look)
             if zb[i] - zb[j_end] < min_brink_drop; continue; end
-            # Project the lee plane landward from the brink
             zb_brink = zb[i]
             x_brink  = x[i]
+            inside = false
             for j in (i + 1):n
                 z_lee = zb_brink - slope * (x[j] - x_brink)
                 if zb[j] < z_lee
-                    mask[j] = true
-                else
-                    break               # plane has hit the bed → bubble closed
+                    mask[j] = true; inside = true
+                elseif inside
+                    break
+                elseif z_lee < zmin_after[j]
+                    break
                 end
             end
         end
     else
-        # Offshore wind: mirror image. Brinks are seaward-facing peaks.
         @inbounds for i in 2:(n - 1)
             rising_landward = zb[i] > zb[min(i + 1, n)]
             falling_seaward = zb[i] > zb[max(i - 1, 1)]
@@ -320,11 +223,14 @@ function lee_separation_mask(x::Vector{Float64}, zb::Vector{Float64};
             if zb[i] - zb[j_end] < min_brink_drop; continue; end
             zb_brink = zb[i]
             x_brink  = x[i]
+            inside = false
             for j in (i - 1):-1:1
                 z_lee = zb_brink - slope * (x_brink - x[j])
                 if zb[j] < z_lee
-                    mask[j] = true
-                else
+                    mask[j] = true; inside = true
+                elseif inside
+                    break
+                elseif z_lee < zmin_before[j]
                     break
                 end
             end
@@ -336,10 +242,7 @@ end
 """
     apply_wet_mask!(zb_eff::Vector, swl::Float64)
 
-In-place: replace any cell where `zb_eff < swl` with `swl`. Submerged
-bars and scour holes are excluded from the shear perturbation calculation
-so the wind sees an effectively flat water surface at the SWL elevation
-over wet cells.
+Raise every cell below `swl` to `swl`, in place.
 """
 function apply_wet_mask!(zb_eff::Vector{Float64}, swl::Float64)
     @inbounds for i in eachindex(zb_eff)
@@ -353,33 +256,22 @@ end
 """
     compute_wind_shear!(state, config, l, swl) -> nothing
 
-Top-level wind-shear-over-topography update for cross-shore line `l`.
-When `iwindshear == 1`, builds an effective topography (bathymetry
-masked at SWL), runs the Kroy perturbation, applies the lee separation
-mask, and stores per-cell `τ/τ₀` in `state.tau_perturbation` plus a
-boolean `state.lee_zone` mask. Both are read by the aeolian kernel
-when computing local `u*(x) = u*_uniform · √(τ/τ₀)`.
-
-When `iwindshear == 0`, fills `tau_perturbation` with 1.0 and clears
-`lee_zone`, so downstream code sees a uniform u* without needing to
-special-case anything.
+Set `state.tau_perturbation` (τ/τ₀; 1 when wind shear is off) and `state.lee_zone` for line `l`.
 """
 function compute_wind_shear!(state::CshoreState, config::CshoreConfig,
                               l::Int, swl::Float64;
                               wind_direction::Symbol = :onshore)
     jmax = state.jmax[l]
 
-    # Default: no perturbation
     @inbounds for j in 1:jmax
         state.tau_perturbation[j] = 1.0
         state.lee_zone[j] = false
     end
 
-    config.options.iwindshear == 1 || return nothing
-    cfg_ws = config.windshear
+    has_windshear(config.user) || return nothing
+    cfg_ws = windshear(config.user)
     cfg_ws === nothing && return nothing
 
-    # Build the effective topography to feed the Kroy solver
     x = view(state.xb, 1:jmax)
     zb_eff = Vector{Float64}(undef, jmax)
     @inbounds for j in 1:jmax
@@ -389,63 +281,89 @@ function compute_wind_shear!(state::CshoreState, config::CshoreConfig,
         apply_wet_mask!(zb_eff, swl)
     end
 
-    # Choose α, β based on shear_method.
     α, β = if cfg_ws.shear_method == :aeolis_kroy
-        # Self-consistent (α, β) from Kroy 2002 implicit solve. Roughness
-        # z0 is taken from the surface-D50 weighting (the same path the
-        # aeolian kernel uses), with a fallback to 2/30 · sediment.d50.
-        nf = nfractions(config.multifraction)
+        nf = nfractions(multifraction(config.user))
         d50_local = if nf > 0
             d_k_sum = 0.0
             w_sum   = 0.0
             for k in 1:nf
                 w = sum(view(state.active_frac, 1:jmax, k)) / max(jmax, 1)
-                d_k_sum += w * config.multifraction.grain_sizes[k]
+                d_k_sum += w * config.user.initial.composition.grain_sizes[k]
                 w_sum   += w
             end
-            w_sum > 0 ? d_k_sum / w_sum : config.sediment.d50
+            w_sum > 0 ? d_k_sum / w_sum : sediment(config.user).d50
         else
-            config.sediment.d50
+            sediment(config.user).d50
         end
         z0 = max(2.0 / 30.0 * d50_local, 1e-6)
         α_ae, β_ae = aeolis_kroy_alpha_beta(cfg_ws.aeolis_length_scale, z0)
         α_ae, β_ae
     else
-        # User-specified (α, β).
         cfg_ws.kroy_alpha, cfg_ws.kroy_beta
     end
 
-    # Kroy shear perturbation
-    tau = kroy_shear_perturbation(collect(x), zb_eff;
-                                   alpha = α, beta = β,
-                                   clamp_floor = cfg_ws.tau_clamp_floor,
-                                   solver = cfg_ws.kroy_solver)
+    tele = is_telescoping(config.grid)
+    xs_solve, zs_solve, zr_solve = if tele
+        h_aux = config.grid.dx_fine
+        xa = collect(x[1]:h_aux:x[end])
+        xa[end] < x[end] - 1e-9 && push!(xa, xa[end] + h_aux)
+        xn = collect(x)
+        zr = Vector{Float64}(undef, jmax)
+        @inbounds for j in 1:jmax; zr[j] = state.zb[j, l]; end
+        (xa, [interp1(xn, zb_eff, xi) for xi in xa], [interp1(xn, zr, xi) for xi in xa])
+    else
+        (collect(x), zb_eff, nothing)
+    end
 
-    # Optional Gaussian smoothing of τ/τ₀ (filters Hilbert-transform
-    # grid-noise spikes; mass-conserving rescale).
+    offshore = wind_direction === :offshore
+    tau = if offshore
+        xr = xs_solve[1] .+ (xs_solve[end] .- reverse(xs_solve))
+        reverse(kroy_shear_perturbation(xr, reverse(zs_solve);
+                                        alpha = α, beta = β,
+                                        clamp_floor = cfg_ws.tau_clamp_floor,
+                                        solver = cfg_ws.kroy_solver))
+    else
+        kroy_shear_perturbation(xs_solve, zs_solve;
+                                alpha = α, beta = β,
+                                clamp_floor = cfg_ws.tau_clamp_floor,
+                                solver = cfg_ws.kroy_solver)
+    end
+
     if cfg_ws.tau_smooth_sigma > 0
-        dx = state.xb[2] - state.xb[1]
+        dx = xs_solve[2] - xs_solve[1]
         tau = gaussian_smooth_mass_conserving(tau, cfg_ws.tau_smooth_sigma, dx)
-        # The smoothing can drift below the floor at deep lee zones; reapply.
         @inbounds for j in 1:length(tau)
             tau[j] = max(tau[j], cfg_ws.tau_clamp_floor)
         end
     end
 
-    @inbounds for j in 1:jmax
-        state.tau_perturbation[j] = tau[j]
+    if tele
+        @inbounds for j in 1:jmax
+            state.tau_perturbation[j] = interp1(xs_solve, tau, x[j])
+        end
+    else
+        @inbounds for j in 1:jmax
+            state.tau_perturbation[j] = tau[j]
+        end
     end
 
-    # Lee separation mask — uses the *real* bathymetry, not the wet-masked
-    # version, since the lee bubble is a feature of the actual brink shape.
-    zb_real = Vector{Float64}(undef, jmax)
-    @inbounds for j in 1:jmax
-        zb_real[j] = state.zb[j, l]
+    mask = if tele
+        ma = lee_separation_mask(xs_solve, zr_solve;
+                                 slope = cfg_ws.lee_slope,
+                                 min_brink_drop = cfg_ws.min_brink_drop,
+                                 wind_direction = wind_direction)
+        h_aux = xs_solve[2] - xs_solve[1]
+        [ma[clamp(round(Int, (x[j] - xs_solve[1]) / h_aux) + 1, 1, length(ma))] for j in 1:jmax]
+    else
+        zb_real = Vector{Float64}(undef, jmax)
+        @inbounds for j in 1:jmax
+            zb_real[j] = state.zb[j, l]
+        end
+        lee_separation_mask(collect(x), zb_real;
+                            slope = cfg_ws.lee_slope,
+                            min_brink_drop = cfg_ws.min_brink_drop,
+                            wind_direction = wind_direction)
     end
-    mask = lee_separation_mask(collect(x), zb_real;
-                                slope = cfg_ws.lee_slope,
-                                min_brink_drop = cfg_ws.min_brink_drop,
-                                wind_direction = wind_direction)
     @inbounds for j in 1:jmax
         state.lee_zone[j] = mask[j]
         if mask[j]

@@ -1,0 +1,431 @@
+ CSHORE USACE version, 2014 last edit 2026-08-25                       
+ ------------------------------------------------------------          
+ CSHORE Great Erosion Experiment                                       
+ ------------------------------------------------------------          
+COMPUTATION OPTION ILINE=  1
+Alongshore gradient IQYDY=  0
+ILINE cross-shore lines are computed together
+
+COMPUTATION OPTION IPROFL =  1
+Profile evolution is computed from Time = 0.0
+to Time =        7200.0  for NTIME =    8
+
+ISEDAV=  1 for hard bottom withbedload reduction factor BEDLM= 1.0
+
+ROLLER is included in computation
+ROLLER slope Betazero =    0.100
+
+NO wave and current interaction included
+
+PONDED WATER IN RUNNEL
+Runup wire height (m)               RWH=    0.010
+Swash velocity parameter            AWD=    1.600
+Output exceedance probability       EWD=    0.015
+Initial ponded water level (m)       ZW=    0.300
+
+IMPERMEABLE BOTTOM assumed
+
+NO wind shear stresses included
+
+NO vegetation in computation domain
+
+BREAKER RATIO PARAMETER
+Input Gamma = 0.70
+
+SEDIMENT PARAMETERS if IPROFL=1
+Median diameter (mm)                D50=       0.22
+Fall velocity (m/s)                  Wf=    0.0300
+Specific gravity                     Sg=    2.65
+Suspension efficiency                eB=    0.003
+Suspended load parameter               =    0.50
+Tangent(friction angle)                =    0.66
+Bedload parameter                     b=    0.0010
+Susp.load para. (IOVER=1)              =    0.10
+
+
+INPUT WAVE AND WATER LEVEL:NTIME=     8 from TIME=0.0
+Output lines are limited to first and last   100 lines
+End Time(sec) Tp (sec)  Hrms(m) Wave Setup(m)Storm tide(m) ANGLE(deg)
+
+      900.0     4.0000     0.2800     0.0000     0.3000     0.0000
+     1800.0     4.0000     0.2800     0.0000     0.3000     0.0000
+     2700.0     4.0000     0.2800     0.0000     0.3000     0.0000
+     3600.0     4.0000     0.2800     0.0000     0.3000     0.0000
+     4500.0     4.0000     0.2800     0.0000     0.3000     0.0000
+     5400.0     4.0000     0.3050     0.0000     0.3000     0.0000
+     6300.0     4.0000     0.3300     0.0000     0.3000     0.0000
+     7200.0     4.0000     0.3300     0.0000     0.3000     0.0000
+
+INPUT BEACH AND STRUCTURE GEOMETRY
+Cross-shore line number               L=    1
+Alongshore coordinate             YLINE=         0.0000
+Line angle(degrees)              AGLINE=         0.0000
+Depth at seaward boundary (m)          =       3.046100
+Number of input points            NBINP=        52
+Output lines are limited to first and last 5 lines
+Node spacing (m)                    DX=       1.000000
+Shoreline location (m) of Zb=0       Xs=      28.714286
+Maximum landward node              JMAX=      52
+
+X  (m)      Zb  (m)  Fric.factor  Wire mesh
+     0.000    -3.046
+     1.000    -3.046     0.010
+     2.000    -3.046     0.010
+     3.000    -3.046     0.010
+     4.000    -3.046     0.010
+    47.000     1.200     0.010
+    48.000     1.350     0.010
+    49.000     1.500     0.010
+    50.000     1.600     0.010
+    51.000     1.600     0.010
+
+INPUT IMPERMEABLE HARD BOTTOM GEOMETRY
+Number of input points for line L=  1 NPINP=    52
+
+X  (m)        ZP  (m)  
+     0.000    -3.046
+     1.000    -5.046
+     2.000    -5.046
+     3.000    -5.046
+     4.000    -5.046
+    47.000    -0.800
+    48.000    -0.650
+    49.000    -0.500
+    50.000    -0.400
+    51.000    -0.400
+
+**********COMPUTED CROSS-SHORE VARIATIONS**********
+on bottom profile computed at TIME (s) =       900.0  Line L=  1
+
+LANDWARD WET COMPUTATION LIMIT
+Most landward node of wet zone computation    JR=      31
+X-coordinate at JR (m)                        XR=      30.000000
+Bottom elevation at JR (m)                    ZR=       0.287500
+Mean water depth at this node (m)          H(JR)=       0.095524
+
+COMBINED WAVE OVERTOPPING AND OVERFLOW
+Still water level above Z=0 (m)              SWL=       0.300000
+Cross-shore line number                        L=    1
+Structure or dune creat elevation (m)     RCREST=       0.497573
+Node number at SWL                          JSWL=      32
+Wet and dry transition node                  JWD=      31
+Mean water depth H1(m) at node JWD            H1=       0.055639
+End node of wet and dry zone                JDRY=      32
+Wave overtopping probability at JCREST      POTF=       0.000000
+Comb. overtopping and overflow rate(m*m/s)  QOTF=    0.000000000
+Seepage rate(m*m/s) at JCREST                 QP=    0.000000000
+Total rate (QOTF+QP)(m*m/s)                     =    0.000000000
+QO iteration number                        ITEQO=    1
+
+EMPIRICAL WAVE RUNUP
+Cross-shore line number                        L=    1
+Swash zone bottome slope                  SLPRUN=       0.175000
+Mean runup elevation above Z=0 (m)        ERMEAN=       0.444889
+Runup standard deviation (m)              SIGRUN=       0.026428
+Significant runup height above Z=0 (m)       R13=       0.636167
+2 percent runup height above Z=0 (m)         R2P=       0.712678
+1 Percent runup height above z=0 (m)         R1P=       0.735631
+
+PONDED WATER IN RUNNEL
+Cross-shore line number                        L=    1
+Ridge crest node                          JCREST=      33
+Ponded water nodes from                      JXW=      33
+                     to                      JX2=      43
+Ponded water level (m)		                ZW=       0.497573
+Wave-induced volume flux (m*m/s)              QD=       0.000000
+Wave overtopping rate (m*m/s) at JMAX         QM=       0.000000
+
+
+**********COMPUTED CROSS-SHORE VARIATIONS**********
+on bottom profile computed at TIME (s) =      1800.0  Line L=  1
+
+LANDWARD WET COMPUTATION LIMIT
+Most landward node of wet zone computation    JR=      31
+X-coordinate at JR (m)                        XR=      30.000000
+Bottom elevation at JR (m)                    ZR=       0.287500
+Mean water depth at this node (m)          H(JR)=       0.093499
+
+COMBINED WAVE OVERTOPPING AND OVERFLOW
+Still water level above Z=0 (m)              SWL=       0.300000
+Cross-shore line number                        L=    1
+Structure or dune creat elevation (m)     RCREST=       0.483333
+Node number at SWL                          JSWL=      32
+Wet and dry transition node                  JWD=      31
+Mean water depth H1(m) at node JWD            H1=       0.050304
+End node of wet and dry zone                JDRY=      32
+Wave overtopping probability at JCREST      POTF=       0.000000
+Comb. overtopping and overflow rate(m*m/s)  QOTF=    0.000000000
+Seepage rate(m*m/s) at JCREST                 QP=    0.000000000
+Total rate (QOTF+QP)(m*m/s)                     =    0.000000000
+QO iteration number                        ITEQO=    1
+
+EMPIRICAL WAVE RUNUP
+Cross-shore line number                        L=    1
+Swash zone bottome slope                  SLPRUN=       0.175000
+Mean runup elevation above Z=0 (m)        ERMEAN=       0.444858
+Runup standard deviation (m)              SIGRUN=       0.024094
+Significant runup height above Z=0 (m)       R13=       0.628177
+2 percent runup height above Z=0 (m)         R2P=       0.701504
+1 Percent runup height above z=0 (m)         R1P=       0.723503
+
+PONDED WATER IN RUNNEL
+Cross-shore line number                        L=    1
+Ridge crest node                          JCREST=      33
+Ponded water nodes from                      JXW=      33
+                     to                      JX2=      43
+Ponded water level (m)		                ZW=       0.483333
+Wave-induced volume flux (m*m/s)              QD=       0.000000
+Wave overtopping rate (m*m/s) at JMAX         QM=       0.000000
+
+
+**********COMPUTED CROSS-SHORE VARIATIONS**********
+on bottom profile computed at TIME (s) =      2700.0  Line L=  1
+
+LANDWARD WET COMPUTATION LIMIT
+Most landward node of wet zone computation    JR=      30
+X-coordinate at JR (m)                        XR=      29.000000
+Bottom elevation at JR (m)                    ZR=       0.049055
+Mean water depth at this node (m)          H(JR)=       0.231560
+
+COMBINED WAVE OVERTOPPING AND OVERFLOW
+Still water level above Z=0 (m)              SWL=       0.300000
+Cross-shore line number                        L=    1
+Structure or dune creat elevation (m)     RCREST=       0.483333
+Node number at SWL                          JSWL=      32
+Wet and dry transition node                  JWD=      30
+Mean water depth H1(m) at node JWD            H1=       0.248474
+End node of wet and dry zone                JDRY=      32
+Wave overtopping probability at JCREST      POTF=       0.000000
+Comb. overtopping and overflow rate(m*m/s)  QOTF=    0.000000000
+Seepage rate(m*m/s) at JCREST                 QP=    0.000000000
+Total rate (QOTF+QP)(m*m/s)                     =    0.000000000
+QO iteration number                        ITEQO=    1
+
+EMPIRICAL WAVE RUNUP
+Cross-shore line number                        L=    1
+Swash zone bottome slope                  SLPRUN=       0.250208
+Mean runup elevation above Z=0 (m)        ERMEAN=       0.451180
+Runup standard deviation (m)              SIGRUN=       0.106442
+Significant runup height above Z=0 (m)       R13=       1.028130
+2 percent runup height above Z=0 (m)         R2P=       1.258910
+1 Percent runup height above z=0 (m)         R1P=       1.328144
+
+PONDED WATER IN RUNNEL
+Cross-shore line number                        L=    1
+Ridge crest node                          JCREST=      33
+Ponded water nodes from                      JXW=      33
+                     to                      JX2=      43
+Ponded water level (m)		                ZW=       0.483333
+Wave-induced volume flux (m*m/s)              QD=       0.000000
+Wave overtopping rate (m*m/s) at JMAX         QM=       0.000000
+
+
+**********COMPUTED CROSS-SHORE VARIATIONS**********
+on bottom profile computed at TIME (s) =      3600.0  Line L=  1
+
+LANDWARD WET COMPUTATION LIMIT
+Most landward node of wet zone computation    JR=      30
+X-coordinate at JR (m)                        XR=      29.000000
+Bottom elevation at JR (m)                    ZR=       0.025000
+Mean water depth at this node (m)          H(JR)=       0.239555
+
+COMBINED WAVE OVERTOPPING AND OVERFLOW
+Still water level above Z=0 (m)              SWL=       0.300000
+Cross-shore line number                        L=    1
+Structure or dune creat elevation (m)     RCREST=       0.483333
+Node number at SWL                          JSWL=      32
+Wet and dry transition node                  JWD=      30
+Mean water depth H1(m) at node JWD            H1=       0.279130
+End node of wet and dry zone                JDRY=      32
+Wave overtopping probability at JCREST      POTF=       0.000000
+Comb. overtopping and overflow rate(m*m/s)  QOTF=    0.000000000
+Seepage rate(m*m/s) at JCREST                 QP=    0.000000000
+Total rate (QOTF+QP)(m*m/s)                     =    0.000000000
+QO iteration number                        ITEQO=    1
+
+EMPIRICAL WAVE RUNUP
+Cross-shore line number                        L=    1
+Swash zone bottome slope                  SLPRUN=       0.296036
+Mean runup elevation above Z=0 (m)        ERMEAN=       0.470471
+Runup standard deviation (m)              SIGRUN=       0.095495
+Significant runup height above Z=0 (m)       R13=       1.022920
+2 percent runup height above Z=0 (m)         R2P=       1.243900
+1 Percent runup height above z=0 (m)         R1P=       1.310194
+
+PONDED WATER IN RUNNEL
+Cross-shore line number                        L=    1
+Ridge crest node                          JCREST=      33
+Ponded water nodes from                      JXW=      33
+                     to                      JX2=      43
+Ponded water level (m)		                ZW=       0.483333
+Wave-induced volume flux (m*m/s)              QD=       0.000000
+Wave overtopping rate (m*m/s) at JMAX         QM=       0.000000
+
+
+**********COMPUTED CROSS-SHORE VARIATIONS**********
+on bottom profile computed at TIME (s) =      4500.0  Line L=  1
+
+LANDWARD WET COMPUTATION LIMIT
+Most landward node of wet zone computation    JR=      30
+X-coordinate at JR (m)                        XR=      29.000000
+Bottom elevation at JR (m)                    ZR=       0.025000
+Mean water depth at this node (m)          H(JR)=       0.243384
+
+COMBINED WAVE OVERTOPPING AND OVERFLOW
+Still water level above Z=0 (m)              SWL=       0.300000
+Cross-shore line number                        L=    1
+Structure or dune creat elevation (m)     RCREST=       0.483333
+Node number at SWL                          JSWL=      32
+Wet and dry transition node                  JWD=      30
+Mean water depth H1(m) at node JWD            H1=       0.281251
+End node of wet and dry zone                JDRY=      32
+Wave overtopping probability at JCREST      POTF=       0.000000
+Comb. overtopping and overflow rate(m*m/s)  QOTF=    0.000000000
+Seepage rate(m*m/s) at JCREST                 QP=    0.000000000
+Total rate (QOTF+QP)(m*m/s)                     =    0.000000000
+QO iteration number                        ITEQO=    1
+
+EMPIRICAL WAVE RUNUP
+Cross-shore line number                        L=    1
+Swash zone bottome slope                  SLPRUN=       0.295149
+Mean runup elevation above Z=0 (m)        ERMEAN=       0.470095
+Runup standard deviation (m)              SIGRUN=       0.098133
+Significant runup height above Z=0 (m)       R13=       1.032723
+2 percent runup height above Z=0 (m)         R2P=       1.257774
+1 Percent runup height above z=0 (m)         R1P=       1.325289
+
+PONDED WATER IN RUNNEL
+Cross-shore line number                        L=    1
+Ridge crest node                          JCREST=      33
+Ponded water nodes from                      JXW=      33
+                     to                      JX2=      43
+Ponded water level (m)		                ZW=       0.483333
+Wave-induced volume flux (m*m/s)              QD=       0.000000
+Wave overtopping rate (m*m/s) at JMAX         QM=       0.000000
+
+
+**********COMPUTED CROSS-SHORE VARIATIONS**********
+on bottom profile computed at TIME (s) =      5400.0  Line L=  1
+
+LANDWARD WET COMPUTATION LIMIT
+Most landward node of wet zone computation    JR=      30
+X-coordinate at JR (m)                        XR=      29.000000
+Bottom elevation at JR (m)                    ZR=       0.025000
+Mean water depth at this node (m)          H(JR)=       0.249499
+
+COMBINED WAVE OVERTOPPING AND OVERFLOW
+Still water level above Z=0 (m)              SWL=       0.300000
+Cross-shore line number                        L=    1
+Structure or dune creat elevation (m)     RCREST=       0.483333
+Node number at SWL                          JSWL=      32
+Wet and dry transition node                  JWD=      30
+Mean water depth H1(m) at node JWD            H1=       0.282487
+End node of wet and dry zone                JDRY=      32
+Wave overtopping probability at JCREST      POTF=       0.000000
+Comb. overtopping and overflow rate(m*m/s)  QOTF=    0.000000000
+Seepage rate(m*m/s) at JCREST                 QP=    0.000000000
+Total rate (QOTF+QP)(m*m/s)                     =    0.000000000
+QO iteration number                        ITEQO=    1
+
+EMPIRICAL WAVE RUNUP
+Cross-shore line number                        L=    1
+Swash zone bottome slope                  SLPRUN=       0.294383
+Mean runup elevation above Z=0 (m)        ERMEAN=       0.469820
+Runup standard deviation (m)              SIGRUN=       0.100071
+Significant runup height above Z=0 (m)       R13=       1.039925
+2 percent runup height above Z=0 (m)         R2P=       1.267968
+1 Percent runup height above z=0 (m)         R1P=       1.336380
+
+PONDED WATER IN RUNNEL
+Cross-shore line number                        L=    1
+Ridge crest node                          JCREST=      33
+Ponded water nodes from                      JXW=      33
+                     to                      JX2=      43
+Ponded water level (m)		                ZW=       0.483333
+Wave-induced volume flux (m*m/s)              QD=       0.000000
+Wave overtopping rate (m*m/s) at JMAX         QM=       0.000000
+
+
+**********COMPUTED CROSS-SHORE VARIATIONS**********
+on bottom profile computed at TIME (s) =      6300.0  Line L=  1
+
+LANDWARD WET COMPUTATION LIMIT
+Most landward node of wet zone computation    JR=      30
+X-coordinate at JR (m)                        XR=      29.000000
+Bottom elevation at JR (m)                    ZR=       0.025000
+Mean water depth at this node (m)          H(JR)=       0.256844
+
+COMBINED WAVE OVERTOPPING AND OVERFLOW
+Still water level above Z=0 (m)              SWL=       0.300000
+Cross-shore line number                        L=    1
+Structure or dune creat elevation (m)     RCREST=       0.483333
+Node number at SWL                          JSWL=      32
+Wet and dry transition node                  JWD=      30
+Mean water depth H1(m) at node JWD            H1=       0.282785
+End node of wet and dry zone                JDRY=      32
+Wave overtopping probability at JCREST      POTF=       0.000000
+Comb. overtopping and overflow rate(m*m/s)  QOTF=    0.000000000
+Seepage rate(m*m/s) at JCREST                 QP=    0.000000000
+Total rate (QOTF+QP)(m*m/s)                     =    0.000000000
+QO iteration number                        ITEQO=    1
+
+EMPIRICAL WAVE RUNUP
+Cross-shore line number                        L=    1
+Swash zone bottome slope                  SLPRUN=       0.288656
+Mean runup elevation above Z=0 (m)        ERMEAN=       0.467680
+Runup standard deviation (m)              SIGRUN=       0.104359
+Significant runup height above Z=0 (m)       R13=       1.052797
+2 percent runup height above Z=0 (m)         R2P=       1.286844
+1 Percent runup height above z=0 (m)         R1P=       1.357058
+
+PONDED WATER IN RUNNEL
+Cross-shore line number                        L=    1
+Ridge crest node                          JCREST=      33
+Ponded water nodes from                      JXW=      33
+                     to                      JX2=      43
+Ponded water level (m)		                ZW=       0.483333
+Wave-induced volume flux (m*m/s)              QD=       0.000000
+Wave overtopping rate (m*m/s) at JMAX         QM=       0.000000
+
+
+**********COMPUTED CROSS-SHORE VARIATIONS**********
+on bottom profile computed at TIME (s) =      7200.0  Line L=  1
+
+LANDWARD WET COMPUTATION LIMIT
+Most landward node of wet zone computation    JR=      31
+X-coordinate at JR (m)                        XR=      30.000000
+Bottom elevation at JR (m)                    ZR=       0.287500
+Mean water depth at this node (m)          H(JR)=       0.118595
+
+COMBINED WAVE OVERTOPPING AND OVERFLOW
+Still water level above Z=0 (m)              SWL=       0.300000
+Cross-shore line number                        L=    1
+Structure or dune creat elevation (m)     RCREST=       0.483333
+Node number at SWL                          JSWL=      32
+Wet and dry transition node                  JWD=      31
+Mean water depth H1(m) at node JWD            H1=       0.063513
+End node of wet and dry zone                JDRY=      32
+Wave overtopping probability at JCREST      POTF=       0.000000
+Comb. overtopping and overflow rate(m*m/s)  QOTF=    0.000000000
+Seepage rate(m*m/s) at JCREST                 QP=    0.000000000
+Total rate (QOTF+QP)(m*m/s)                     =    0.000000000
+QO iteration number                        ITEQO=    1
+
+EMPIRICAL WAVE RUNUP
+Cross-shore line number                        L=    1
+Swash zone bottome slope                  SLPRUN=       0.175000
+Mean runup elevation above Z=0 (m)        ERMEAN=       0.453590
+Runup standard deviation (m)              SIGRUN=       0.019298
+Significant runup height above Z=0 (m)       R13=       0.626717
+2 percent runup height above Z=0 (m)         R2P=       0.695967
+1 Percent runup height above z=0 (m)         R1P=       0.716742
+
+PONDED WATER IN RUNNEL
+Cross-shore line number                        L=    1
+Ridge crest node                          JCREST=      33
+Ponded water nodes from                      JXW=      33
+                     to                      JX2=      43
+Ponded water level (m)		                ZW=       0.483333
+Wave-induced volume flux (m*m/s)              QD=       0.000000
+Wave overtopping rate (m*m/s) at JMAX         QM=       0.000000
+

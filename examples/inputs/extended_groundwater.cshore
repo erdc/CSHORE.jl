@@ -1,0 +1,24 @@
+mode = "extended"
+
+[options]
+iprofl       = 0
+igroundwater = 1
+
+[grid]
+dx      = 1.0
+dx_fine = 0.0
+
+[bathymetry]
+file     = "groundwater_bathy.csv"
+friction = 0.015
+
+[sediment]
+d50 = 2.5e-4
+
+[boundary]
+bc_file = "groundwater_waves.csv"
+
+[groundwater]
+K  = 5.0e-4
+ne = 0.3
+D  = 5.0

@@ -1,29 +1,14 @@
 # Developed by N. Cohn, US Army Engineer Research and Development Center —
 # Coastal and Hydraulics Laboratory (2026).
 
-#==============================================================================
-ensemble.jl — Parallel scenario / parameter sweep runner.
-
-Runs a population of CSHORE simulations from a vector of CshoreConfigs (or a
-base config + patch functions) using Julia threads. Designed for uncertainty
-quantification, parameter sensitivity sweeps, and what-if scenario studies.
-
-Each member of the ensemble is fully independent — no shared mutable state.
-A failure in one member is captured as the corresponding result entry and
-does not interrupt the rest of the batch.
-==============================================================================#
-
 """
     EnsembleResult
 
-Outcome of an ensemble sweep. `results[i]` is either the final `CshoreState`
-of member `i`, or the `Exception` that caused it to fail. `configs[i]` is the
-config that was actually run (after patches were applied), kept so that
-post-hoc analysis can correlate parameters with outcomes. `succeeded` is a
-BitVector for quick `count(r.succeeded)` style queries.
+Outcome of an ensemble sweep, per member: `results` (final `CshoreState`, or the `Exception`),
+`configs`, `succeeded`, `runtimes_s` (wall time, s).
 """
 struct EnsembleResult
-    results::Vector{Any}                # CshoreState or Exception per member
+    results::Vector{Any}
     configs::Vector{CshoreConfig}
     succeeded::BitVector
     runtimes_s::Vector{Float64}
@@ -54,30 +39,12 @@ failures(r::EnsembleResult) =
                  threaded=true, max_concurrent=Threads.nthreads(),
                  run_kwargs...) -> EnsembleResult
 
-Run each `configs[i]` as an independent CSHORE simulation. Returns an
-`EnsembleResult` whose `results[i]` is either the final state or the
-exception raised by that member.
-
-# Arguments
-- `configs`: vector of fully-built `CshoreConfig`s. Use the patch-based
-  method below if you want to vary a base config along one or more axes.
-- `outdir`: directory for per-member NetCDF outputs. Created if missing.
-- `filename_pattern`: if non-`nothing`, must contain `{i}` (replaced with
-  the 1-based member index). When `nothing`, no NetCDF is written.
-- `threaded`: spawn members across `Threads.@spawn` tasks. Disable for
-  reproducible serial runs or when debugging.
-- `max_concurrent`: cap on simultaneously-running tasks. Default is
-  `Threads.nthreads()`. Set to 1 to force serial execution.
-- `run_kwargs...`: forwarded to `run_simulation!` (e.g. `provenance=…`,
-  `output_interval_s=…`). The same kwargs apply to every member.
-
-# Example
-```julia
-configs = [cfg_dxz(d50) for d50 in (0.15e-3, 0.20e-3, 0.30e-3, 0.50e-3)]
-result  = ensemble_run(configs; outdir="ensembles/d50_sweep",
-                       filename_pattern="d50_{i}.nc")
-@info "succeeded: \$(count(result.succeeded))/\$(length(result))"
-```
+Run each `configs[i]` as an independent simulation; a failing member does not stop the batch.
+- `outdir`: directory for per-member NetCDF outputs
+- `filename_pattern`: must contain `{i}` (the member index); `nothing` writes no NetCDF
+- `threaded`: run members as `Threads.@spawn` tasks
+- `max_concurrent`: cap on simultaneously running members (1 = serial)
+- `run_kwargs...`: forwarded to `run_simulation!`
 """
 function ensemble_run(configs::Vector{CshoreConfig};
                       outdir::AbstractString=".",
@@ -95,12 +62,10 @@ function ensemble_run(configs::Vector{CshoreConfig};
     end
 
     results   = Vector{Any}(undef, n)
-    succeeded = falses(n)
+    succeeded = fill(false, n)
     runtimes  = zeros(Float64, n)
 
-    # Bound concurrency with a semaphore so very large ensembles don't
-    # oversubscribe the BLAS threadpool that NetCDF writes rely on.
-    sem = Base.Semaphore(max(1, max_concurrent))
+    sem =Base.Semaphore(max(1, max_concurrent))
 
     run_one = function (i)
         Base.acquire(sem)
@@ -122,7 +87,7 @@ function ensemble_run(configs::Vector{CshoreConfig};
     end
 
     if threaded && Threads.nthreads() > 1 && max_concurrent > 1
-        tasks = [Threads.@spawn run_one(i) for i in 1:n]
+        tasks = [Threads.@spawn run_one(i) for i in sortperm(configs; by = _numerics_key)]
         for t in tasks
             wait(t)
         end
@@ -132,32 +97,19 @@ function ensemble_run(configs::Vector{CshoreConfig};
         end
     end
 
-    return EnsembleResult(results, configs, succeeded, runtimes)
+    return EnsembleResult(results, configs, BitVector(succeeded), runtimes)
 end
 
 """
     ensemble_run(base::CshoreConfig, patches::Vector;
                  kwargs...) -> EnsembleResult
 
-Convenience form: derive members from a `base` config by applying each
-`patches[i]` to a deep copy. `patches[i]` may be either a function
-`(cfg::CshoreConfig) -> CshoreConfig` (must return a config; in-place
-mutation is fine but the returned value is what's actually run) or a
-`NamedTuple` of field overrides applied via `Setfield.@set` semantics —
-but to keep dependencies light we only support the function form for now.
-
-# Example
-```julia
-sweep = ensemble_run(base_cfg, [cfg -> (cfg.sediment.d50 = d50; cfg) for d50 in d50s])
-```
+Run one member per `patches[i]`, a function `cfg -> cfg` applied to a deep copy of `base`.
+A patch that throws is recorded as that member's failure.
 """
 function ensemble_run(base::CshoreConfig, patches::AbstractVector;
                       kwargs...)
-    # Apply each patch defensively: a patch that throws becomes a captured
-    # failure for that member, not a hard error that aborts the batch. The
-    # placeholder config (a deepcopy of `base`) is kept in `configs` so the
-    # rest of the batch still has a valid CshoreConfig vector to iterate.
-    n = length(patches)
+    n =length(patches)
     configs = Vector{CshoreConfig}(undef, n)
     patch_errors = Dict{Int,Exception}()
     for (i, p) in enumerate(patches)
@@ -174,7 +126,6 @@ function ensemble_run(base::CshoreConfig, patches::AbstractVector;
         end
     end
     r = ensemble_run(configs; kwargs...)
-    # Overlay patch-time failures on the run-time result.
     for (i, err) in patch_errors
         r.results[i]   = err
         r.succeeded[i] = false

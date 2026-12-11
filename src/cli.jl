@@ -1,24 +1,11 @@
 # Developed by N. Cohn, US Army Engineer Research and Development Center —
 # Coastal and Hydraulics Laboratory (2026).
 
-#==============================================================================
-cli.jl — Command-line entry point for compiled CSHORE binary.
-
-Invoked by PackageCompiler-built executable as:
-    cshore-julia <config-file> [--outdir DIR] [--outfile NAME] [--interval SECS]
-
-Dispatches to the appropriate reader based on file extension:
-    *.cshore-julia        → read_cshore-juliajl    (native TOML)
-    *.txt           → read_xbeach_params (XBeach params.txt; argument is the
-                                          containing directory)
-    anything else   → read_infile       (FORTRAN .infile)
-==============================================================================#
-
 const _USAGE = """
 Usage: cshore-julia <config> [options]
 
-  <config>            Path to a .cshore (TOML), .infile (FORTRAN), or
-                      a directory containing an XBeach params.txt.
+  <config>            A .cshore (TOML) file, a cshore.f infile, an XBeach
+                      params .txt file or a folder holding one.
 
 Options:
   --outdir DIR        Output directory (default: current directory)
@@ -38,12 +25,16 @@ function _parse_cli_args(args::Vector{String})
         if a == "-h" || a == "--help"
             println(_USAGE)
             exit(0)
-        elseif a == "--outdir"
-            outdir = args[i+1]; i += 2
-        elseif a == "--outfile"
-            outfile = args[i+1]; i += 2
-        elseif a == "--interval"
-            interval = parse(Float64, args[i+1]); i += 2
+        elseif a in ("--outdir", "--outfile", "--interval")
+            i < length(args) || throw(ArgumentError("option $a needs a value\n" * _USAGE))
+            v = args[i+1]; i += 2
+            if a == "--outdir"
+                outdir = v
+            elseif a == "--outfile"
+                outfile = v
+            else
+                interval = parse(Float64, v)
+            end
         elseif startswith(a, "--")
             println(stderr, "Unknown option: $a")
             println(stderr, _USAGE)
@@ -65,25 +56,24 @@ function _parse_cli_args(args::Vector{String})
     return config_path, outdir, outfile, interval
 end
 
-function _load_config(path::AbstractString)
-    if isdir(path)
-        return read_xbeach_params(path)
-    end
-    ext = lowercase(splitext(path)[2])
-    if ext == ".cshore-julia" || ext == ".toml"
-        return read_cshore-juliajl(path)
-    elseif ext == ".txt"
-        return read_xbeach_params(dirname(abspath(path)))
-    else
-        return read_infile(path)
-    end
+_load_config(path::AbstractString) = read_config(path)
+
+"""
+    _default_outfile(config_path) -> String
+
+`<name>.nc` from the config file or directory name (a trailing path separator is ignored).
+"""
+function _default_outfile(path::AbstractString)
+    base = splitext(basename(rstrip(abspath(path), ['/', '\\'])))[1]
+    isempty(base) && throw(ArgumentError(
+        "cannot name the output after $(repr(path)): give --outfile NAME"))
+    return base * ".nc"
 end
 
 """
     julia_main()::Cint
 
-Entry point for the PackageCompiler-built executable. Reads `ARGS`, loads the
-config, runs the simulation, and returns 0 on success / nonzero on failure.
+Entry point of the compiled executable: runs the config named in `ARGS`; returns 0 on success.
 """
 function julia_main()::Cint
     try
@@ -91,10 +81,7 @@ function julia_main()::Cint
         @info "CSHORE.jl — loading config" path=config_path
         config = _load_config(config_path)
 
-        if outfile === nothing
-            base = splitext(basename(config_path))[1]
-            outfile = base * ".nc"
-        end
+        outfile === nothing && (outfile = _default_outfile(config_path))
         isdir(outdir) || mkpath(outdir)
 
         @info "CSHORE.jl — running simulation" outdir=outdir outfile=outfile interval=interval

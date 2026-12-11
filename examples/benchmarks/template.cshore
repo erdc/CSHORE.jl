@@ -1,128 +1,155 @@
-# CSHORE.jl native input format — full reference template
-# All file paths are relative to this file's directory.
-# Read with: cfg = read_cshorejl("template.cshore")
+mode = "extended"
 
-# ─── Physics toggles ────────────────────────────────────────────────────────
+# allow_unbounded = true
+
 [options]
-iprofl        = 1       # 0=fixed bed, 1=morphodynamic, 2=dike erosion
-iroll         = 0       # 1 = roller model
-iwcint        = 0       # 1 = wave-current interaction
-iasym         = 0       # 0=none, 1=Ruessink2012, 2=Stokes-2nd-order wave asymmetry
-iangle        = 0       # 1 = oblique wave incidence
-iover         = 0       # 1 = overtopping / runup
-iveg          = 0       # 0=none, 1=phase-avg drag, 2=phase-resolved, 3=full
-iperm         = 0       # 1 = porous bed / gravel (requires [porous])
-iwind         = 0       # 1 = wind stress (requires w10 in [boundary])
-iaeolian      = 0       # 1 = aeolian dune transport (requires [aeolian])
-icurrent      = 0       # 1 = prescribed longshore current (requires [current])
-iv_transport  = 0       # 1 = include V in bed-shear entrainment
-iwcint_along  = 0       # 1 = add alongshore Doppler to WCI (needs iwcint+iangle=1)
-isedav        = 0       # 0=unlimited sand, 1=hardbottom (needs hardbottom_file in [bathymetry])
+iprofl        = 1
+iroll         = 0
+iwcint        = 0
+iangle        = 0
+iover         = 1
+iveg          = 0
+iperm         = 0
+iwind         = 0
+iaeolian      = 0
+iwindshear    = 0
+icurrent      = 0
+itide         = 0
+ithermal      = 0
+iasym         = 0
+iface_reflect = 0
+icreep        = 0
+iv_transport  = 0
+iwcint_along  = 0
+isedav        = -1
 
-# ─── Breaker index ──────────────────────────────────────────────────────────
-gamma         = 0.78    # breaker index (used when gamma_method = "constant")
-gamma_method  = "constant"  # "constant" or "ruessink2003"
-# gamma_a     = 0.76    # Ruessink (2003) kh-slope   (only used with ruessink2003)
-# gamma_b     = 0.29    # Ruessink (2003) intercept
-# gamma_min   = 0.35
-# gamma_max   = 0.90
-facSK         = 1.0     # wave-skewness coupling for bedload (IASYM=1)
-facAS         = 0.0     # wave-asymmetry coupling for bedload
+[breaking]
+gamma   = 0.78
+method  = "constant"
+# a     = 0.76
+# b     = 0.29
+# min   = 0.35
+# max   = 0.90
+# delay = 0.0
 
-# ─── Grid ───────────────────────────────────────────────────────────────────
+# ─── Wave nonlinearity
+# [wave_nonlinearity]
+# closure   = "ruessink"
+# skewness  = 1.0
+# asymmetry = 0.0
+
 [grid]
-dx = 1.0                # cross-shore grid spacing (m)
+dx = 1.0
 
-# ─── Bathymetry ─────────────────────────────────────────────────────────────
 [bathymetry]
-file    = "bathy.csv"   # two-column CSV: x (m), z (m, positive up)
-                        # optional third column: friction (fw) per node
-friction = 0.002        # uniform friction factor (used when fw not in file)
-# hardbottom_file = "hb.csv"  # one-column CSV of z_hard per bathymetry node (ISEDAV=1)
+x = [0.0, 50.0, 100.0, 150.0, 200.0]
+z = [-4.0, -2.5, -1.0, 0.5, 2.0]
+# file  = "bathy.csv"
+friction = 0.002
+hardbottom_z = -10.0
+# hardbottom_file = "hb.csv"
 
-# ─── Sediment ───────────────────────────────────────────────────────────────
 [sediment]
-d50     = 3e-4          # median grain size (m)
-sg      = 2.65          # specific gravity
-effb    = 0.005         # wave-breaking efficiency (bedload)
-efff    = 0.005         # friction efficiency (bedload)
-slp     = 0.2           # suspended-load parameter
-tanphi  = 0.63          # tan of angle of repose
-blp     = 2e-3          # bedload parameter
-# wf    = 0.026         # fall velocity (m/s); omit to auto-compute (Soulsby 1997)
+d50     = 3e-4
+sg      = 2.65
+effb    = 0.005
+efff    = 0.005
+slp     = 0.2
+tanphi  = 0.63
+blp     = 2e-3
+# wf    = 0.026
 
-# ─── Multifraction (optional) ───────────────────────────────────────────────
 [multifraction]
-grain_sizes         = [1.5e-4, 3.0e-4, 6.0e-4]   # per-fraction D50 (m)
-initial_fractions   = [0.30, 0.50, 0.20]           # must sum to 1.0
-nlayers             = 3                             # vertical bed layers
-layer_thickness     = 0.10                          # layer thickness (m)
+grain_sizes         = [1.5e-4, 3.0e-4, 6.0e-4]
+initial_fractions   = [0.30, 0.50, 0.20]
+nlayers             = 3
+layer_thickness     = 0.10
 porosity            = 0.40
-transport_formula   = "size_adaptive"   # "original" | "size_adaptive" | "soulsby_vanrijn"
-# fractions_file = "fracs.csv"  # optional: nx × nf CSV for spatially-varying init
+transport_formula   = "size_adaptive"
+# fractions_file = "fracs.csv"
 
-# ─── Boundary conditions ────────────────────────────────────────────────────
 [boundary]
-# Option A — external CSV (recommended for long runs):
-bc_file = "waves.csv"   # columns: time (s), hrms (m), tp (s), swl (m) [, wangle (deg)]
+timebc = [0.0, 3600.0, 7200.0]
+hrmsbc = [1.0, 1.5, 1.0]
+tpbc   = [8.0, 10.0, 8.0]
+swlbc  = [0.0, 0.5, 0.0]
+wangbc = [0.0, 0.0, 0.0]
 
-# Option B — inline arrays (convenient for short tests):
-# timebc = [0.0, 3600.0, 7200.0]
-# hrmsbc = [1.0, 1.5, 1.0]
-# tpbc   = [8.0, 10.0, 8.0]
-# swlbc  = [0.0, 0.5, 0.0]
-# wangbc = [0.0, 0.0, 0.0]
+# bc_file = "waves.csv"
+# t_end   = 10800.0
 
-# Wind (required when options.iwind = 1):
-# wind_file = "wind.csv"   # columns: time, w10 (m/s), wangle (deg), windcd
+# w10    = [15.0, 15.0, 15.0]
+# wangle = [0.0, 0.0, 0.0]
+# windcd = [...]
+# wind_file = "wind.csv"
 
-# ─── Aeolian transport (optional — enable with iaeolian = 1) ────────────────
+# ─── Aeolian transport
 # [aeolian]
-# active          = true
-# z_contour       = 2.5          # vegetation contour elevation (m)
-# decay_length    = 1.0          # exponential ramp-up above contour (m, 0=sharp)
-# Ck              = 1.8          # Kawamura coefficient
-# z_meas          = 10.0         # anemometer height (m)
-# runup_buffer    = 0.0          # dry-beach seaward edge above SWL (m)
-# saturation_length = 5.0        # fetch-saturation length scale (m)
-# dune_decay_length = 5.0        # deposition decay length inside deposition zone (m)
+# z_contour       = 2.5
+# decay_length    = 1.0
+# Ck              = 1.8
+# z_meas          = 10.0
+# moisture        = 0.0
+# dry_time        = 0.0
+# moisture_dry    = 0.0
+# runup_buffer    = 0.0
+# saturation_length = 5.0
+# fetch_critical_a = 4.38
+# fetch_critical_b = -8.23
+# deposition_shape = "exponential"
+# dune_decay_length = 5.0
+# iuth_bedslope   = false
+# iuth_sheltering = false
 
-# ─── Thermal / permafrost (optional) ────────────────────────────────────────
+# ─── Topographic wind shear
+# [windshear]
+# kroy_alpha      = 3.0
+# kroy_beta       = 0.2
+# kroy_solver     = "fft"
+# lee_slope       = 0.4
+
+# ─── Thermal / permafrost
 # [thermal]
-# active          = true
-# nz              = 30           # vertical cells per column
-# dz              = 0.1          # cell thickness (m)
-# k_frozen        = 1.5          # thermal conductivity frozen (W/m/K)
+# nz              = 30
+# dz              = 0.1
+# k_frozen        = 1.5
 # k_thawed        = 0.8
-# C_frozen        = 1.8e6        # volumetric heat capacity frozen (J/m³/K)
+# C_frozen        = 1.8e6
 # C_thawed        = 3.0e6
-# moisture        = 0.35         # volumetric soil moisture
-# T_init          = -5.0         # initial temperature (°C)
-# T_lower         = -5.0         # fixed bottom-of-column temperature (°C)
-# thermal_bc_file = "climate.csv"  # columns: time (s), T_air (°C), T_water (°C) [, snow_depth (m)]
+# moisture        = 0.35
+# T_init          = -5.0
+# T_lower         = -5.0
+# thermal_bc_file = "climate.csv"
 
-# ─── Porous layer / gravel beach (optional — enable with iperm = 1) ─────────
+# ─── Porous layer / gravel beach
 # [porous]
 # porosity        = 0.40
-# stone_diameter  = 0.05         # nominal stone diameter D_n50 (m)
-# porous_file     = "porous.csv" # columns: x (m), z_bottom (m) — bottom of porous layer
+# stone_diameter  = 0.05
+# porous_file     = "porous.csv"
 
-# ─── Vegetation (optional — enable with iveg = 1, 2, or 3) ─────────────────
+# ─── Vegetation
 # [vegetation]
-# vegcd           = 1.0          # drag coefficient
-# veg_file        = "veg.csv"    # columns: x (m), vegn (stems/m²), vegb (m), vegd (m), vegh (m)
+# vegcd           = 1.0
+# vegcdm          = 1.0
+# veg_file        = "veg.csv"
+# vegrd           = 0.3
+# vegrh           = 0.3
+# uproot          = true
+# root_binding    = false
 
-# ─── Hillslope diffusion (optional) ─────────────────────────────────────────
-# [diffusion]
-# active          = true
-# D_base          = 0.01         # base diffusivity (m²/day)
-# critical_slope  = 0.7          # critical slope (rad)
-# thermal_control = true         # block diffusion in frozen cells
+# ─── Slope relaxation
+# [slopes]
+# tanphi_dry      = 1.0
+# wet_face_repose = true
+# min_thaw        = 0.01
+# [slopes.creep]
+# D_base          = 0.01
+# critical_angle_deg = 40.1
 
-# ─── Tidal / longshore gradient (optional — enable with itide = 1) ──────────
+# ─── Tidal / longshore gradient
 # [tidal]
-# file = "tide.csv"              # columns: time (s), detady (m/m) [, dswldt (m/s)]
+# file = "tide.csv"
 
-# ─── Prescribed longshore current (optional — enable with icurrent = 1) ─────
+# ─── Prescribed longshore current
 # [current]
-# file = "current.csv"           # columns: time (s), vbc (m/s)
+# file = "current.csv"

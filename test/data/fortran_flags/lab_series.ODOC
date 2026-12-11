@@ -1,0 +1,294 @@
+ CSHORE USACE version, 2014 last edit 2026-08-25                       
+ ILAB=1: wind, landward SWL and tide are averaged over each window     
+COMPUTATION OPTION ILINE=  1
+Alongshore gradient IQYDY=  0
+ILINE cross-shore lines are computed together
+
+COMPUTATION OPTION IPROFL =  1
+Profile evolution is computed from Time = 0.0
+to Time =        7200.0  for NTIME =    4
+
+ROLLER is included in computation
+ROLLER slope Betazero =    0.100
+
+NO wave and current interaction included
+
+WAVE OVERTOPPING, OVERFLOW AND SEEPAGE
+Runup wire height (m)               RWH=    0.010
+Initial crest location for L=1      JCREST=    44
+Initial crest height (m) for L=1    RCREST=    1.236
+Swash velocity parameter            AWD=    1.600
+Output exceedance probability       EWD=    0.015
+
+IMPERMEABLE BOTTOM assumed
+
+WIND shear stresses in momentum equations
+Number of wind speed and direction input =   1
+
+NO vegetation in computation domain
+
+BREAKER RATIO PARAMETER
+Input Gamma = 0.70
+
+SEDIMENT PARAMETERS if IPROFL=1
+Median diameter (mm)                D50=       0.22
+Fall velocity (m/s)                  Wf=    0.0300
+Specific gravity                     Sg=    2.65
+Suspension efficiency                eB=    0.003
+Suspended load parameter               =    0.50
+Tangent(friction angle)                =    0.66
+Bedload parameter                     b=    0.0010
+Susp.load para. (IOVER=1)              =    0.10
+
+
+INPUT WAVE AND WATER LEVEL:NTIME=     4 from TIME=0.0
+Output lines are limited to first and last   100 lines
+End Time(sec) Tp (sec)  Hrms(m) Wave Setup(m)Storm tide(m) ANGLE(deg)
+
+     1800.0     4.0000     0.3000     0.0000     0.9500    10.0000
+     3600.0     4.0000     0.3000     0.0000     0.9500    10.0000
+     5400.0     4.0000     0.3000     0.0000     0.9500    10.0000
+     7200.0     4.0000     0.3000     0.0000     0.9500    10.0000
+
+INPUT BEACH AND STRUCTURE GEOMETRY
+Cross-shore line number               L=    1
+Alongshore coordinate             YLINE=         0.0000
+Line angle(degrees)              AGLINE=         0.0000
+Depth at seaward boundary (m)          =       3.046100
+Number of input points            NBINP=        66
+Output lines are limited to first and last 5 lines
+Node spacing (m)                    DX=       1.000000
+Shoreline location (m) of Zb=0       Xs=      28.476190
+Maximum landward node              JMAX=      66
+
+X  (m)      Zb  (m)  Fric.factor  Wire mesh
+     0.000    -3.046
+     1.000    -3.046     0.010
+     2.000    -3.046     0.010
+     3.000    -3.046     0.010
+     4.000    -3.046     0.010
+    61.000     0.100     0.010
+    62.000     0.100     0.010
+    63.000     0.100     0.010
+    64.000     0.100     0.010
+    65.000     0.100     0.010
+
+INPUT WIND SPEED, DIRECTION AND STRESSES
+Start & End Time(s) Speed(m/s) Dir(deg) DragCoef
+
+        0.0     1800.0       1.88       3.75 0.1200E-02
+     1800.0     3600.0       5.62      11.25 0.1200E-02
+     3600.0     5400.0       9.38      18.75 0.1200E-02
+     5400.0     7200.0      13.12      26.25 0.1343E-02
+
+INPUT LANDWARD STILL WATER LEVEL for IWTRAN=1 and ISWLSL=1
+Start & End Time(s) SWL(m) above datum
+
+        0.0     1800.0     0.6375
+     1800.0     3600.0     0.7125
+     3600.0     5400.0     0.7875
+     5400.0     7200.0     0.8625
+
+INPUT ALONGSHORE WATER LEVEL GRADIENT
+Start & End Time(s)      DETA/DY alongshore
+
+        0.0     1800.0  0.0000005
+     1800.0     3600.0  0.0000015
+     3600.0     5400.0  0.0000025
+     5400.0     7200.0  0.0000035
+
+**********COMPUTED CROSS-SHORE VARIATIONS**********
+on bottom profile computed at TIME (s) =      1800.0  Line L=  1
+
+LANDWARD WET COMPUTATION LIMIT
+Most landward node of wet zone computation    JR=      35
+X-coordinate at JR (m)                        XR=      34.000000
+Bottom elevation at JR (m)                    ZR=       0.942540
+Mean water depth at this node (m)          H(JR)=       0.101759
+
+COMBINED WAVE OVERTOPPING AND OVERFLOW
+Still water level above Z=0 (m)              SWL=       0.950000
+Cross-shore line number                        L=    1
+Structure or dune creat elevation (m)     RCREST=       1.234077
+Node number at SWL                          JSWL=      35
+Wet and dry transition node                  JWD=      35
+Mean water depth H1(m) at node JWD            H1=       0.076224
+End node of wet and dry zone                JDRY=      51
+Wave overtopping probability at JCREST      POTF=       0.694648
+Comb. overtopping and overflow rate(m*m/s)  QOTF=    0.011315441
+Seepage rate(m*m/s) at JCREST                 QP=    0.000000000
+Total rate (QOTF+QP)(m*m/s)                     =    0.011315441
+QO iteration number                        ITEQO=    4
+
+EMPIRICAL WAVE RUNUP
+Cross-shore line number                        L=    1
+Swash zone bottome slope                  SLPRUN=       0.099907
+Mean runup elevation above Z=0 (m)        ERMEAN=       1.086611
+Runup standard deviation (m)              SIGRUN=       0.043820
+Significant runup height above Z=0 (m)       R13=       1.263867
+2 percent runup height above Z=0 (m)         R2P=       1.334770
+1 Percent runup height above z=0 (m)         R1P=       1.356041
+
+WAVE TRANSMISSION DUE TO OVERTOPPING
+Cross-shore line number                        L=    1
+Starting node for wave transmission          JSL=      52
+X-coordinate (m) at node JSL                  XB=      51.000000
+Wave setup (m) above SWL at node JSL      WSETUP=       0.185196
+Standard deviation (m) at node JSL         SIGMA=       0.008524
+X-coordinate (m) at landward end node JMAX      =      65.000000
+Wave setup (m) above SWL at landward end node JMAX=      0.185196
+Standard dev. (m) at landward end node JMAX     =       0.008524
+Wave transmission coefficient at JMAX           =       0.080366
+
+LONGSHORE SUSPENDED AND BEDLOAD SAND TRANSPORT RATE
+Transport Rate (m**3/s) =      0.00114387
+CERC Formula K=      0.537
+sin(breaker angle)=    0.09247
+
+
+**********COMPUTED CROSS-SHORE VARIATIONS**********
+on bottom profile computed at TIME (s) =      3600.0  Line L=  1
+
+LANDWARD WET COMPUTATION LIMIT
+Most landward node of wet zone computation    JR=      36
+X-coordinate at JR (m)                        XR=      35.000000
+Bottom elevation at JR (m)                    ZR=       0.972235
+Mean water depth at this node (m)          H(JR)=       0.071925
+
+COMBINED WAVE OVERTOPPING AND OVERFLOW
+Still water level above Z=0 (m)              SWL=       0.950000
+Cross-shore line number                        L=    1
+Structure or dune creat elevation (m)     RCREST=       1.232481
+Node number at SWL                          JSWL=      36
+Wet and dry transition node                  JWD=      36
+Mean water depth H1(m) at node JWD            H1=       0.077454
+End node of wet and dry zone                JDRY=      51
+Wave overtopping probability at JCREST      POTF=       0.769713
+Comb. overtopping and overflow rate(m*m/s)  QOTF=    0.013981518
+Seepage rate(m*m/s) at JCREST                 QP=    0.000000000
+Total rate (QOTF+QP)(m*m/s)                     =    0.013981518
+QO iteration number                        ITEQO=    4
+
+EMPIRICAL WAVE RUNUP
+Cross-shore line number                        L=    1
+Swash zone bottome slope                  SLPRUN=       0.070220
+Mean runup elevation above Z=0 (m)        ERMEAN=       1.094783
+Runup standard deviation (m)              SIGRUN=       0.041374
+Significant runup height above Z=0 (m)       R13=       1.241440
+2 percent runup height above Z=0 (m)         R2P=       1.300103
+1 Percent runup height above z=0 (m)         R1P=       1.317702
+
+WAVE TRANSMISSION DUE TO OVERTOPPING
+Cross-shore line number                        L=    1
+Starting node for wave transmission          JSL=      52
+X-coordinate (m) at node JSL                  XB=      51.000000
+Wave setup (m) above SWL at node JSL      WSETUP=       0.118096
+Standard deviation (m) at node JSL         SIGMA=       0.007378
+X-coordinate (m) at landward end node JMAX      =      65.000000
+Wave setup (m) above SWL at landward end node JMAX=      0.118096
+Standard dev. (m) at landward end node JMAX     =       0.007378
+Wave transmission coefficient at JMAX           =       0.069565
+
+LONGSHORE SUSPENDED AND BEDLOAD SAND TRANSPORT RATE
+Transport Rate (m**3/s) =      0.00110196
+CERC Formula K=      0.604
+sin(breaker angle)=    0.08460
+
+
+**********COMPUTED CROSS-SHORE VARIATIONS**********
+on bottom profile computed at TIME (s) =      5400.0  Line L=  1
+
+LANDWARD WET COMPUTATION LIMIT
+Most landward node of wet zone computation    JR=      37
+X-coordinate at JR (m)                        XR=      36.000000
+Bottom elevation at JR (m)                    ZR=       1.018668
+Mean water depth at this node (m)          H(JR)=       0.049810
+
+COMBINED WAVE OVERTOPPING AND OVERFLOW
+Still water level above Z=0 (m)              SWL=       0.950000
+Cross-shore line number                        L=    1
+Structure or dune creat elevation (m)     RCREST=       1.230898
+Node number at SWL                          JSWL=      37
+Wet and dry transition node                  JWD=      37
+Mean water depth H1(m) at node JWD            H1=       0.035582
+End node of wet and dry zone                JDRY=      49
+Wave overtopping probability at JCREST      POTF=       0.302359
+Comb. overtopping and overflow rate(m*m/s)  QOTF=    0.000925789
+Seepage rate(m*m/s) at JCREST                 QP=    0.000000000
+Total rate (QOTF+QP)(m*m/s)                     =    0.000925789
+QO iteration number                        ITEQO=    4
+
+EMPIRICAL WAVE RUNUP
+Cross-shore line number                        L=    1
+Swash zone bottome slope                  SLPRUN=       0.077623
+Mean runup elevation above Z=0 (m)        ERMEAN=       1.089769
+Runup standard deviation (m)              SIGRUN=       0.014771
+Significant runup height above Z=0 (m)       R13=       1.171880
+2 percent runup height above Z=0 (m)         R2P=       1.204725
+1 Percent runup height above z=0 (m)         R1P=       1.214578
+
+WAVE TRANSMISSION DUE TO OVERTOPPING
+Cross-shore line number                        L=    1
+Starting node for wave transmission          JSL=      52
+X-coordinate (m) at node JSL                  XB=      51.000000
+Wave setup (m) above SWL at node JSL      WSETUP=       0.162500
+Standard deviation (m) at node JSL         SIGMA=       0.001100
+X-coordinate (m) at landward end node JMAX      =      65.000000
+Wave setup (m) above SWL at landward end node JMAX=      0.162500
+Standard dev. (m) at landward end node JMAX     =       0.016507
+Wave transmission coefficient at JMAX           =       0.155628
+
+LONGSHORE SUSPENDED AND BEDLOAD SAND TRANSPORT RATE
+Transport Rate (m**3/s) =      0.00114635
+CERC Formula K=      0.712
+sin(breaker angle)=    0.07953
+
+
+**********COMPUTED CROSS-SHORE VARIATIONS**********
+on bottom profile computed at TIME (s) =      7200.0  Line L=  1
+
+LANDWARD WET COMPUTATION LIMIT
+Most landward node of wet zone computation    JR=      37
+X-coordinate at JR (m)                        XR=      36.000000
+Bottom elevation at JR (m)                    ZR=       0.975668
+Mean water depth at this node (m)          H(JR)=       0.072576
+
+COMBINED WAVE OVERTOPPING AND OVERFLOW
+Still water level above Z=0 (m)              SWL=       0.950000
+Cross-shore line number                        L=    1
+Structure or dune creat elevation (m)     RCREST=       1.229870
+Node number at SWL                          JSWL=      37
+Wet and dry transition node                  JWD=      37
+Mean water depth H1(m) at node JWD            H1=       0.062055
+End node of wet and dry zone                JDRY=      50
+Wave overtopping probability at JCREST      POTF=       0.642216
+Comb. overtopping and overflow rate(m*m/s)  QOTF=    0.007064039
+Seepage rate(m*m/s) at JCREST                 QP=    0.000000000
+Total rate (QOTF+QP)(m*m/s)                     =    0.007064039
+QO iteration number                        ITEQO=    4
+
+EMPIRICAL WAVE RUNUP
+Cross-shore line number                        L=    1
+Swash zone bottome slope                  SLPRUN=       0.084901
+Mean runup elevation above Z=0 (m)        ERMEAN=       1.057510
+Runup standard deviation (m)              SIGRUN=       0.000425
+Significant runup height above Z=0 (m)       R13=       1.095158
+2 percent runup height above Z=0 (m)         R2P=       1.110218
+1 Percent runup height above z=0 (m)         R1P=       1.114736
+
+WAVE TRANSMISSION DUE TO OVERTOPPING
+Cross-shore line number                        L=    1
+Starting node for wave transmission          JSL=      51
+X-coordinate (m) at node JSL                  XB=      50.000000
+Wave setup (m) above SWL at node JSL      WSETUP=       0.153823
+Standard deviation (m) at node JSL         SIGMA=       0.006209
+X-coordinate (m) at landward end node JMAX      =      65.000000
+Wave setup (m) above SWL at landward end node JMAX=      0.153823
+Standard dev. (m) at landward end node JMAX     =       0.006209
+Wave transmission coefficient at JMAX           =       0.058539
+
+LONGSHORE SUSPENDED AND BEDLOAD SAND TRANSPORT RATE
+Transport Rate (m**3/s) =      0.00114359
+CERC Formula K=      0.797
+sin(breaker angle)=    0.07545
+

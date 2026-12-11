@@ -1,23 +1,11 @@
 # Developed by N. Cohn, US Army Engineer Research and Development Center —
 # Coastal and Hydraulics Laboratory (2026).
 
-#==============================================================================
-presets.jl — High-level helpers for common CSHORE setups.
-
-Reduces the typical 30+ lines of build_config boilerplate to 3-5 lines.
-Provides profile builders, sediment presets, vegetation/structure presets,
-wave forcing builders, and a single-function `quick_run` entry point.
-==============================================================================#
-# ============================================================================
-# Wave forcing builders — return (timebc, hrmsbc, tpbc, swlbc [, wangbc])
-# ============================================================================
-
 """
     constant_waves(; hrms=1.0, tp=8.0, swl=0.0, angle=0.0,
                      duration_days=1, dt_hours=1.0) -> NamedTuple
 
-Constant wave forcing over the specified duration.
-Returns a NamedTuple with `timebc`, `hrmsbc`, `tpbc`, `swlbc`, `wangbc`.
+Constant wave forcing.
 """
 function constant_waves(; hrms::Float64=1.0, tp::Float64=8.0, swl::Float64=0.0,
                           angle::Float64=0.0, duration_days::Real=1, dt_hours::Float64=1.0)
@@ -31,7 +19,7 @@ end
     storm_sequence(; hrms_peak=2.0, tp_peak=10.0, surge_peak=1.5, angle=0.0,
                      ramp_hours=6, duration_hours=24, dt_hours=0.5) -> NamedTuple
 
-Synthetic storm: ramp-up → peak → ramp-down in wave height and surge.
+Synthetic storm: linear ramp up, peak, ramp down in wave height and surge.
 """
 function storm_sequence(; hrms_peak::Float64=2.0, tp_peak::Float64=10.0,
                           surge_peak::Float64=1.5, angle::Float64=0.0,
@@ -64,7 +52,7 @@ end
     seasonal_waves(; hrms_summer=0.5, hrms_winter=2.0, tp=8.0,
                      duration_years=1, dt_hours=1.0) -> NamedTuple
 
-Sinusoidal seasonal wave variation (min in summer, max in winter).
+Sinusoidal seasonal wave height (maximum at t = 0, winter).
 """
 function seasonal_waves(; hrms_summer::Float64=0.5, hrms_winter::Float64=2.0,
                           tp::Float64=8.0, duration_years::Real=1,
@@ -82,17 +70,13 @@ function seasonal_waves(; hrms_summer::Float64=0.5, hrms_winter::Float64=2.0,
               swlbc=fill(0.0, ntimes), wangbc=fill(0.0, ntimes))
 end
 
-# ============================================================================
-# Thermal forcing builder
-# ============================================================================
 
 """
     seasonal_temperature(; T_summer=10.0, T_winter=-20.0,
         T_water_summer=8.0, T_water_winter=2.0,
         duration_years=1, dt_hours=1.0) -> NamedTuple
 
-Sinusoidal air and water temperature over a seasonal cycle.
-Returns `(thermal_time, T_air, T_water)` for `build_config`.
+Sinusoidal air and water temperature (°C), summer peak at mid-year: `(thermal_time, T_air, T_water)`.
 """
 function seasonal_temperature(;
     T_summer::Float64=10.0, T_winter::Float64=-20.0,
@@ -109,7 +93,6 @@ function seasonal_temperature(;
     T_water_mean = (T_water_summer + T_water_winter) / 2
     T_water_amp  = (T_water_summer - T_water_winter) / 2
 
-    # Summer peak at t = year/2 (day 182)
     T_air   = [T_air_mean + T_air_amp * sin(2π * t / year_s - π/2) for t in thermal_time]
     T_water = [T_water_mean + T_water_amp * sin(2π * t / year_s - π/2) for t in thermal_time]
 
@@ -119,16 +102,7 @@ end
 """
     seasonal_snow(; max_depth=0.3, duration_years=1, dt_hours=1.0) -> NamedTuple
 
-Prescribed seasonal snow depth time series for Arctic conditions.
-Snow builds linearly from 0 at the start of winter (day 0 / day 365) to
-`max_depth` at mid-winter, then melts linearly back to 0 by summer.
-Returns `(snow_time, snow_depth)` aligned to the same time grid as
-`seasonal_temperature`.
-
-# Example
-```julia
-sf = seasonal_snow(; max_depth=0.25, duration_years=1)
-```
+Seasonal snow depth (m) `max_depth * max(cos(2π t / year), 0)`: `(snow_time, snow_depth)`.
 """
 function seasonal_snow(;
     max_depth::Float64=0.3,
@@ -140,9 +114,6 @@ function seasonal_snow(;
     snow_time = collect(range(0.0, total_s; length=ntimes))
     year_s = 365.25 * 86400.0
 
-    # Snow present in winter (T_air < 0), absent in summer.
-    # Use a cosine that peaks at t=0 (mid-winter) and is zero at t=year/2.
-    # snow_depth = max_depth * max(cos(2π t / year), 0)
     snow_depth = [max_depth * max(cos(2π * t / year_s), 0.0) for t in snow_time]
 
     return (; snow_time, snow_depth)

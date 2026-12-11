@@ -1,22 +1,10 @@
-#==============================================================================
-compare_utils.jl — Shared utilities for ERDC USACE benchmark comparisons.
-
-Provides:
-  - read_ref_block     : parse a single-block FORTRAN reference file
-  - BenchmarkCase      : case descriptor (paths, SWL at final time)
-  - CASES              : the 8 standard testbed cases
-  - run_and_compare    : run Julia, diff against reference, return metrics
-==============================================================================#
-
 using CSHORE
 using Statistics
 
-# ── Single-block reference file parser ────────────────────────────────────────
 """
     read_ref_block(path; ncols) -> Matrix{Float64}
 
-Read a single FORTRAN block-format reference file (header line + NJ data rows)
-and return an NJ × ncols matrix.  The header line `L NJ TIME` is skipped.
+Read a FORTRAN reference block (header `L NJ TIME`, then NJ rows) as an NJ × ncols matrix.
 """
 function read_ref_block(path::AbstractString; ncols::Int)
     lines = readlines(path)
@@ -36,70 +24,63 @@ function read_ref_block(path::AbstractString; ncols::Int)
     return data
 end
 
-# ── Case descriptors ───────────────────────────────────────────────────────────
 const CASES_DIR = joinpath(@__DIR__, "cases")
 
 struct BenchmarkCase
-    name    ::String   # human-readable label
-    dir     ::String   # path to cases/<slug>/
-    swl     ::Float64  # still-water level at the final time step (m)
+    name    ::String
+    slug    ::String
+    swl     ::Float64
 end
 
-"""
-The 8 standard ERDC USACE testbed benchmark cases with pre-computed
-FORTRAN CSHORE_USACE reference outputs.
-"""
+"The 8 ERDC USACE testbed cases with FORTRAN CSHORE_USACE reference outputs."
 const CASES = BenchmarkCase[
-    BenchmarkCase("Agate Beach Sep-2013",    joinpath(CASES_DIR, "agate_sep"),      2.139),
-    BenchmarkCase("Agate Beach Oct-2013",    joinpath(CASES_DIR, "agate_oct"),      3.260),
-    BenchmarkCase("FRF BathyDuck runup #2",  joinpath(CASES_DIR, "frf_runup_2"),   -0.398),
-    BenchmarkCase("FRF BathyDuck runup #3",  joinpath(CASES_DIR, "frf_runup_3"),    0.557),
-    BenchmarkCase("FRF general morpho 070",  joinpath(CASES_DIR, "frf_morpho_070"), 0.0),
-    BenchmarkCase("FRF general morpho 071",  joinpath(CASES_DIR, "frf_morpho_071"), 0.0),
-    BenchmarkCase("GEE laboratory",          joinpath(CASES_DIR, "gee"),            0.0),
-    BenchmarkCase("LSTF laboratory",         joinpath(CASES_DIR, "lstf"),           0.0),
+    BenchmarkCase("Agate Beach Sep-2013",   "agate_sep",       2.139),
+    BenchmarkCase("Agate Beach Oct-2013",   "agate_oct",       3.260),
+    BenchmarkCase("FRF BathyDuck runup #2", "frf_runup_2",    -0.398),
+    BenchmarkCase("FRF BathyDuck runup #3", "frf_runup_3",     0.557),
+    BenchmarkCase("FRF general morpho 070", "frf_morpho_070",    0.0),
+    BenchmarkCase("FRF general morpho 071", "frf_morpho_071",    0.0),
+    BenchmarkCase("GEE laboratory",         "gee",               0.0),
+    BenchmarkCase("LSTF laboratory",        "lstf",              0.0),
 ]
 
-# ── Per-case metrics struct ────────────────────────────────────────────────────
+case_file(case::BenchmarkCase, suffix) = joinpath(CASES_DIR, case.slug * suffix)
+
 struct BenchmarkResult
     case      ::BenchmarkCase
-    rms_hrms  ::Float64   # RMS |Hrms_julia - Hrms_fortran| (m)
-    rms_setup ::Float64   # RMS |setup_julia - setup_fortran| (m)
-    rms_dzb   ::Float64   # RMS |Δzb_julia - Δzb_fortran| (m)  (0 for fixed bed)
-    rms_umean ::Float64   # RMS |umean_julia - umean_fortran| (m/s)
-    n_wave    ::Int        # number of nodes used in wave comparison
-    n_prof    ::Int        # number of nodes used in profile comparison
-    ok        ::Bool       # did the simulation complete without error?
+    rms_hrms  ::Float64
+    rms_setup ::Float64
+    rms_dzb   ::Float64
+    rms_umean ::Float64
+    n_wave    ::Int
+    n_prof    ::Int
+    ok        ::Bool
     err_msg   ::String
 end
 
-# ── Main comparison function ───────────────────────────────────────────────────
 """
-    run_and_compare(case::BenchmarkCase; strict=false) -> BenchmarkResult
+    run_and_compare(case::BenchmarkCase; strict=false, mode=:cshore_f) -> BenchmarkResult
 
-Parse `case.dir/infile`, run the Julia simulation, and compare against the
-pre-computed reference blocks in `case.dir/ref_OSETUP.txt`, `ref_OBPROF.txt`,
-and `ref_OXVELO.txt`.
-
-Reference OSETUP columns: x, MWS (SWL+setup), h, sigma
-Reference OBPROF columns: x, zb
-Reference OXVELO columns: x, umean, ustd
+Run `cases/<slug>.infile` and compare with the reference blocks `<slug>_ref_OSETUP.txt` (x, MWS = SWL + setup, h,
+sigma), `ref_OBPROF.txt` (x, zb) and `ref_OXVELO.txt` (x, umean, ustd). `mode`: `:cshore_f` (default;
+`CSHORE_MODE=extended` changes it) or `:extended`.
 """
-function run_and_compare(case::BenchmarkCase; strict::Bool=false)
-    infile  = joinpath(case.dir, "infile")
-    f_osetup = joinpath(case.dir, "ref_OSETUP.txt")
-    f_obprof = joinpath(case.dir, "ref_OBPROF.txt")
-    f_oxvelo = joinpath(case.dir, "ref_OXVELO.txt")
+function run_and_compare(case::BenchmarkCase; strict::Bool=false,
+                         mode::Symbol=Symbol(get(ENV, "CSHORE_MODE", "cshore_f")),
+                         fortran::Union{Nothing,Bool}=nothing)
+    fortran === nothing || (mode = fortran ? :cshore_f : :extended)
+    infile  = case_file(case, ".infile")
+    f_osetup = case_file(case, "_ref_OSETUP.txt")
+    f_obprof = case_file(case, "_ref_OBPROF.txt")
+    f_oxvelo = case_file(case, "_ref_OXVELO.txt")
 
-    # ── Run Julia ────────────────────────────────────────────────────────────
     cfg = try
-        read_infile(infile; strict=strict)
+        read_infile(infile; strict=strict, mode=mode)
     catch e
         return BenchmarkResult(case, NaN, NaN, NaN, NaN, 0, 0, false,
                                "parse error: $(sprint(showerror, e))")
     end
 
-    # Capture initial bed for Δzb
     nb0   = cfg.bathymetry.nbinp[1]
     zb0   = cfg.bathymetry.zbinp[1:nb0, 1]
 
@@ -119,7 +100,6 @@ function run_and_compare(case::BenchmarkCase; strict::Bool=false)
     umean_jl = state.umean[1:jmax]
     dzb_jl  = zb_jl .- zb0[1:jmax]
 
-    # ── Load reference ───────────────────────────────────────────────────────
     ref_os = read_ref_block(f_osetup; ncols=4)
     ref_ob = read_ref_block(f_obprof; ncols=2)
     ref_ox = read_ref_block(f_oxvelo; ncols=3)
@@ -129,10 +109,9 @@ function run_and_compare(case::BenchmarkCase; strict::Bool=false)
     ft_setup   = ref_os[:, 2] .- case.swl
     ft_x_prof  = ref_ob[:, 1]
     ft_zb      = ref_ob[:, 2]
-    ft_dzb     = ft_zb .- zb0[1:length(ft_zb)]   # FORTRAN Δzb vs same initial
+    ft_dzb     = ft_zb .- zb0[1:length(ft_zb)]
     ft_umean   = ref_ox[:, 2]
 
-    # ── Compare ──────────────────────────────────────────────────────────────
     n_w = min(length(ft_x_wave), jr)
     n_p = min(length(ft_x_prof), jmax)
 

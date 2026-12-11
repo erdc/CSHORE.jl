@@ -1,0 +1,34 @@
+3
+------------------------------------------------------------
+minimal: hard bottom breakpoints between bathymetry points
+------------------------------------------------------------
+1        ->ILINE
+1        ->IPROFL
+1        ->ISEDAV
+0        ->IPERM
+0        ->IOVER
+0        ->IWCINT
+0        ->IROLL
+0        ->IWIND
+0        ->ITIDE
+0        ->IVEG
+0        ->ICLAY
+1.0      ->DXC
+0.7      ->GAMMA
+0.3  0.04  2.65 ->D50 WF SG
+0.005 0.01 0.3 ->EFFB EFFF SLP
+0.63 0.002 ->TANPHI BLP
+0        ->ILAB
+1        ->NWAVE
+1        ->NSURGE
+0.0  6.0  0.3  0.0
+600.0 6.0 0.3  0.0
+0.0  0.0
+600.0 0.0
+2        ->NBINP
+4        ->NPINP
+0.0   -3.0
+60.0   2.0   0.02
+20.0  -2.5
+30.0  -0.9
+60.0   1.0

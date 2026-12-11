@@ -1,0 +1,40 @@
+allow_unbounded = true
+
+[options]
+iprofl  = 0
+ilab    = 1
+iangle  = 1
+iroll   = 0
+iwcint  = 0
+ismooth = 1
+
+[grid]
+dx = 1.0
+
+[bathymetry]
+file = "frf_runup_2_bathy.csv"
+
+[breaking]
+gamma = 0.8
+
+[sediment]
+d50      = 0.0003
+sg       = 2.65
+porosity = 0.4
+shield   = 0.05
+effb     = 0.005
+efff     = 0.01
+slp      = 0.2
+slpot    = 0.1
+tanphi   = 0.63
+blp      = 0.002
+
+[multifraction]
+grain_sizes = [0.0003]
+
+[boundary]
+bc_file = "frf_runup_2_waves.csv"
+t_end   = 68400.0
+
+[overtopping]
+rwh = 0.01

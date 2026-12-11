@@ -1,16 +1,3 @@
-#==============================================================================
-plot_benchmarks_plots.jl — Plots.jl version of plot_benchmarks.jl.
-
-Same content as plot_benchmarks.jl (which depends on CairoMakie that isn't
-in the default Project.toml) but using Plots.jl which is already a dep.
-
-Usage:
-  julia --project=. examples/benchmarks/erdc_usace/plot_benchmarks_plots.jl [outfile]
-
-Output: a 4-column × 8-row PNG grid, one row per ERDC case.
-Columns: (a) Hrms   (b) wave setup   (c) bed-level change   (d) bed profile
-==============================================================================#
-
 include(joinpath(@__DIR__, "compare_utils.jl"))
 using Plots
 
@@ -21,8 +8,8 @@ ncases = length(CASES)
 panels = Vector{Plots.Plot}(undef, 4 * ncases)
 
 for (row, case) in enumerate(CASES)
-    ref_os = read_ref_block(joinpath(case.dir, "ref_OSETUP.txt"); ncols=4)
-    ref_ob = read_ref_block(joinpath(case.dir, "ref_OBPROF.txt"); ncols=2)
+    ref_os = read_ref_block(case_file(case, "_ref_OSETUP.txt"); ncols=4)
+    ref_ob = read_ref_block(case_file(case, "_ref_OBPROF.txt"); ncols=2)
 
     ft_x_wave = ref_os[:, 1]
     ft_hrms   = sqrt(8.0) .* ref_os[:, 4]
@@ -30,7 +17,7 @@ for (row, case) in enumerate(CASES)
     ft_x_prof = ref_ob[:, 1]
     ft_zb     = ref_ob[:, 2]
 
-    cfg = read_infile(joinpath(case.dir, "infile"); strict=false)
+    cfg = read_infile(case_file(case, ".infile"); strict=false, mode = :extended)
     nb0  = cfg.bathymetry.nbinp[1]
     x0   = cfg.bathymetry.xbinp[1:nb0, 1]
     zb0  = cfg.bathymetry.zbinp[1:nb0, 1]
@@ -51,7 +38,6 @@ for (row, case) in enumerate(CASES)
     rms_z = sqrt(sum((ft_dzb[1:n_p]  .- dzb_jl[1:n_p]).^2)  / n_p)
     rms_s = sqrt(sum((ft_setup[1:n_w] .- setup_jl[1:n_w]).^2) / n_w)
 
-    # Panel A — Hrms
     p1 = plot(ft_x_wave[1:n_w], ft_hrms[1:n_w]; lw=2.5, color=:steelblue,
         label="FORTRAN", xlabel="x (m)", ylabel="Hrms (m)",
         title="$(case.name) — Hrms\n[RMS=$(round(rms_h,digits=3)) m]",
@@ -59,7 +45,6 @@ for (row, case) in enumerate(CASES)
     plot!(p1, x_jl[1:n_w], hrms_jl[1:n_w]; lw=2, color=:orangered,
         linestyle=:dash, label="Julia")
 
-    # Panel B — Wave setup
     p2 = plot(ft_x_wave[1:n_w], ft_setup[1:n_w]; lw=2.5, color=:steelblue,
         label="FORTRAN", xlabel="x (m)", ylabel="setup (m)",
         title="$(case.name) — Setup\n[RMS=$(round(rms_s,digits=3)) m]",
@@ -68,7 +53,6 @@ for (row, case) in enumerate(CASES)
         linestyle=:dash, label="Julia")
     hline!(p2, [0.0]; color=:gray70, lw=0.6, label="")
 
-    # Panel C — Δzb
     p3 = plot(ft_x_prof[1:n_p], ft_dzb[1:n_p]; lw=2.5, color=:steelblue,
         label="FORTRAN", xlabel="x (m)", ylabel="Δzb (m)",
         title="$(case.name) — Δzb\n[RMS=$(round(rms_z,digits=3)) m]",
@@ -77,7 +61,6 @@ for (row, case) in enumerate(CASES)
         linestyle=:dash, label="Julia")
     hline!(p3, [0.0]; color=:gray70, lw=0.6, label="")
 
-    # Panel D — Bed profile
     p4 = plot(x0[1:nb0], zb0[1:nb0]; lw=1.2, color=:gray55, linestyle=:dot,
         label="Initial", xlabel="x (m)", ylabel="z (m)",
         title="$(case.name) — Profile",

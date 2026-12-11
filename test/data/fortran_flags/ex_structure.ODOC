@@ -1,0 +1,109 @@
+ CSHORE USACE version, 2014 last edit 2026-08-25                       
+ ------------------------------------------------------------          
+ C: Test01 in Vidal and Mansard (1995)                                 
+ ------------------------------------------------------------          
+COMPUTATION OPTION ILINE=  1
+Alongshore gradient IQYDY=  0
+ILINE cross-shore lines are computed together
+
+COMPUTATION OPTION IPROFL =  1
+Profile evolution is computed from Time = 0.0
+to Time =        3600.0  for NTIME =    1
+
+ISEDAV=  2 for wire mesh withbedload reduction factor BEDLM= 1.0
+
+NO ROLLER is included in computation
+
+NO wave and current interaction included
+
+WAVE OVERTOPPING, OVERFLOW AND SEEPAGE
+Runup wire height (m)               RWH=    0.020
+Initial crest location for L=1      JCREST=   272
+Initial crest height (m) for L=1    RCREST=    0.400
+Swash velocity parameter            AWD=    2.000
+Output exceedance probability       EWD=    0.010
+
+PERMEABLE BOTTOM consisting of
+Stone porosity                       SNP=    0.450
+Nominal stone diameter (m)         DN50=   0.0249
+Critical stability number        CSTABN=    0.600
+Water kinematic viscosity(m*m/s)       =0.0000010
+Maximum seepage velocity (m/s)      WPM=  0.08898
+
+NO wind shear stresses included
+
+NO vegetation in computation domain
+
+BREAKER RATIO PARAMETER
+Input Gamma = 0.80
+
+SEDIMENT PARAMETERS if IPROFL=1
+Median diameter (mm)                D50=      24.90
+Fall velocity (m/s)                  Wf=    1.1400
+Specific gravity                     Sg=    2.65
+Suspension efficiency                eB=    0.005
+Suspended load parameter               =    0.20
+Tangent(friction angle)                =    0.54
+Bedload parameter                     b=    0.0020
+Susp.load para. (IOVER=1)              =    0.10
+
+
+INPUT WAVE AND WATER LEVEL:NTIME=     1 from TIME=0.0
+Output lines are limited to first and last   100 lines
+End Time(sec) Tp (sec)  Hrms(m) Wave Setup(m)Storm tide(m) ANGLE(deg)
+
+     3600.0     1.3900     0.0339     0.0000     0.4000     0.0000
+
+INPUT BEACH AND STRUCTURE GEOMETRY
+Cross-shore line number               L=    1
+Alongshore coordinate             YLINE=         0.0000
+Line angle(degrees)              AGLINE=         0.0000
+Depth at seaward boundary (m)          =       0.000100
+Number of input points            NBINP=         9
+Output lines are limited to first and last 5 lines
+Node spacing (m)                    DX=       0.010000
+Shoreline location (m) of Zb=0       Xs=       2.000000
+Maximum landward node              JMAX=     436
+
+X  (m)      Zb  (m)  Fric.factor  Wire mesh
+     0.000    -0.000
+     2.000     0.000     0.010     0.000
+     2.075     0.050     0.020     0.000
+     2.465     0.310     0.020     1.000
+     2.600     0.400     0.020     0.000
+     2.750     0.400     0.020     0.000
+     2.885     0.310     0.020     0.000
+     3.350    -0.000     0.020     1.000
+     4.350     0.000     0.010     0.000
+
+INPUT IMPERMEABLE HARD BOTTOM GEOMETRY
+Number of input points for line L=  1 NPINP=     2
+
+X  (m)        ZP  (m)  
+     0.000    -0.000
+     4.350     0.000
+
+INPUT LANDWARD STILL WATER LEVEL for IWTRAN=1 and ISWLSL=0
+same as input seaward still water level
+
+
+**********COMPUTED CROSS-SHORE VARIATIONS**********
+on bottom profile computed at TIME (s) =      3600.0  Line L=  1
+
+LANDWARD WET COMPUTATION LIMIT
+Most landward node of wet zone computation    JR=     436
+X-coordinate at JR (m)                        XR=       4.350000
+Bottom elevation at JR (m)                    ZR=      -0.000000
+Mean water depth at this node (m)          H(JR)=       0.412932
+
+WAVE TRANSMISSION OVER SUBMERGED STRUCTURE
+Wave transmission coefficient = 0.065286
+    at landward end node JMAX=  436
+Structure crest elevation (m),RCREST=   0.4000
+    at crest node JCREST=  272
+
+STONE STRUCTURE DAMAGE
+Damage S=     0.918
+Normalized erosion depth E=     0.295
+Stability number Nmo=   1.167
+

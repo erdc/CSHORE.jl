@@ -1,51 +1,11 @@
 # Developed by N. Cohn, US Army Engineer Research and Development Center —
 # Coastal and Hydraulics Laboratory (2026).
 
-#==============================================================================
-io/netcdf.jl — CF-compliant NetCDF output writer for CSHORE.jl.
-
-Writes a single self-describing NetCDF-4 file per simulation with:
-  - Unlimited `time` dimension (appended one slice per BC window or at a
-    user-configurable interval)
-  - `x` (cross-shore) coordinate dimension
-  - `fraction` and `layer` dimensions for multifraction runs
-  - 2D time-series fields: zb(time,x), hrms, h, wsetup, umean, ustd, q_total,
-                           hrms_ig (infragravity RMS height; zeros when IgConfig absent),
-                           cohesive_bed_mass / cohesive_concentration (mud;
-                           zeros when CohesiveSedimentConfig absent)
-  - 1D scalar time-series: runup_x, runup_z (= TWL), overtopping_flux
-  - 3D per-fraction fields: qbx(time,x,fraction), qsx, bed_mass
-  - CF-1.10 Conventions and provenance attrs
-
-Usage via the driver:
-
-    run_simulation!(config; outfile="out.nc", output_interval_s=3600.0)
-
-Or manually:
-
-    writer = open_netcdf("out.nc", config, state)
-    write_step!(writer, state, 0.0)
-    # ... time loop ...
-    write_step!(writer, state, t)
-    close_netcdf!(writer)
-==============================================================================#
-
 """
     NetcdfWriter
 
-Holds the open NCDataset handle plus bookkeeping for incremental writes
-along the unlimited `time` dimension.
-
-Fields:
-- `ds`                  — NCDataset (open file handle)
-- `it`                  — current time-slice index (0 before first write)
-- `last_write_time`     — absolute simulation time of the last slice written
-- `output_interval_s`   — minimum dt between slices; `0.0` writes every call
-- `has_multifraction`   — whether the file has `bed_mass` / `d50_surface` vars
-- `write_composition`   — write `bed_mass`, `d50_surface`, `d50_bulk` (default true)
-- `write_T_profile`     — write full `T_profile(x, depth, time)` (default true;
-                           set false to save ~5 GB/run; ALT and zb_hard still written)
-- `write_transport`     — write per-fraction `qbx` / `qsx` arrays (default true)
+The open NCDataset `ds`, the time-slice index `it`, `last_write_time` (s), `output_interval_s`, the flags
+selecting the optional variables, the number of lines `nl` and the buffer `buf` of a single-line run.
 """
 mutable struct NetcdfWriter
     ds::NCDataset
@@ -57,7 +17,47 @@ mutable struct NetcdfWriter
     write_composition::Bool
     write_T_profile::Bool
     write_transport::Bool
+    write_runup_stats::Bool
     has_provenance::Bool
+    nl::Int
+    transmission::Bool
+    buf::LineOutput
+end
+
+const _LINE_NODE_VARS = ("hrms", "h", "wsetup", "sigma", "umean", "ustd", "vmean", "qbreak", "q_total")
+
+"""
+    _line_output!(o, state, l, transmission) -> o
+
+Copy line `l`'s output fields from the shared arrays into `o`. As cshore.f OUTPUT, the wave fields
+(`qbreak`) end at JR and the mean flow (`h`, `wsetup`, `sigma`, `hrms`, `umean`, `ustd`, `vmean`) at
+JDRY (`jmax` with transmission past the crest); landward of that, and of `jmax`, NaN.
+"""
+function _line_output!(o::LineOutput, state::CshoreState, l::Int, transmission::Bool)
+    nx = size(o.v, 1)
+    jm = min(state.jmax[l], nx)
+    jr = clamp(state.jr, 0, jm)
+    jd = transmission && state.jsl < state.jmax[l] ? jm : clamp(max(state.jr, state.jdry), 0, jm)
+    arrs = (state.hrms, state.h, state.wsetup, state.sigma, state.umean, state.ustd, state.vmean,
+            state.qbreak, state.q_total)
+    for (c, a) in enumerate(arrs)
+        jl = c == 8 ? jr : c == 9 ? jm : jd
+        @inbounds for j in 1:nx
+            o.v[j, c] = j <= jl ? a[j] : NaN
+        end
+    end
+    @inbounds for k in 1:size(o.qbx, 2), j in 1:nx
+        o.qbx[j, k] = j <= jm ? state.qbx[j, k] : NaN
+        o.qsx[j, k] = j <= jm ? state.qsx[j, k] : NaN
+    end
+    j_run = state.jdry > 0 ? state.jdry : state.jswl[l]
+    ok = 0 < j_run <= jm
+    o.s[1] = ok ? state.xb[j_run] : NaN
+    o.s[2] = ok ? state.zb[j_run, l] : NaN
+    o.s[3] = state.qotf
+    o.s[4] = state.r2p; o.s[5] = state.r1p; o.s[6] = state.r13
+    o.s[7] = state.rkappa; o.s[8] = state.potf; o.s[9] = state.runup_swl
+    return o
 end
 
 function _attrs(units::String, longname::String, standard::String="")
@@ -69,54 +69,91 @@ function _attrs(units::String, longname::String, standard::String="")
     return a
 end
 
+const NETCDF_IO_LOCK = ReentrantLock()
+
+const _H5ESET_AUTO = Ref{Ptr{Cvoid}}(C_NULL)
+
+"""
+    _quiet_hdf5_errors()
+
+Turn off HDF5's automatic error printing on the calling thread. netCDF-C turns it off on the thread that loads
+it; on any other thread HDF5 prints a diagnostic stack when netCDF probes an output file that does not exist yet
+(an `ensemble_run` member on a worker thread). Does nothing if the HDF5 library cannot be found.
+"""
+function _quiet_hdf5_errors()
+    if _H5ESET_AUTO[] == C_NULL
+        J = NCDatasets.NetCDF_jll
+        isdefined(J, :HDF5_jll) || return nothing
+        h = Base.Libc.Libdl.dlopen(J.HDF5_jll.libhdf5; throw_error = false)
+        h === nothing && return nothing
+        f = Base.Libc.Libdl.dlsym(h, :H5Eset_auto2; throw_error = false)
+        f === nothing && return nothing
+        _H5ESET_AUTO[] = f
+    end
+    ccall(_H5ESET_AUTO[], Cint, (Int64, Ptr{Cvoid}, Ptr{Cvoid}), 0, C_NULL, C_NULL)
+    return nothing
+end
+
 """
     open_netcdf(path, config, state; output_interval_s=0.0) -> NetcdfWriter
 
-Create a new NetCDF file at `path` with the CSHORE.jl variable layout and
-return a writer handle. The file stays open until `close_netcdf!` is called.
-
-`output_interval_s == 0.0` (default) writes every call to `maybe_write_step!`;
-any positive value enforces a minimum dt between slices.
+Create the NetCDF file at `path`; close it with `close_netcdf!`. `output_interval_s` is the minimum time (s)
+between slices written by `maybe_write_step!` (0 = every call). `write_composition` (`bed_mass`, `d50_*`),
+`write_T_profile`, `write_transport` (`qbx`, `qsx`) and `write_runup_stats` switch the optional variables.
+A multi-line run adds a `line` dimension before `time` to every per-line variable; `x` spans the longest
+line. Hydrodynamic fields are NaN landward of the last node the window computed (and past a line's end).
 """
 function open_netcdf(path::AbstractString, config::CshoreConfig, state::CshoreState;
                      output_interval_s::Real=0.0,
                      write_composition::Bool=true,
                      write_T_profile::Bool=true,
                      write_transport::Bool=true,
+                     write_runup_stats::Bool=true,
                      provenance::Union{ProvenanceConfig,Nothing}=nothing,
                      prov_state::Union{ProvenanceState,Nothing}=nothing)
+    _quiet_hdf5_errors()
     ds = NCDataset(path, "c"; format=:netcdf4)
-    nn = state.jmax[1]
-    nf = nfractions(config.multifraction)
-    nlayers = config.multifraction.nlayers
+    nl = config.grid.nl
+    nn = maximum(view(state.jmax, 1:nl))
+    nf = nfractions(multifraction(config.user))
+    nlayers = config.user.initial.composition.nlayers
+    D(dims...) = nl > 1 ? (dims..., "line", "time") : (dims..., "time")
+    defz(args...; kw...) = defVar(ds, args...; deflatelevel = 1, shuffle = true, kw...)
 
-    # --- dimensions ---
     defDim(ds, "x", nn)
     defDim(ds, "fraction", nf)
     defDim(ds, "layer", nlayers)
+    nl > 1 && defDim(ds, "line", nl)
     defDim(ds, "time", Inf)
 
-    # --- global attributes ---
     ds.attrib["title"]       = "CSHORE.jl simulation output"
     ds.attrib["Conventions"] = "CF-1.10"
-    ds.attrib["source"]      = "CSHORE.jl v0.1 (Julia port of CSHORE USACE)"
+    ds.attrib["source"]      = "CSHORE.jl v$(pkgversion(@__MODULE__)) (Julia port of CSHORE USACE)"
     ds.attrib["history"]     = string("Created ",
         Dates.format(now(UTC), "yyyy-mm-ddTHH:MM:SS"), " UTC by CSHORE.jl")
     ds.attrib["institution"] = "CSHORE.jl project"
+    _provenance_attribs!(ds, config)
     ds.attrib["model_dx"]            = config.grid.dx
-    ds.attrib["model_gamma"]         = config.gamma
-    ds.attrib["model_iprofl"]        = config.options.iprofl
-    ds.attrib["model_iangle"]        = config.options.iangle
+    if is_telescoping(config.grid)
+        ds.attrib["model_dx_fine"]           = config.grid.dx_fine
+        ds.attrib["model_refine_x0"]         = config.grid.refine_x0
+        ds.attrib["model_refine_x1"]         = config.grid.refine_x1
+        ds.attrib["model_transition_length"] = config.grid.transition_length
+    end
+    ds.attrib["model_gamma"]         = config.user.hydro.breaking.gamma
+    ds.attrib["model_iprofl"]        = profile_mode(config.user)
+    ds.attrib["model_iangle"]        = Int(config.user.hydro.angle)
     ds.attrib["model_nfractions"]    = nf
     ds.attrib["model_nlayers"]       = nlayers
-    ds.attrib["sediment_d50_m"]      = config.sediment.d50
-    ds.attrib["sediment_porosity"]   = 1.0 - config.sediment.sporo1
-    if nf > 1
-        ds.attrib["grain_sizes_m"] = collect(config.multifraction.grain_sizes)
+    if is_morphodynamic(config.user)
+        ds.attrib["sediment_d50_m"]    = sediment(config.user).d50
+        ds.attrib["sediment_porosity"] = 1.0 - sediment(config.user).sporo1
     end
-    ds.attrib["max_dzb_per_step"] = config.max_dzb_per_step
+    if nf > 1
+        ds.attrib["grain_sizes_m"] = collect(config.user.initial.composition.grain_sizes)
+    end
+    ds.attrib["max_dzb_per_step"] = config.user.numerics.max_dzb_per_step
 
-    # --- coordinates ---
     xv = defVar(ds, "x", Float64, ("x",); attrib = [
         "units"         => "m",
         "long_name"     => "cross-shore distance",
@@ -126,11 +163,10 @@ function open_netcdf(path::AbstractString, config::CshoreConfig, state::CshoreSt
     xv[:] = view(state.xb, 1:nn)
 
     defVar(ds, "time", Float64, ("time",); attrib = [
-        "units"         => "seconds since 2000-01-01 00:00:00",
-        "long_name"     => "simulation time (model clock, seconds from t=0)",
+        "units"         => "s",
+        "long_name"     => "model time in seconds, on the time axis of the forcing (not a date)",
         "standard_name" => "time",
         "axis"          => "T",
-        "calendar"      => "standard",
     ])
 
     if nf > 1
@@ -138,138 +174,150 @@ function open_netcdf(path::AbstractString, config::CshoreConfig, state::CshoreSt
             "units"     => "m",
             "long_name" => "grain diameter per fraction",
         ])
-        fv[:] = collect(config.multifraction.grain_sizes)
+        fv[:] = collect(config.user.initial.composition.grain_sizes)
     end
 
     layer_v = defVar(ds, "layer", Int32, ("layer",); attrib = [
         "long_name" => "bed layer index (1 = surface)",
     ])
     layer_v[:] = collect(Int32, 1:nlayers)
+    if nl > 1
+        line_v = defVar(ds, "line", Int32, ("line",); attrib = [
+            "long_name" => "cross-shore line (cshore.f L; InitialConditions.lines order)",
+        ])
+        line_v[:] = collect(Int32, 1:nl)
+    end
 
-    # --- time-series variables ---
-    # NOTE: NCDatasets is column-major like Julia. Listing dims as
-    # ("x","time") produces on-disk CF-conformant (time, x) layout.
-    defVar(ds, "zb", Float64, ("x", "time"); attrib =
-        _attrs("m", "bed elevation", "sea_floor_depth_below_sea_surface"))
-    defVar(ds, "hrms", Float64, ("x", "time"); attrib =
+    defz("zb", Float64, D("x"); attrib =
+        _attrs("m", "bed elevation"))
+    defz("hrms", Float64, D("x"); attrib =
         _attrs("m", "RMS wave height", "sea_surface_wave_rms_height"))
-    defVar(ds, "h", Float64, ("x", "time"); attrib =
+    defz("h", Float64, D("x"); attrib =
         _attrs("m", "total water depth", "sea_water_depth"))
-    defVar(ds, "wsetup", Float64, ("x", "time"); attrib =
+    defz("wsetup", Float64, D("x"); attrib =
         _attrs("m", "wave setup"))
-    defVar(ds, "sigma", Float64, ("x", "time"); attrib =
+    defz("sigma", Float64, D("x"); attrib =
         _attrs("m", "wave standard deviation (Hrms / √8)"))
-    defVar(ds, "umean", Float64, ("x", "time"); attrib =
+    defz("umean", Float64, D("x"); attrib =
         _attrs("m s-1", "mean cross-shore velocity (undertow)", "sea_water_x_velocity"))
-    defVar(ds, "ustd", Float64, ("x", "time"); attrib =
+    defz("ustd", Float64, D("x"); attrib =
         _attrs("m s-1", "cross-shore velocity standard deviation (orbital)"))
-    defVar(ds, "vmean", Float64, ("x", "time"); attrib =
+    defz("vmean", Float64, D("x"); attrib =
         _attrs("m s-1", "mean alongshore velocity (longshore current)", "sea_water_y_velocity"))
-    defVar(ds, "qbreak", Float64, ("x", "time"); attrib =
+    defz("qbreak", Float64, D("x"); attrib =
         _attrs("1", "fraction of breaking waves"))
-    defVar(ds, "q_total", Float64, ("x", "time"); attrib =
+    defz("q_total", Float64, D("x"); attrib =
         _attrs("m2 s-1", "total cross-shore sediment transport (summed over fractions)"))
-    defVar(ds, "hrms_ig", Float64, ("x", "time"); attrib = [
-        "units"      => "m",
-        "long_name"  => "infragravity RMS wave height (IgConfig Layer 1/2); " *
-                        "zero everywhere when config.ig is nothing",
-        "_FillValue" => NaN,
-    ])
-    defVar(ds, "gw_eta", Float64, ("x", "time"); attrib = [
+    defz("gw_eta", Float64, D("x"); attrib = [
         "units"      => "m",
         "long_name"  => "beach groundwater water-table elevation above datum " *
                         "(GroundwaterConfig Boussinesq model); " *
-                        "zero everywhere when config.groundwater is nothing",
+                        "zero everywhere when groundwater_model(config.user) is nothing",
         "_FillValue" => NaN,
     ])
-    defVar(ds, "theta", Float64, ("x", "time"); attrib = [
+    defz("theta", Float64, D("x"); attrib = [
         "units"      => "1",
         "long_name"  => "volumetric surface moisture content (Van Genuchten retention curve); " *
                         "feeds aeolian transport threshold when GroundwaterConfig is active; " *
-                        "zero everywhere when config.groundwater is nothing",
-        "_FillValue" => NaN,
-    ])
-    defVar(ds, "cohesive_bed_mass", Float64, ("x", "time"); attrib = [
-        "units"      => "kg m-2",
-        "long_name"  => "cohesive (mud) bed mass per unit area " *
-                        "(CohesiveSedimentConfig Partheniades-Krone); " *
-                        "zero everywhere when config.cohesive is nothing",
-        "_FillValue" => NaN,
-    ])
-    defVar(ds, "cohesive_concentration", Float64, ("x", "time"); attrib = [
-        "units"      => "kg m-3",
-        "long_name"  => "depth-averaged suspended cohesive (mud) concentration; " *
-                        "zero everywhere when config.cohesive is nothing",
+                        "zero everywhere when groundwater_model(config.user) is nothing",
         "_FillValue" => NaN,
     ])
 
-    # --- Runup / total water level (scalar per time step) ---
-    # runup_x / runup_z locate the landward limit of the swash zone.
-    # With iover=1 this is state.jdry (the node where swash depth → 0),
-    # which is the true process-based runup position.  With iover=0 no
-    # swash march is performed and the still-water shoreline (jswl) is
-    # used as a proxy — the resulting runup_z then equals the bed
-    # elevation at the SWL crossing, a lower bound on the true runup.
-    # runup_z equals the total water level (TWL) at the swash limit
-    # because water depth is zero there by construction.
-    # overtopping_flux is the converged mean discharge per unit width
-    # at the crest node (m²/s); zero when iover=0 or no overtopping.
-    defVar(ds, "runup_x", Float64, ("time",); attrib = [
+    defz("runup_x", Float64, D(); attrib = [
         "units"     => "m",
         "long_name" => "cross-shore position of wave runup / swash limit " *
-                       "(jdry node when iover=1, jswl proxy when iover=0)",
+                       "(jdry node: landward limit of the swash zone)",
         "_FillValue" => NaN,
     ])
-    defVar(ds, "runup_z", Float64, ("time",); attrib = [
+    defz("runup_z", Float64, D(); attrib = [
         "units"     => "m",
         "long_name" => "elevation of wave runup / swash limit = total water level (TWL) " *
                        "(bed elevation at runup position; NaN before first wave step)",
         "_FillValue" => NaN,
     ])
-    defVar(ds, "overtopping_flux", Float64, ("time",); attrib = [
+    defz("overtopping_flux", Float64, D(); attrib = [
         "units"     => "m2 s-1",
         "long_name" => "mean wave overtopping discharge per unit width at crest (qotf); " *
-                       "0.0 when iover=0 or when swash does not reach the crest",
+                       "0.0 when swash does not reach the crest",
     ])
 
+    if write_runup_stats
+        defz("runup_R2p", Float64, D(); attrib = [
+            "units"     => "m",
+            "long_name" => "2% exceedance wave runup height above still water level (R2%)",
+            "_FillValue" => NaN,
+        ])
+        defz("runup_R1p", Float64, D(); attrib = [
+            "units"     => "m",
+            "long_name" => "1% exceedance wave runup height above still water level (R1%)",
+            "_FillValue" => NaN,
+        ])
+        defz("runup_R13", Float64, D(); attrib = [
+            "units"     => "m",
+            "long_name" => "significant wave runup height above still water level (R1/3)",
+            "_FillValue" => NaN,
+        ])
+        defz("twl_R2p", Float64, D(); attrib = [
+            "units"     => "m",
+            "long_name" => "total water level at 2% exceedance = SWL + R2% (elevation above datum)",
+            "_FillValue" => NaN,
+        ])
+        defz("twl_R1p", Float64, D(); attrib = [
+            "units"     => "m",
+            "long_name" => "total water level at 1% exceedance = SWL + R1% (elevation above datum)",
+            "_FillValue" => NaN,
+        ])
+        defz("twl_R13", Float64, D(); attrib = [
+            "units"     => "m",
+            "long_name" => "total water level at significant runup = SWL + R1/3 (elevation above datum)",
+            "_FillValue" => NaN,
+        ])
+        defz("runup_kappa", Float64, D(); attrib = [
+            "units"     => "1",
+            "long_name" => "shape parameter of the runup exceedance distribution " *
+                           "(1000 when the crest is below the mean runup elevation)",
+            "_FillValue" => NaN,
+        ])
+        defz("overtopping_probability", Float64, D(); attrib = [
+            "units"     => "1",
+            "long_name" => "crest overtopping probability factor (POTF); " *
+                           "0 when the swash does not reach the crest",
+            "_FillValue" => NaN,
+        ])
+    end
+
     if write_transport
-        defVar(ds, "qbx", Float64, ("x", "fraction", "time"); attrib =
+        defz("qbx", Float64, D("x", "fraction"); attrib =
             _attrs("m2 s-1", "per-fraction cross-shore bedload transport rate"))
-        defVar(ds, "qsx", Float64, ("x", "fraction", "time"); attrib =
+        defz("qsx", Float64, D("x", "fraction"); attrib =
             _attrs("m2 s-1", "per-fraction cross-shore suspended transport rate"))
     end
 
     has_mf = nf > 1
     if has_mf && write_composition
-        # bed_mass: stores the FULL (x, layer, fraction, time) — the
-        # active layer (layer=1) is the top, deeper layers are buried
-        # stratigraphy. Size: nn × nlayers × nf × nt.
-        defVar(ds, "bed_mass", Float64, ("x", "layer", "fraction", "time");
+        defz("bed_mass", Float64, D("x", "layer", "fraction");
                attrib = _attrs("kg m-2",
                                "bed mass per layer per fraction " *
                                "(layer 1 = active surface, higher indices = deeper)"))
-        defVar(ds, "d50_surface", Float64, ("x", "time"); attrib =
-            _attrs("m", "surface-layer (active) median grain diameter"))
-        defVar(ds, "d50_bulk", Float64, ("x", "time"); attrib =
-            _attrs("m", "vertically-integrated median grain diameter (all layers)"))
+        defz("d50_surface", Float64, D("x"); attrib =
+            _attrs("m", "surface-layer (active) mass-weighted mean grain diameter"))
+        defz("d50_bulk", Float64, D("x"); attrib =
+            _attrs("m", "mass-weighted mean grain diameter over all layers"))
     end
 
-    # --- thermal variables (ALT, zb_hard, surface temperature, full profile) ---
-    has_therm = config.thermal !== nothing
+    has_therm = thermal_config(config.user) !== nothing
     if has_therm
-        nz_therm = config.thermal.nz
-        dz_therm = config.thermal.dz
+        nz_therm = thermal_config(config.user).nz
+        dz_therm = thermal_config(config.user).dz
 
-        defVar(ds, "ALT", Float64, ("x", "time"); attrib =
+        defz("ALT", Float64, D("x"); attrib =
             _attrs("m", "active layer thickness (depth to permafrost)"))
-        defVar(ds, "zb_hard", Float64, ("x", "time"); attrib =
+        defz("zb_hard", Float64, D("x"); attrib =
             _attrs("m", "hardbottom / permafrost table elevation"))
-        defVar(ds, "T_surface", Float64, ("x", "time"); attrib =
+        defz("T_surface", Float64, D("x"); attrib =
             _attrs("degC", "surface temperature (top thermal cell)"))
 
         if write_T_profile
-            # Full thermal profile: T(x, thermal_depth, time) — large output,
-            # disable with write_T_profile=false for faster calibration runs.
             defDim(ds, "thermal_depth", nz_therm)
             tdv = defVar(ds, "thermal_depth", Float64, ("thermal_depth",); attrib = [
                 "units"     => "m",
@@ -278,7 +326,7 @@ function open_netcdf(path::AbstractString, config::CshoreConfig, state::CshoreSt
             ])
             tdv[:] = collect(Float64, range(dz_therm / 2, step=dz_therm, length=nz_therm))
 
-            defVar(ds, "T_profile", Float64, ("x", "thermal_depth", "time"); attrib =
+            defz("T_profile", Float64, D("x", "thermal_depth"); attrib =
                 _attrs("degC", "subsurface temperature profile (cell-centered, " *
                        "depth below local bed surface)"))
         end
@@ -288,10 +336,6 @@ function open_netcdf(path::AbstractString, config::CshoreConfig, state::CshoreSt
         ds.attrib["thermal_depth_m"] = nz_therm * dz_therm
     end
 
-    # --- Provenance variables ---
-    # Written only when ProvenanceConfig is provided.  Dimensions: (x, fraction,
-    # source, time).  The "source" dimension records one slot per named source.
-    # Only the surface layer (layer 1) is tracked.
     has_prov = provenance !== nothing && prov_state !== nothing
     if has_prov
         ns = provenance.n_sources
@@ -302,8 +346,8 @@ function open_netcdf(path::AbstractString, config::CshoreConfig, state::CshoreSt
         for s in 1:ns
             srcv[s] = provenance.source_labels[s]
         end
-        defVar(ds, "bed_mass_source", Float64,
-               ("x", "fraction", "source", "time");
+        defz("bed_mass_source", Float64,
+               D("x", "fraction", "source");
                attrib = _attrs("kg m-2",
                                "surface-layer bed mass by source region " *
                                "(layer 1 only; sum over source = bed_mass[:,1,:,it])"))
@@ -314,15 +358,14 @@ function open_netcdf(path::AbstractString, config::CshoreConfig, state::CshoreSt
     return NetcdfWriter(ds, 0, -Inf, Float64(output_interval_s),
                         has_mf, has_therm,
                         write_composition, write_T_profile, write_transport,
-                        has_prov)
+                        write_runup_stats, has_prov, nl, config.user.hydro.transmission,
+                        LineOutput(nn, nf))
 end
 
 """
     maybe_write_step!(writer, state, t)
 
-Write a slice only if the interval since the last write is ≥
-`writer.output_interval_s`. When `output_interval_s == 0` this is
-equivalent to `write_step!`.
+Write a slice if at least `writer.output_interval_s` has passed since the last one.
 """
 function maybe_write_step!(w::NetcdfWriter, state::CshoreState, t::Float64;
                            prov_state::Union{ProvenanceState,Nothing}=nothing)
@@ -335,11 +378,7 @@ end
 """
     write_step!(writer, state, t)
 
-Unconditionally append one time slice at simulation time `t`. Increments
-`writer.it` and writes every registered variable for that slice.
-
-Called once at `t = 0` for the initial state, then at the end of each BC
-window (if `output_interval_s == 0`) or at the configured interval.
+Append one time slice at simulation time `t` (s).
 """
 function write_step!(w::NetcdfWriter, state::CshoreState, t::Float64;
                      prov_state::Union{ProvenanceState,Nothing}=nothing)
@@ -347,82 +386,75 @@ function write_step!(w::NetcdfWriter, state::CshoreState, t::Float64;
     it = w.it
     nn = Int(w.ds.dim["x"])
 
-    w.ds["time"][it]       = t
-    w.ds["zb"][:, it]      = view(state.zb,      1:nn, 1)
-    w.ds["hrms"][:, it]    = view(state.hrms,    1:nn)
-    w.ds["h"][:, it]       = view(state.h,       1:nn)
-    w.ds["wsetup"][:, it]  = view(state.wsetup,  1:nn)
-    w.ds["sigma"][:, it]   = view(state.sigma,   1:nn)
-    w.ds["umean"][:, it]   = view(state.umean,   1:nn)
-    w.ds["ustd"][:, it]    = view(state.ustd,    1:nn)
-    w.ds["vmean"][:, it]   = view(state.vmean,   1:nn)
-    w.ds["qbreak"][:, it]  = view(state.qbreak,  1:nn)
-    w.ds["q_total"][:, it]  = view(state.q_total, 1:nn)
-    w.ds["hrms_ig"][:, it]                = view(state.hrms_ig,                1:nn)
-    w.ds["gw_eta"][:, it]                 = view(state.gw_eta,                  1:nn, 1)
-    w.ds["theta"][:, it]                  = view(state.theta,                    1:nn, 1)
-    w.ds["cohesive_bed_mass"][:, it]      = view(state.cohesive_bed_mass,       1:nn)
-    w.ds["cohesive_concentration"][:, it] = view(state.cohesive_concentration,  1:nn)
-
-    # Runup / TWL: prefer jdry (swash limit, iover=1), fall back to jswl
-    # (still-water shoreline proxy, iover=0).  Both are 0 at t=0 before
-    # the first wave solve, in which case we write NaN.
-    let j_run = state.jdry > 0 ? state.jdry :
-                (!isempty(state.jswl) && state.jswl[1] > 0 ? state.jswl[1] : 0)
-        if j_run > 0 && j_run <= nn
-            w.ds["runup_x"][it] = state.xb[j_run]
-            w.ds["runup_z"][it] = state.zb[j_run, 1]
-        else
-            w.ds["runup_x"][it] = NaN
-            w.ds["runup_z"][it] = NaN
+    w.ds["time"][it] = t
+    for l in 1:w.nl
+        o = w.nl == 1 ? _line_output!(w.buf, state, 1, w.transmission) : state.line_out[l]
+        jm = min(state.jmax[l], nn)
+        _put!(w, "zb", l, it, _pad(view(state.zb, :, l), jm, nn))
+        for (c, name) in enumerate(_LINE_NODE_VARS)
+            _put!(w, name, l, it, view(o.v, :, c))
         end
-    end
-    w.ds["overtopping_flux"][it] = state.qotf
+        _put!(w, "gw_eta", l, it, _pad(view(state.gw_eta, :, l), jm, nn))
+        _put!(w, "theta", l, it, _pad(view(state.theta, :, l), jm, nn))
+        _put!(w, "runup_x", l, it, o.s[1])
+        _put!(w, "runup_z", l, it, o.s[2])
+        _put!(w, "overtopping_flux", l, it, o.s[3])
 
-    if w.write_transport
-        w.ds["qbx"][:, :, it] = view(state.qbx, 1:nn, :)
-        w.ds["qsx"][:, :, it] = view(state.qsx, 1:nn, :)
-    end
+        if w.write_runup_stats
+            swl_r = o.s[9]
+            _put!(w, "runup_R2p", l, it, max(o.s[4] - swl_r, 0.0))
+            _put!(w, "runup_R1p", l, it, max(o.s[5] - swl_r, 0.0))
+            _put!(w, "runup_R13", l, it, max(o.s[6] - swl_r, 0.0))
+            _put!(w, "twl_R2p", l, it, o.s[4])
+            _put!(w, "twl_R1p", l, it, o.s[5])
+            _put!(w, "twl_R13", l, it, o.s[6])
+            _put!(w, "runup_kappa", l, it, o.s[7])
+            _put!(w, "overtopping_probability", l, it, o.s[8])
+        end
 
-    if w.has_multifraction && w.write_composition
-        # Write the FULL (x, layer, fraction) slab
-        nf = size(state.bed_mass, 3)
-        nlayers = size(state.bed_mass, 2)
-        w.ds["bed_mass"][:, :, :, it] = view(state.bed_mass, 1:nn, :, :)
+        if w.write_transport
+            _put!(w, "qbx", l, it, o.qbx)
+            _put!(w, "qsx", l, it, o.qsx)
+        end
 
-        # d50_surface: mass-weighted mean of fraction grain sizes over LAYER 1
-        # d50_bulk:    mass-weighted mean over ALL layers
-        grain_sizes = w.ds["fraction"][:]
-        d50_surf = Vector{Float64}(undef, nn)
-        d50_bulk = Vector{Float64}(undef, nn)
-        @inbounds for j in 1:nn
-            ts = 0.0; ws = 0.0
-            tb = 0.0; wb = 0.0
-            for k in 1:nf
-                m_surf = max(0.0, state.bed_mass[j, 1, k])  # defensive clamp
-                ts += m_surf
-                ws += m_surf * grain_sizes[k]
-                for ilay in 1:nlayers
-                    m_l = max(0.0, state.bed_mass[j, ilay, k])
-                    tb += m_l
-                    wb += m_l * grain_sizes[k]
+        if w.has_multifraction && w.write_composition
+            bm = w.nl == 1 ? state.bed_mass : state.line_bed_mass[l]
+            nf = size(bm, 3)
+            nlayers = size(bm, 2)
+            _put!(w, "bed_mass", l, it, _pad(bm, jm, nn))
+
+            grain_sizes = w.ds["fraction"][:]
+            d50_surf = fill(NaN, nn)
+            d50_bulk = fill(NaN, nn)
+            @inbounds for j in 1:jm
+                ts = 0.0; ws = 0.0
+                tb = 0.0; wb = 0.0
+                for k in 1:nf
+                    m_surf = max(0.0, bm[j, 1, k])
+                    ts += m_surf
+                    ws += m_surf * grain_sizes[k]
+                    for ilay in 1:nlayers
+                        m_l = max(0.0, bm[j, ilay, k])
+                        tb += m_l
+                        wb += m_l * grain_sizes[k]
+                    end
                 end
+                d50_surf[j] = ts > 0 ? ws / ts : grain_sizes[1]
+                d50_bulk[j] = tb > 0 ? wb / tb : grain_sizes[1]
             end
-            d50_surf[j] = ts > 0 ? ws / ts : grain_sizes[1]
-            d50_bulk[j] = tb > 0 ? wb / tb : grain_sizes[1]
+            _put!(w, "d50_surface", l, it, d50_surf)
+            _put!(w, "d50_bulk", l, it, d50_bulk)
         end
-        w.ds["d50_surface"][:, it] = d50_surf
-        w.ds["d50_bulk"][:, it]    = d50_bulk
+        w.has_thermal && state.thermal !== nothing &&
+            _put!(w, "zb_hard", l, it, _pad(view(state.zb_hard, :, l), jm, nn))
     end
 
-    # Thermal fields: ALT, zb_hard, surface temperature (always); full profile optional
     if w.has_thermal && state.thermal !== nothing
         thstate = state.thermal
         w.ds["ALT"][:, it]     = view(thstate.ALT, 1:nn)
-        w.ds["zb_hard"][:, it] = view(state.zb_hard, 1:nn, 1)
         T_surf = Vector{Float64}(undef, nn)
         @inbounds for j in 1:nn
-            T_surf[j] = thstate.T[1, j]  # T is (nz, nn)
+            T_surf[j] = thstate.T[1, j]
         end
         w.ds["T_surface"][:, it] = T_surf
         if w.write_T_profile
@@ -431,11 +463,7 @@ function write_step!(w::NetcdfWriter, state::CshoreState, t::Float64;
         end
     end
 
-    # Provenance: bed_mass_source(x, fraction, source, time)
     if w.has_provenance && prov_state !== nothing
-        nf_prov = size(prov_state.bed_mass_src, 2)
-        ns_prov = size(prov_state.bed_mass_src, 3)
-        # Write the (nn, nf, ns) slab for the current time slice
         w.ds["bed_mass_source"][:, :, :, it] =
             view(prov_state.bed_mass_src, 1:nn, :, :)
     end
@@ -445,6 +473,24 @@ function write_step!(w::NetcdfWriter, state::CshoreState, t::Float64;
     return nothing
 end
 
+function _put!(w::NetcdfWriter, name::String, l::Int, it::Int, data)
+    v = w.ds[name]
+    if w.nl > 1
+        v[ntuple(_ -> Colon(), ndims(v) - 2)..., l, it] = data
+    else
+        v[ntuple(_ -> Colon(), ndims(v) - 1)..., it] = data
+    end
+    return nothing
+end
+
+function _pad(a::AbstractArray, jm::Int, nn::Int)
+    rest = ntuple(_ -> Colon(), ndims(a) - 1)
+    jm >= nn && return view(a, 1:nn, rest...)
+    out = fill(NaN, nn, size(a)[2:end]...)
+    out[1:jm, rest...] = view(a, 1:jm, rest...)
+    return out
+end
+
 """
     close_netcdf!(writer)
 
@@ -452,5 +498,44 @@ Close the underlying NCDataset. Safe to call more than once.
 """
 function close_netcdf!(w::NetcdfWriter)
     close(w.ds)
+    return nothing
+end
+
+function _provenance_attribs!(ds, config)
+    try
+        root = pkgdir(@__MODULE__)
+        g(args...) = strip(read(pipeline(`git -C $root $args`; stderr = devnull), String))
+        sha   = g("rev-parse", "--short", "HEAD")
+        br    = g("rev-parse", "--abbrev-ref", "HEAD")
+        dirty = !isempty(g("status", "--porcelain"))
+        ds.attrib["model_git_sha"]    = sha * (dirty ? "-dirty" : "")
+        ds.attrib["model_git_branch"] = br
+    catch
+    end
+    io = IOBuffer()
+    try
+        _dump_cfg!(io, config, "")
+        ds.attrib["model_config"] = String(take!(io))
+    catch
+    end
+    return nothing
+end
+
+function _dump_cfg!(io::IOBuffer, obj, prefix::String)
+    for f in fieldnames(typeof(obj))
+        v = getfield(obj, f)
+        name = isempty(prefix) ? String(f) : string(prefix, ".", f)
+        if v === nothing
+            println(io, name, " = nothing")
+        elseif v isa Union{Number,Bool,Symbol,AbstractString}
+            println(io, name, " = ", v)
+        elseif v isa AbstractVector && eltype(v) <: Number && length(v) <= 12
+            println(io, name, " = ", v)
+        elseif v isa AbstractArray
+            println(io, name, " = <", eltype(v), " ", join(size(v), "x"), ">")
+        elseif isstructtype(typeof(v)) && !(v isa Function)
+            _dump_cfg!(io, v, name)
+        end
+    end
     return nothing
 end

@@ -1,95 +1,49 @@
-#==============================================================================
-03_longshore_current.jl — Longuet-Higgins (1970) longshore current.
-
-Validates the longshore momentum closure by comparing CSHORE.jl's `vmean`
-to Longuet-Higgins' analytical solution for wave-driven longshore current
-on a planar beach with oblique wave incidence.
-
-PHYSICS:
-  Longuet-Higgins 1970 showed that, neglecting lateral mixing, the steady
-  longshore current at the breaker line is:
-
-      V_max ≈ (5π/16) · tan(θ_b) · √(g·h_b)      (no mixing)
-
-  where θ_b is the wave angle and h_b the depth at breaking. Lateral mixing
-  smooths the profile but the peak V occurs near the break point.
-
-  CSHORE uses a simpler, integrated closure via longshore_vstgby() that
-  captures the same qualitative behaviour — peak V at the break, decay
-  offshore and onshore.
-
-SETUP:
-  - Planar beach (slope 1:50)
-  - Oblique waves: H=1.0 m, T=8 s, θ₀=20°
-  - Breaking-induced Sxy gradient drives V in the surf zone
-  - No wind, no tide, no roller (clean test)
-
-EXPECTED:
-  - V peaks near the breaker line
-  - Peak magnitude O(0.5-1.0) m/s (consistent with Longuet-Higgins)
-  - V decays to zero offshore and at the shoreline
-==============================================================================#
-
-import Pkg; Pkg.activate(joinpath(@__DIR__, "..", "..", ".."), io=devnull)
+import Pkg; Pkg.activate(joinpath(@__DIR__, "..", ".."), io=devnull)
 using CSHORE, Printf
-using CSHORE: build_config, OptionFlags, make_sediment, MultifractionConfig,
+using CSHORE: MultifractionConfig,
               initialize_state, apply_initial_bathymetry!,
               compute_derived_constants!, compute_bed_slope!, step_bc_window!
-const CM = CSHORE.CairoMakie
+import CairoMakie
+const CM = CairoMakie
 
 const GRAV = 9.81
 const OUTDIR = joinpath(@__DIR__, "..", "output")
 mkpath(OUTDIR)
 
-# --- Setup: planar beach ---
 DX = 1.0
 x = collect(0.0:DX:400.0)
 slope = 1.0 / 50.0
 z0 = [-5.0 + slope * xi for xi in x]
 
-Hrms0 = 1.0 / sqrt(2.0)   # so that Hm0 = Hrms·√2 = 1.0 m
+Hrms0 = 1.0 / sqrt(2.0)
 Tp = 8.0
 swl = 0.0
 theta0_deg = 20.0
 
+FB = 0.003
 ntimes = 5
 timebc = collect(range(0.0, 3600.0; length = ntimes))
 
-cfg = build_config(
-    dx = DX, bathymetry_x = x, bathymetry_z = copy(z0),
-    friction = 0.003,
-    timebc = timebc,
-    tpbc = fill(Tp, ntimes),
-    hrmsbc = fill(Hrms0, ntimes),
-    swlbc = fill(swl, ntimes),
-    wangbc = fill(theta0_deg, ntimes),
-    options = OptionFlags(iprofl = 0, iangle = 1),
-    sediment = make_sediment(d50 = 0.3e-3),
-    multifraction = MultifractionConfig(
-        grain_sizes = [0.3e-3], nlayers = 1,
-        layer_thickness = 0.1, porosity = 0.4,
-        initial_fractions = [1.0]),
-)
+cfg = configure(
+    initial = InitialConditions(x = x, z = copy(z0), dx = DX),
+    forcing = Forcing(time = timebc, hrms = fill(Hrms0, ntimes), tp = fill(Tp, ntimes), swl = fill(swl, ntimes), wang = fill(theta0_deg, ntimes)),
+    bed     = Bed(friction = FB),
+    hydro   = Hydrodynamics(angle = true), mode = :extended)
 
 state = initialize_state(cfg)
-apply_initial_bathymetry!(state, cfg)
-compute_derived_constants!(state, cfg)
-for l in 1:cfg.options.iline; compute_bed_slope!(state, cfg, l); end
+for l in 1:cfg.grid.nl; compute_bed_slope!(state, cfg, l); end
 step_bc_window!(state, cfg, 1)
 jmax = state.jmax[1]
 
-# --- Longuet-Higgins analytical peak ---
-# Locate the breaker node: first node where qbreak exceeds a small threshold
 jb = findfirst(q -> q > 0.2, state.qbreak[1:jmax])
 if jb === nothing
     error("No breaking detected; increase Hrms0 or check setup")
 end
 h_b = state.h[jb]
 theta_b = asin(state.stheta[jb])
-# Longuet-Higgins no-mixing peak
-V_LH = (5π / 16) * tan(theta_b) * sqrt(GRAV * h_b)
+u_m = sqrt(2.0) * state.hrms[jb] / (2h_b) * sqrt(GRAV * h_b)
+V_LH = (5π / 16) * (slope / (FB / 2)) * u_m * sin(theta_b)
 
-# Model peak longshore current
 vmean = state.vmean[1:jmax]
 V_max_model = maximum(abs, vmean)
 j_peak = argmax(abs.(vmean))
@@ -104,13 +58,9 @@ j_peak = argmax(abs.(vmean))
         V_max_model, state.xb[j_peak])
 @printf("Ratio model/LH:       %.2f\n", V_max_model / V_LH)
 
-# Sanity check: CSHORE should be in the same order of magnitude as LH.
-# With lateral mixing (always present implicitly), the real peak is usually
-# 50-100% of V_LH.
 ratio_ok = 0.3 < V_max_model / V_LH < 1.5
 @printf("Order-of-magnitude check: %s\n", ratio_ok ? "PASS ✓" : "FAIL ✗")
 
-# --- Plot ---
 fig = CM.Figure(size = (1100, 900), backgroundcolor = :white)
 
 ax1 = CM.Axis(fig[1, 1]; ylabel = "Hrms (m)",

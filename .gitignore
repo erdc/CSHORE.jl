@@ -1,0 +1,42 @@
+# IDE / editor
+.idea/
+.vscode/
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Julia
+Manifest.toml
+LocalPreferences.toml
+.CondaPkg/
+
+# Local agent / tool caches
+.claude/
+
+# Run outputs
+runs/
+/*.nc
+quickrun_*/
+*_quickrun_*/
+
+# Example and benchmark outputs
+examples/julia/cases/
+examples/python/cases/
+examples/matlab/cases/
+examples/julia/figures/
+examples/python/figures/
+examples/matlab/figures/
+examples/benchmarks/output/
+examples/benchmarks/cache/
+examples/benchmarks/field/
+
+# Local-only folders and files
+bin/
+compile/
+docs/
+gui/
+local_debug/
+log/
+/matlab/
+DEVELOPMENT_NOTES.md

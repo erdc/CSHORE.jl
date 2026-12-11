@@ -1,22 +1,10 @@
 # Developed by N. Cohn, US Army Engineer Research and Development Center —
 # Coastal and Hydraulics Laboratory (2026).
 
-#==============================================================================
-presets.jl — High-level helpers for common CSHORE setups.
-
-Reduces the typical 30+ lines of build_config boilerplate to 3-5 lines.
-Provides profile builders, sediment presets, vegetation/structure presets,
-wave forcing builders, and a single-function `quick_run` entry point.
-==============================================================================#
-
-# ============================================================================
-# Profile builders — return (x::Vector, z::Vector)
-# ============================================================================
-
 """
     planar_beach(; offshore_depth=6.0, slope=0.02, dx=1.0) -> (x, z)
 
-Simple planar beach from `-offshore_depth` to `0` at the given slope.
+Planar beach from `-offshore_depth` to 0 at `slope`.
 """
 function planar_beach(; offshore_depth::Float64=6.0, slope::Float64=0.02, dx::Float64=1.0)
     x_end = offshore_depth / slope
@@ -28,11 +16,7 @@ end
 """
     beach_dune_profile(; kwargs...) -> (x, z)
 
-Beach + dune profile with offshore shelf, beach face, dune crest, and upland.
-
-Returns `(x, z)` vectors ready for `build_config(bathymetry_x=x, bathymetry_z=z)`.
-
-# Keywords
+Beach and dune profile.
 - `offshore_depth=8.0`: depth at seaward boundary (m, positive down)
 - `offshore_dist=600.0`: distance to seaward boundary (m)
 - `beach_slope=0.04`: beach face slope
@@ -61,19 +45,15 @@ function beach_dune_profile(;
     x_pts = Float64[0.0, offshore_dist]
     z_pts = Float64[-offshore_depth, 0.0]
 
-    # Beach face
     x_beach_end = offshore_dist + beach_width
     push!(x_pts, x_beach_end); push!(z_pts, beach_toe_z)
 
-    # Dune crest
     x_crest = x_beach_end + dune_width / 2
     push!(x_pts, x_crest); push!(z_pts, crest_z)
 
-    # Dune back slope → upland
     x_dune_end = x_beach_end + dune_width
     push!(x_pts, x_dune_end); push!(z_pts, up_z)
 
-    # Upland
     x_end = x_dune_end + upland_width
     push!(x_pts, x_end); push!(z_pts, up_z)
 
@@ -85,15 +65,13 @@ end
 """
     arctic_bluff_profile(; kwargs...) -> (x, z)
 
-Arctic permafrost bluff with offshore shelf, beach, steep bluff face, and upland tundra.
-
-# Keywords
+Permafrost bluff profile: shelf, beach, bluff face, upland.
 - `offshore_depth=10.0`: depth at seaward boundary (m)
 - `shelf_slope=0.01`: offshore shelf slope
 - `beach_slope=0.04`: beach face slope
 - `beach_width=25.0`: beach face width (m)
 - `bluff_height=5.0`: bluff height above beach (m)
-- `bluff_slope=0.25`: bluff face slope (~14°)
+- `bluff_slope=0.25`: bluff face slope
 - `upland_width=100.0`: flat upland behind bluff (m)
 - `dx=1.0`: grid spacing (m)
 """

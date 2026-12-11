@@ -1,18 +1,12 @@
 # Developed by N. Cohn, US Army Engineer Research and Development Center —
 # Coastal and Hydraulics Laboratory (2026).
 
-# ThermalState struct definition only. Pulled out of thermal.jl so it can be
-# included before state.jl, which lets CshoreState.thermal use the concrete
-# Union{Nothing,ThermalState} type instead of Any. Methods that operate on
-# ThermalState stay in thermal.jl.
-
 """
     ThermalState
 
-Mutable runtime state for the thermal submodel. One `(nz, n_rep)`
-temperature array, one `(nz, n_rep)` ice-fraction array (1=frozen, 0=thawed),
-and the per-shore-node active-layer thickness vector `ALT`. `x_rep` holds
-the representative stations' x-coordinates.
+Thermal submodel state: temperature `T` and ice fraction `ice_frac` (1 = frozen), one column
+per node; active-layer thickness `ALT` (m); `deposit` (m) = unfrozen deposited sediment, part of `ALT`;
+`zb_hard_init` = the floor without the thermal model (the hard bottom, lowered by clay erosion).
 """
 mutable struct ThermalState
     T::Matrix{Float64}
@@ -25,5 +19,5 @@ mutable struct ThermalState
     snow_depth::Vector{Float64}
     R_sod_base::Vector{Float64}
     zb_hard_init::Vector{Float64}
-    zb_hard_scour_floor::Vector{Float64}
+    deposit::Vector{Float64}
 end

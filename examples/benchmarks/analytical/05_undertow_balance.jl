@@ -1,47 +1,15 @@
-#==============================================================================
-05_undertow_balance.jl — Mean flow mass balance (undertow).
-
-In a closed 1D flume (no net alongshore flow, no overtopping), the
-time-averaged cross-shore volume flux must be zero when integrated from
-the seaward boundary to the shoreline. The Stokes drift (wave-induced
-onshore mass flux above trough) must be balanced by a return flow
-(undertow) below trough level.
-
-PHYSICS:
-  Mass conservation (depth-averaged):
-      Q_total = ∫_{-h}^{η} u(z) dz = Q_stokes + Q_return ≈ 0
-
-  CSHORE captures this through `umean[j]` which includes the depth-averaged
-  return flow. The Stokes-drift mass flux per unit width is:
-      q_stokes ≈ (1/8) g · Hrms² / c
-
-  The resulting undertow velocity should be:
-      U_mean ≈ -q_stokes / h = -(1/8) g Hrms² / (c · h)
-
-SETUP:
-  - Steady waves on a planar slope
-  - No overtopping (IOVER=0) so total depth-averaged Q_total = 0
-  - Fixed bed (IPROFL=0) — just checking the hydrodynamic closure
-
-EXPECTED:
-  - |umean| increases toward the shoreline where h decreases
-  - CSHORE's undertow within factor of ~2 of the analytical q_stokes/h
-    (exact match not expected because CSHORE uses a different depth
-     partitioning based on setup gradient, not Stokes drift directly)
-==============================================================================#
-
-import Pkg; Pkg.activate(joinpath(@__DIR__, "..", "..", ".."), io=devnull)
+import Pkg; Pkg.activate(joinpath(@__DIR__, "..", ".."), io=devnull)
 using CSHORE, Printf
-using CSHORE: build_config, OptionFlags, make_sediment, MultifractionConfig,
+using CSHORE: MultifractionConfig,
               initialize_state, apply_initial_bathymetry!,
               compute_derived_constants!, compute_bed_slope!, step_bc_window!
-const CM = CSHORE.CairoMakie
+import CairoMakie
+const CM = CairoMakie
 
 const GRAV = 9.81
 const OUTDIR = joinpath(@__DIR__, "..", "output")
 mkpath(OUTDIR)
 
-# --- Setup ---
 DX = 1.0
 x = collect(0.0:DX:400.0)
 slope = 1.0 / 50.0
@@ -54,33 +22,16 @@ swl = 0.0
 ntimes = 5
 timebc = collect(range(0.0, 3600.0; length = ntimes))
 
-cfg = build_config(
-    dx = DX, bathymetry_x = x, bathymetry_z = copy(z0),
-    friction = 0.003,
-    timebc = timebc,
-    tpbc = fill(Tp, ntimes),
-    hrmsbc = fill(Hrms0, ntimes),
-    swlbc = fill(swl, ntimes),
-    options = OptionFlags(iprofl = 0),
-    sediment = make_sediment(d50 = 0.3e-3),
-    multifraction = MultifractionConfig(
-        grain_sizes = [0.3e-3], nlayers = 1,
-        layer_thickness = 0.1, porosity = 0.4,
-        initial_fractions = [1.0]),
-)
+cfg = configure(
+    initial = InitialConditions(x = x, z = copy(z0), dx = DX),
+    forcing = Forcing(time = timebc, hrms = fill(Hrms0, ntimes), tp = fill(Tp, ntimes), swl = fill(swl, ntimes)),
+    bed     = Bed(friction = 0.003), mode = :extended)
 
 state = initialize_state(cfg)
-apply_initial_bathymetry!(state, cfg)
-compute_derived_constants!(state, cfg)
-for l in 1:cfg.options.iline; compute_bed_slope!(state, cfg, l); end
+for l in 1:cfg.grid.nl; compute_bed_slope!(state, cfg, l); end
 step_bc_window!(state, cfg, 1)
 jmax = state.jmax[1]
 
-# --- Analytical Stokes drift & expected undertow ---
-# Stokes drift volume flux per unit width (2nd-order Airy):
-#   q_stokes ≈ (1/8) g Hrms² / c    (for shallow-water approx where
-#   Hm0 ~ √2 Hrms). In fact depth-integrated Stokes mass flux is
-#   E/(ρc) = (1/8) g Hrms² / c.
 q_stokes = zeros(jmax)
 umean_analytical = zeros(jmax)
 for j in 1:jmax
@@ -95,7 +46,6 @@ end
 umean_model = state.umean[1:jmax]
 good = (state.hrms[1:jmax] .> 1e-3) .& (state.h[1:jmax] .> 0.2)
 
-# Compute ratio where analytical is non-zero
 ratios = Float64[]
 for j in 1:jmax
     if good[j] && abs(umean_analytical[j]) > 0.01
@@ -105,7 +55,6 @@ end
 mean_ratio = isempty(ratios) ? NaN : sum(ratios) / length(ratios)
 median_ratio = isempty(ratios) ? NaN : sort(ratios)[length(ratios)÷2+1]
 
-# Sign check: undertow should be negative (seaward)
 max_umean = maximum(umean_model[good])
 min_umean = minimum(umean_model[good])
 
@@ -118,13 +67,11 @@ min_umean = minimum(umean_model[good])
 @printf("Analytical umean peak:     %+.3f m/s\n", minimum(umean_analytical[good]))
 @printf("Ratio model/analytical:    mean=%.2f  median=%.2f\n",
         mean_ratio, median_ratio)
-# Sanity: undertow sign must be negative in the breaking zone
 sign_ok = min_umean < 0.0
 ratio_ok = !isnan(median_ratio) && 0.3 < median_ratio < 3.0
 @printf("Sign check (undertow<0):   %s\n", sign_ok ? "PASS ✓" : "FAIL ✗")
 @printf("Magnitude (factor of 3):   %s\n", ratio_ok ? "PASS ✓" : "FAIL ✗")
 
-# --- Plot ---
 fig = CM.Figure(size = (1100, 900), backgroundcolor = :white)
 
 ax1 = CM.Axis(fig[1, 1]; ylabel = "Hrms (m)",

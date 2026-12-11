@@ -1,0 +1,37 @@
+allow_unbounded = true
+
+[options]
+iprofl  = 0
+ilab    = 1
+iangle  = 0
+iroll   = 0
+iwcint  = 0
+ismooth = 1
+
+[grid]
+dx = 1.0
+
+[bathymetry]
+file = "agate_oct_bathy.csv"
+
+[breaking]
+gamma = 0.5
+
+[sediment]
+d50      = 0.0003
+sg       = 2.65
+porosity = 0.4
+shield   = 0.05
+effb     = 0.005
+efff     = 0.01
+slp      = 0.2
+slpot    = 0.1
+tanphi   = 0.63
+blp      = 0.002
+
+[multifraction]
+grain_sizes = [0.0003]
+
+[boundary]
+bc_file = "agate_oct_waves.csv"
+t_end   = 0.0

@@ -1,48 +1,39 @@
 # Developed by N. Cohn, US Army Engineer Research and Development Center —
 # Coastal and Hydraulics Laboratory (2026).
 
-#==============================================================================
-transport.jl — Sediment transport.
-==============================================================================#
-
 abstract type TransportMethod end
 
 """
     OriginalCshoreTransport
 
-The FORTRAN SEDTRA formula: `QBX = bld·pb·gslope·ustd³`, with erfc-based
-probabilities that depend on grain size only through the initiation
-parameter `rb_k = √(gsd50s_k/fb2)/ustd`. This saturates to `pb ≈ 1` in
-the surf zone, so it has essentially no grain-size discrimination when
-forcing is strong
+cshore.f SEDTRA: `QBX = bld·pb·gslope·ustd³` with erfc-based probabilities.
 """
 struct OriginalCshoreTransport <: TransportMethod end
 
 """
     SvrTransport
 
-Soulsby-Van Rijn (1997) combined bedload + suspended load formula.
-Valid for all grain sizes from silt to gravel. Uses depth-averaged
-velocity and wave orbital velocity to compute total transport
+Soulsby-Van Rijn (1997) bedload + suspended load formula.
 """
 struct SvrTransport <: TransportMethod end
 
 """
-    SizeAdaptiveTransport(; gravel_threshold=2.0e-3)
+    SizeAdaptiveTransport(gravel_threshold = GRAVEL_D)
 
-Per-fraction adaptive formula: uses the original CSHORE formula for
-sand-sized fractions (d < threshold) and Meyer-Peter-Müller (1948)
-for gravel/cobble fractions (d ≥ threshold). MPM produces bedload
-only — gravel does not suspend.
-
-Default threshold: 2 mm (Wentworth sand-gravel boundary).
+Original CSHORE formula for d < threshold (Soulsby-van Rijn under
+`v_transport`); cshore.f's stone/gravel branch (`_stone_ucb`; Kobayashi et al.
+2010, Hicks 2010) for d ≥ threshold (default 2 mm).
 """
 struct SizeAdaptiveTransport <: TransportMethod
     gravel_threshold::Float64
 end
-SizeAdaptiveTransport() = SizeAdaptiveTransport(2.0e-3)
+SizeAdaptiveTransport() = SizeAdaptiveTransport(GRAVEL_D)
 
-# Select transport method from config symbol
+_kobayashi_gravel(config::CshoreConfig) = config.user.bed.transport.formula === :size_adaptive
+
+"""Watanabe (2008) parametric formula (ised=0) — not yet implemented."""
+struct WatanabeTransport <: TransportMethod end
+
 function _select_transport(formula::Symbol)
     if formula == :original
         return OriginalCshoreTransport()
@@ -58,8 +49,8 @@ end
 default_transport(nf::Int) = OriginalCshoreTransport()
 
 @inline function _extrapo_ramp!(F::AbstractMatrix{Float64},
-    j_start::Int, j_end::Int,
-    n_extrap::Int, nf::Int)
+                                 j_start::Int, j_end::Int,
+                                 n_extrap::Int, nf::Int)
     j_start < j_end || return
     j_ramp_end = min(j_start + n_extrap, j_end)
     n_ramp = j_ramp_end - j_start
@@ -67,113 +58,222 @@ default_transport(nf::Int) = OriginalCshoreTransport()
         y = F[j_start, k]
         dely = y / (n_extrap + 1)
         for j in 1:n_ramp
-            F[j_start+j, k] = y - dely * j
+            F[j_start + j, k] = y - dely * j
         end
-        for j in (j_ramp_end+1):j_end
+        for j in (j_ramp_end + 1):j_end
             F[j, k] = 0.0
         end
     end
     return
 end
 
-# ---------------------------------------------------------------------------
-# Per-class pickup weighting w_k. The chosen scheme defines the mass
-# reservoir that drives surface availability for each grain-size class.
-# Selected by config.multifraction.pickup_weighting (see config.jl docstring).
-# ---------------------------------------------------------------------------
-@inline function _pickup_weight(state::CshoreState, config::CshoreConfig,
-                                 j::Int, k::Int)
-    mf = config.multifraction
-    scheme = mf.pickup_weighting
-    if scheme === :active_frac
-        return state.active_frac[j, k]
-    elseif scheme === :top_layer
-        # Top stratigraphic layer mass fraction. Falls back to initial_fractions
-        # when the top layer has been fully depleted.
-        nf = size(state.bed_mass, 3)
-        s = 0.0
-        @inbounds for kk in 1:nf
-            s += state.bed_mass[j, 1, kk]
-        end
-        if s ≤ 0.0
-            return mf.initial_fractions[k]
-        end
-        return state.bed_mass[j, 1, k] / s
-    elseif scheme === :full_bed
-        # Full vertical inventory mass fraction at this node.
-        nf       = size(state.bed_mass, 3)
-        nlayers  = size(state.bed_mass, 2)
-        s_k      = 0.0
-        s_total  = 0.0
-        @inbounds for il in 1:nlayers, kk in 1:nf
-            v = state.bed_mass[j, il, kk]
-            s_total += v
-            if kk == k
-                s_k += v
-            end
-        end
-        if s_total ≤ 0.0
-            return mf.initial_fractions[k]
-        end
-        return s_k / s_total
-    else
-        # Validated upstream; default fall-through preserves current behavior.
-        return state.active_frac[j, k]
-    end
+"""
+    _porous_gravel_ucb(config, d) -> Float64
+
+Critical velocity √((s-1)·g·d·CSTABN) of cshore.f's stone/gravel transport on
+a porous movable bed (IPERM=1, finite `PorousInput.cstabn`). NaN otherwise.
+"""
+@inline function _porous_gravel_ucb(config::CshoreConfig, d::Float64)
+    st = config.user.structures
+    (st === nothing || st.porous === nothing) && return NaN
+    c = st.porous.cstabn
+    isfinite(c) || return NaN
+    return sqrt((sediment(config.user).sg - 1.0) * GRAV * d * c)
 end
 
 """
-    sedtra!(state, config, l; method=OriginalCshoreTransport())
+    _stone_ucb(config, d) -> Float64
 
-Compute per-fraction sediment transport rates along line `l`, restricted to
-the normally-incident wet-zone branch.
+Critical velocity of class `d` in cshore.f's stone/gravel branch (RB =
+GSD50S/USTD, BQ = BLD): every class on a porous movable bed
+(`_porous_gravel_ucb`), else the gravel classes (d ≥ `GRAVEL_D`) of
+`formula = :size_adaptive` with Nc = `GRAVEL_CSTABN` (Hicks 2010 eq. 4.26).
+NaN where the class takes the sand branch. Callers multiply by √(hiding).
+"""
+@inline function _stone_ucb(config::CshoreConfig, d::Float64)
+    u = _porous_gravel_ucb(config, d)
+    isfinite(u) && return u
+    (d >= GRAVEL_D && _kobayashi_gravel(config)) || return NaN
+    return sqrt((sediment(config.user).sg - 1.0) * GRAV * d * GRAVEL_CSTABN)
+end
 
-Populates along line `l`:
-- `state.gslope[j]` — smoothed bed-slope correction for bedload
-- `state.aslope[j]` — smoothed bed-slope correction for suspended load
-- `state.pb[j, k]`  — bedload probability per fraction
-- `state.ps[j, k]`  — suspended-load probability per fraction
-- `state.vs[j, k]`  — suspended sediment volume per unit area (m)
-- `state.qbx[j, k]` — cross-shore bedload transport per fraction (m²/s)
-- `state.qsx[j, k]` — cross-shore suspended transport per fraction (m²/s)
-- `state.q[j, k]`   — total per-fraction transport `(qbx + qsx) / sporo1`
-- `state.q_total[j]` — summed over k and smoothed; feeds `exner_step!`
-- `state.pickup_fractions[j, k]` — zeroed here (filled in exner_step!)
+@inline _stone_magnitude(config::CshoreConfig, ucb_g::Float64) = isfinite(ucb_g)
+
+_qraw_sporo1(config::CshoreConfig) = isfinite(_porous_gravel_ucb(config, 1.0)) ?
+    1.0 - config.user.structures.porous.snp : sediment(config.user).sporo1
+
+@inline function _bedload_bq(state::CshoreState, config::CshoreConfig, bld::Float64, j::Int, gravel::Bool)
+    state.igmild_now && return bld * (1.0 + 8.0 * state.qbreak[j])
+    return gravel ? bld : bld * (0.5 + state.qbreak[j])
+end
+
+_stone_on_sand(config::CshoreConfig) =
+    config.user.structures !== nothing && config.user.structures.stone_on_sand
+
+"""
+    _floor_through_flow(state, config, j, l) -> Bool
+
+True where sediment passes over the non-erodible floor at node `j` as over an
+alluvial bed: BRF = 1 and the Exner limiter bounds the net removal per
+fraction. False in FORTRAN mode, for stone on sand, the wire mesh, porous
+layers and thaw-front floors.
+"""
+@inline function _floor_through_flow(state::CshoreState, config::CshoreConfig, j::Int, l::Int)
+    s = config.user.solver
+    (s.exner === :fortran_change || s.fortran_numerics) && return false
+    (_stone_on_sand(config) || has_porous(config.user)) && return false
+    enforces_floor(config.user) || return false
+    state.zmesh[j] > -Inf && return false
+    return !_floor_is_thermal(state, j, l)
+end
+
+"""
+    _floor_is_thermal(state, j, l) -> Bool
+
+True when the floor at node `j` is the thaw front (above the initial user floor).
+"""
+@inline _floor_is_thermal(state::CshoreState, j::Int, l::Int) =
+    state.thermal !== nothing && state.zb_hard[j, l] > state.thermal.zb_hard_init[j]
+
+"""
+    _transport_slope(state, config, j, l, n) -> Float64
+
+Bed slope for every slope-dependent transport term: `bslope`, except at a node
+at the foot of an exposed through-flow floor rising above it, where the slope
+is one-sided on the sand side (as cshore.f next to an exposed wall, IVWALL = 2).
+"""
+@inline function _transport_slope(state::CshoreState, config::CshoreConfig, j::Int, l::Int, n::Int)
+    @inbounds begin
+        bs = state.bslope[j, l]
+        (2 <= j <= n - 1) || return bs
+        _exposed_floor(state, config, j, l) && return bs
+        zj = state.zb[j, l]
+        up = state.zb[j + 1, l] > zj && _exposed_floor(state, config, j + 1, l)
+        dn = state.zb[j - 1, l] > zj && _exposed_floor(state, config, j - 1, l)
+        up && dn && return 0.0
+        up && return (zj - state.zb[j - 1, l]) / state.dxf[j - 1]
+        dn && return (state.zb[j + 1, l] - zj) / state.dxf[j]
+        return bs
+    end
+end
+@inline _exposed_floor(state::CshoreState, config::CshoreConfig, j::Int, l::Int) =
+    _sed_cover(state, j, l) < 0.01 && _floor_through_flow(state, config, j, l)
+
+"""
+    _supply_brf(state, config, j, l, d, bedlm) -> Float64
+
+cshore.f's supply factor BRF (SEDTRA 4398-4415): `exp(-CPSTON·hp/d)` for stone
+on sand (ISTSAN = 1), else `(cover/d)^bedlm` below one grain diameter, the cover
+above the hard bottom or the wire mesh (ISEDAV = 2).
+"""
+@inline function _supply_brf(state::CshoreState, config::CshoreConfig, j::Int, l::Int,
+                             d::Float64, bedlm::Float64)
+    _floor_through_flow(state, config, j, l) && return 1.0
+    if _stone_on_sand(config)
+        return exp(-config.user.structures.cpston * state.hp[j, l] / d)
+    end
+    dum = state.hp[j, l]
+    zm = state.zmesh[j]
+    zm > -Inf && (dum = max(state.zb[j, l] - zm, 0.0))
+    return dum ≥ d ? 1.0 : (max(dum, 0.0) / d)^bedlm
+end
+
+"""
+    _decay_index(state, config, l, jmax_l) -> Int
+
+Landward end of the seaward decay padding: cshore.f JDECAY = NINT(DECAYL/DX) with
+DECAYL = min(XB(JSWL)/4, 2·TP·CP(1)), at least 2 (SEDTRA sets node 1 to node 2).
+"""
+function _decay_index(state::CshoreState, config::CshoreConfig, l::Int, jmax_l::Int)
+    return max(2, _decay_node(state, config, l, jmax_l))
+end
+function _decay_node(state::CshoreState, config::CshoreConfig, l::Int, jmax_l::Int)
+    decayl = min(state.xb[state.jswl[l]] / 4.0, 2.0 * state.wt[1] * state.cp[1])
+    dl = isfinite(decayl) ? decayl : 2.0
+    return is_telescoping(config.grid) ? searchsortedlast(view(state.xb, 1:jmax_l), state.xb[1] + dl) :
+                                         _nint(dl / config.grid.dx)
+end
+
+@inline _per_share(q::Float64, f::Float64) = f > 0.0 ? q / f : 0.0
+
+"""
+    _unit_share_flux(method, state, config, mf, nf, j, l, k, iangle, iv_transport, bld, effb, efff, bedlm, isedav)
+
+Bedload `qbx` and suspended volume `vs` of class `k` at wet-zone node `j` per unit surface
+share (the kernels are linear in the share); from the kernel itself where the share is zero.
+"""
+function _unit_share_flux(method::TransportMethod, state::CshoreState, config::CshoreConfig, mf, nf::Int,
+                          j::Int, l::Int, k::Int, iangle::Int, iv_transport::Int, bld::Float64,
+                          effb::Float64, efff::Float64, bedlm::Float64, isedav::Int)
+    nf == 1 && return state.qbx[j, k], state.vs[j, k]
+    f = _availability(state, mf, j, k)
+    f > 0.0 && return state.qbx[j, k] / f, state.vs[j, k] / f
+    v_j = iv_transport == 1 ? state.vmean[j] : 0.0
+    (j > state.jr || (state.ustd[j] ≤ 1e-10 && abs(v_j) ≤ 1e-3)) && return 0.0, 0.0
+    m = state.qb_mag[j, k]
+    r = (iangle == 0 || iv_transport == 1) ?
+        _transport_kernel(method, state, config, j, l, k, 1.0, bld, effb, efff, bedlm, isedav) :
+        _transport_kernel_oblique(state, config, j, l, k, 1.0, bld, effb, efff, bedlm, isedav)
+    state.qb_mag[j, k] = m
+    return r[1], r[end]
+end
+
+"""
+    sedtra!(state, config, l; method)
+
+Per-fraction transport rates on line `l` (cshore.f SEDTRA): fills `gslope`,
+`aslope`, `pb`, `ps`, `vs`, `qbx`, `qsx` (m²/s), `q = (qbx + qsx)/sporo1` and
+the smoothed `q_total`.
 """
 function sedtra!(state::CshoreState, config::CshoreConfig, l::Int;
-    method::TransportMethod=_select_transport(config.multifraction.transport_formula))
-    iangle = config.options.iangle
-    iroll = config.options.iroll
+                 method::TransportMethod=_select_transport(config.user.bed.transport.formula))
+    iangle = Int(_angle_on(state, config))
+    iroll = Int(config.user.hydro.roller)
 
     jmax_l = state.jmax[l]
-    jr = state.jr
-    sed = config.sediment
+    jr     = state.jr
+    sed    = sediment(config.user)
     tanphi = sed.tanphi
-    sporo1 = sed.sporo1
-    effb = sed.effb
-    efff = sed.efff
-    bld = sed.bld
-    slp = sed.slp
-    bedlm = sed.bedlm
-    isedav = config.options.isedav
+    sporo1 = _qraw_sporo1(config)
+    effb   = sed.effb
+    efff   = sed.efff
+    bld    = sed.bld
+    slp    = sed.slp
+    bedlm  = sed.bedlm
+    isedav = enforces_floor(config.user) ? 1 : 0
 
-    mf = config.multifraction
-    nf = nfractions(mf)
+    mf    = multifraction(config.user)
+    nf    = nfractions(mf)
     nlayers = mf.nlayers
 
     gslmax = 10.0
     bslop1 = -tanphi * (gslmax - 1.0) / gslmax
-    bslop2 = tanphi * (gslmax + 1.0) / (gslmax + 2.0)
+    bslop2 =  tanphi * (gslmax + 1.0) / (gslmax + 2.0)
 
-    # ---- Slope corrections -----------------------------------------------
+    let mode = config.user.bed.transport.igmild, js = state.jswl[l]
+        state.igmild_now = mode !== :off && has_porous(config.user) &&
+            (mode === :on || state.time == first(config.user.forcing.time)) && js < jmax_l &&
+            state.bslope[js, l] < 0.5 * tanphi && !config.user.hydro.transmission &&
+            _hp_por(state, js, l) != 0.0
+    end
+    if state.wall_exposed && jmax_l >= 3
+        state.bslope[jmax_l, l] = 0.0
+        state.bslope[jmax_l - 1, l] = (state.zb[jmax_l - 1, l] - state.zb[jmax_l - 2, l]) / state.dxf[jmax_l - 2]
+    end
+    fill!(state.qb_mag, 0.0)
     gslraw = Vector{Float64}(undef, jmax_l)
     aslraw = Vector{Float64}(undef, jmax_l)
+    ts = state.exner_ws.tslope
     @inbounds for j in 1:jmax_l
-        bs = state.bslope[j, l]
+        ts[j] = _transport_slope(state, config, j, l, jmax_l)
+    end
+    @inbounds for j in 1:jmax_l
+        bs = ts[j]
         if bs < 0.0
             gslraw[j] = bs > bslop1 ? tanphi / (tanphi + bs) : gslmax
         else
             gslraw[j] = bs < bslop2 ? (tanphi - 2 * bs) / (tanphi - bs) : -gslmax
+            state.igmild_now && gslraw[j] < 0.0 && (gslraw[j] = 0.0)
         end
         a = slp
         if bs > 0.0
@@ -183,41 +283,42 @@ function sedtra!(state::CshoreState, config::CshoreConfig, l::Int;
     end
     state.gslope[1:jmax_l] .= gslraw
     state.aslope[1:jmax_l] .= aslraw
-    smooth_tridiagonal!(view(state.gslope, 1:jmax_l))
-    smooth_tridiagonal!(view(state.aslope, 1:jmax_l))
+    smooth_field!(view(state.gslope, 1:jmax_l), config, state.hrms[1]; itime = state.itime)
+    smooth_field!(view(state.aslope, 1:jmax_l), config, state.hrms[1]; itime = state.itime)
 
-    # Zero per-fraction rate arrays up to jmax.
+    if config.user.bed.transport.hiding_exposure && nf > 1
+        update_hiding!(state, config, jmax_l)
+    end
+    jdecay = _decay_index(state, config, l, jmax_l)
+    fortran = config.user.solver.fortran_numerics
+    jpad = fortran ? _decay_node(state, config, l, jmax_l) : jdecay
+    stale = fortran && config.user.solver.seaward_decay_padding && jpad > jr ?
+            (state.qbx[jpad, 1:nf], state.qsx[jpad, 1:nf], state.q[jpad, 1:nf]) : nothing
+
     fill!(view(state.qbx, 1:jmax_l, :), 0.0)
     fill!(view(state.qsx, 1:jmax_l, :), 0.0)
     fill!(view(state.qby, 1:jmax_l, :), 0.0)
     fill!(view(state.qsy, 1:jmax_l, :), 0.0)
-    fill!(view(state.pb, 1:jmax_l, :), 0.0)
-    fill!(view(state.ps, 1:jmax_l, :), 0.0)
-    fill!(view(state.vs, 1:jmax_l, :), 0.0)
-    fill!(view(state.q, 1:jmax_l, :), 0.0)
+    fill!(view(state.pb,  1:jmax_l, :), 0.0)
+    fill!(view(state.ps,  1:jmax_l, :), 0.0)
+    fill!(view(state.vs,  1:jmax_l, :), 0.0)
+    fill!(view(state.q,   1:jmax_l, :), 0.0)
     fill!(view(state.pickup_fractions, 1:jmax_l, :), 0.0)
     fill!(view(state.q_total, 1:jmax_l), 0.0)
-    qraw_total = zeros(Float64, jmax_l)  # summed-over-k total, smoothed at end
+    qraw_total = zeros(Float64, jmax_l)
 
-    # Guard against NaN/Inf by implementing a decay length
-    decayl = min(state.xb[state.jswl[l]] / 4.0, 2.0 * state.wt[1] * state.cp[1])
-    jdecay = max(1, round(Int, (isfinite(decayl) ? decayl : 2.0) / config.grid.dx))
-
-    # ---- Per-node, per-fraction loop ------------------------------------
-    iv_transport = config.options.iv_transport
+    iv_transport = Int(config.user.hydro.v_transport)
+    hmin_ot = fortran ? swash_hwdmin_floor(config) : 0.001
     @inbounds for j in 1:jr
         ustd_j = state.ustd[j]
-        v_j = iv_transport == 1 ? state.vmean[j] : 0.0
+        v_j    = iv_transport == 1 ? state.vmean[j] : 0.0
         if ustd_j ≤ 1e-10 && abs(v_j) ≤ 1e-3
             continue
         end
 
-        # Per-class pickup weight w_k = bed-mass fraction in the chosen
-        # reservoir (active layer / top stratigraphic layer / full bed).
-        # See `_pickup_weight` and MultifractionConfig.pickup_weighting.
         qraw_acc = 0.0
         for k in 1:nf
-            comp_k = _pickup_weight(state, config, j, k)
+            comp_k = state.active_frac[j, k]
             if comp_k ≤ 0 && sum(view(state.active_frac, j, :)) ≤ 0
                 comp_k = mf.initial_fractions[k]
             end
@@ -234,10 +335,15 @@ function sedtra!(state::CshoreState, config::CshoreConfig, l::Int;
                 state.qby[j, k] = qby_k
                 state.qsy[j, k] = qsy_k
             end
-            state.pb[j, k] = pb_k
-            state.ps[j, k] = ps_k
-            state.vs[j, k] = vs_k
+            state.pb[j, k]  = pb_k
+            state.ps[j, k]  = ps_k
+            state.vs[j, k]  = vs_k
             state.qbx[j, k] = qb_k
+
+            if state.slpot > 0.0 && state.qo[l] != 0.0
+                qs_k += state.slpot * vs_k * state.qo[l] / max(state.h[j], hmin_ot)
+            end
+
             state.qsx[j, k] = qs_k
             qraw_k = (qb_k + qs_k) / sporo1
             state.q[j, k] = qraw_k
@@ -246,78 +352,94 @@ function sedtra!(state::CshoreState, config::CshoreConfig, l::Int;
         qraw_total[j] = qraw_acc
     end
 
-    # ─── Phase-lag relaxation on suspended sediment volume v_s ────────────────
-    # When PhaseLagConfig is supplied, replace local-equilibrium v_s,eq[j,k]
-    # with a non-equilibrium v_s,lag[j,k]:
-    #
-    #     U(j) ∂v_s/∂x = (v_s,eq − v_s) / τ_lag
-    #
-    # Then recompute qsx[j,k]
-    nl = nonlinearity(config)
-    if nl.phase_lag_enabled && jr ≥ 3
-        _apply_phase_lag!(state, config, jr, nf, sporo1, qraw_total)
-    end
-
-    # ─── Bailard (1981) velocity-moment correction ────────────────────────────
-    # When bailard_enabled, add (or replace) qsx with the wave-current cross
-    # term `K · u_rms³ · U` and the skewness term `K · u_rms⁴ · Sk` (and
-    # optionally asymmetry term `K · u_rms⁴ · As`).
-    if nl.bailard_enabled && jr ≥ 3
-        _apply_bailard!(state, config, jr, nf, sporo1, qraw_total)
-    end
-
-    # Decay padding — flat-extend the seaward edge from jdecay to the
-    # boundary so the Exner flux divergence is well-behaved at j=1.
-    if jdecay ≥ 2 && jdecay ≤ jr
+    if config.user.solver.seaward_decay_padding && jdecay ≤ jr
         @inbounds for k in 1:nf
             qb_d = state.qbx[jdecay, k]
             qs_d = state.qsx[jdecay, k]
-            q_d = state.q[jdecay, k]
-            for j in 1:(jdecay-1)
+            q_d  = state.q[jdecay, k]
+            for j in 1:(jdecay - 1)
                 state.qbx[j, k] = qb_d
                 state.qsx[j, k] = qs_d
-                state.q[j, k] = q_d
+                state.q[j, k]   = q_d
+            end
+            if iangle == 1
+                state.qby[1, k] = state.qby[2, k]
+                state.qsy[1, k] = state.qsy[2, k]
             end
         end
         q_d_total = qraw_total[jdecay]
-        @inbounds for j in 1:(jdecay-1)
+        qmax = 0.0
+        @inbounds for j in jdecay:jr; qmax = max(qmax, abs(qraw_total[j])); end
+        if qmax > 0.0 && abs(q_d_total) > 0.25 * qmax
+            @warn "transport is still active at the seaward end of the decay padding (x = $(round(state.xb[jdecay]; digits = 1)) m: " *
+                  "|q| there is $(round(Int, 100 * abs(q_d_total) / qmax)) % of the profile maximum). The seaward boundary is too " *
+                  "shallow for this forcing and sediment will pile up at that point; extend the profile offshore." maxlog = 1
+        end
+        @inbounds for j in 1:(jdecay - 1)
             qraw_total[j] = q_d_total
+        end
+    elseif stale !== nothing
+        qb_s, qs_s, q_s = stale
+        @inbounds for k in 1:nf, j in 1:jpad
+            state.qbx[j, k] = qb_s[k]
+            state.qsx[j, k] = qs_s[k]
+            state.q[j, k]   = q_s[k]
+        end
+        q_s_total = sum(q_s)
+        @inbounds for j in 1:jpad
+            qraw_total[j] = q_s_total
         end
     end
 
-    # ---- Swash-zone transport -----------------------------------------------
-    # When the swash zone extends past the wave runup limit, compute transport
-    # from jwd to jdry
-    jwd = state.jwd
-    jdry = state.jdry
+    jwd   = state.jwd
+    jdry  = state.jdry
     swash_active = (jdry > jr) && (jwd > 0)
 
     if swash_active
-        dx = config.grid.dx
-        agwd_val = config.swash.awd^2
+        _awd = _swash_awd(config)
+        agwd_val = _awd^2
+        uswd_fortran = config.user.solver.smoothing_operator === :fortran_boxcar
+        aqwd_val = 0.75 * sqrt(pif()) * _awd
+        pond_on = _ponding(config) && state.nopond == 0
+        pond_qwx(j) = !pond_on ? state.qo[l] :
+            j >= state.jx2 ? state.qm :
+            (j > state.jxw ? state.qo[l] - (state.qo[l] - state.qm) * (state.xb[j] - state.xb[state.jxw]) /
+                                            (state.xb[state.jx2] - state.xb[state.jxw]) : state.qo[l])
+        if uswd_fortran
+            @inbounds for j in jwd:min(jdry, jmax_l)
+                (state.h[j] > 0.0 && state.pwet[j] > 0.0) || continue
+                qwx_j = pond_qwx(j)
+                (has_porous(config.user) || has_infiltration(config.user)) && (qwx_j = state.qo[l] - state.qp[j])
+                state.uswd[j] = qwx_j / state.h[j] - aqwd_val * sqrt(GRAV * state.h[j] / state.pwet[j])
+            end
+        end
         slpot_val = state.slpot
         qo_l = state.qo[l]
-        hwdmin = 0.001
+        hwdmin = swash_hwdmin_floor(config)
 
         hdip = Vector{Float64}(undef, jmax_l)
-        @inbounds for j in 1:jmax_l
-            hdip[j] = max(state.h[j], hwdmin)
-        end
+        @inbounds for j in 1:jmax_l; hdip[j] = max(state.h[j], hwdmin); end
         jcr = state.jcrest[l]
-        # Forward scan from jwd: track peak bed elevation
+        wall = config.user.structures !== nothing && config.user.structures.wall
         zbpeak = state.zb[jwd, l]
-        @inbounds for j in (jwd+1):min(jcr, jdry - 1)
-            if state.zb[j-1, l] < state.zb[j, l] && state.zb[j, l] >= state.zb[min(j + 1, jmax_l), l]
+        @inbounds for j in (jwd + 1):(wall ? jwd : min(jcr, jdry - 1))
+            if state.zb[j - 1, l] < state.zb[j, l] && state.zb[j, l] >= state.zb[min(j + 1, jmax_l), l]
                 zbpeak = state.zb[j, l]
             end
             dum = zbpeak - state.zb[j, l]
             hdip[j] = max(dum, state.h[j])
         end
-        # Backward scan from jdry: track peak from the landward side
-        if jdry <= jmax_l && jcr < jdry
+        if (config.user.hydro.transmission || _ponding(config)) && jwd >= jcr && jwd + 1 < jdry
+            j = jwd + 1
+            if state.zb[j - 1, l] < state.zb[j, l] && state.zb[j, l] >= state.zb[min(j + 1, jmax_l), l]
+                zbpeak = state.zb[j, l]
+            end
+            hdip[j] = max(zbpeak - state.zb[j, l], state.h[j])
+        end
+        if !wall && jdry <= jmax_l && jcr < jdry
             zbpeak = state.zb[min(jdry, jmax_l), l]
-            @inbounds for j in (min(jdry, jmax_l)-1):-1:(jcr+1)
-                if j >= 2 && state.zb[j-1, l] < state.zb[j, l] &&
+            @inbounds for j in (min(jdry, jmax_l) - 1):-1:(jcr + 1)
+                if j >= 2 && state.zb[j - 1, l] < state.zb[j, l] &&
                    state.zb[j, l] >= state.zb[min(j + 1, jmax_l), l]
                     zbpeak = state.zb[j, l]
                 end
@@ -326,30 +448,39 @@ function sedtra!(state::CshoreState, config::CshoreConfig, l::Int;
             end
         end
 
-        # Per-fraction swash transport
+        jext = jwd + _nint(4.2 * state.hrms[1] / config.grid.dx)
+
         @inbounds for k in 1:nf
-            d_k = mf.grain_sizes[k]
-            ws_k = state.ws_fractions[k]
+            d_k      = mf.grain_sizes[k]
+            ws_k     = state.ws_fractions[k]
             gsd50s_k = state.gsd50s_fractions[k]
 
             csedia_k = 2.0 * d_k
-            # Swash transport arrays (local scratch)
             pbwd = Vector{Float64}(undef, jmax_l)
             pswd = Vector{Float64}(undef, jmax_l)
             vswd = Vector{Float64}(undef, jmax_l)
             qbxwd = Vector{Float64}(undef, jmax_l)
             qsxwd = Vector{Float64}(undef, jmax_l)
+            qbywd = iangle == 1 ? Vector{Float64}(undef, jmax_l) : qbxwd
+            qsywd = iangle == 1 ? Vector{Float64}(undef, jmax_l) : qsxwd
 
-            vbf = 1.0
+            vbf  = 1.0
             blds_k = 1.0
+            qb_u, vs_u = _unit_share_flux(method, state, config, mf, nf, jwd, l, k, iangle, iv_transport,
+                                          bld, effb, efff, bedlm, isedav)
+            stone_k = _stone_magnitude(config, _stone_ucb(config, d_k))
+            kmag = stone_k ? zeros(Float64, jmax_l) : qbxwd
+            qbx_q = state.igmild_now ? state.qbx[:, k] : nothing
 
             for j in jwd:min(jdry, jmax_l)
-                hj = max(state.h[j], hwdmin)
+                hj = uswd_fortran && state.h[j] > 0.0 ? state.h[j] : max(state.h[j], hwdmin)
                 pw_j = state.pwet[j]
                 pw_j = max(pw_j, 1e-10)
 
                 fb2_j = max(state.fb2[j, l], 1e-10)
-                ucb = d_k < csedia_k ? sqrt(gsd50s_k / fb2_j) : gsd50s_k
+                ucb_g = _stone_ucb(config, d_k)
+                gsd50s_jk = gsd50s_k * state.hiding[j, k]
+                ucb = isfinite(ucb_g) ? ucb_g * sqrt(state.hiding[j, k]) : (d_k < csedia_k ? sqrt(gsd50s_jk / fb2_j) : gsd50s_jk)
                 ucs = ws_k / fb2_j^0.333333
 
                 pwagh = pw_j / max(agwd_val * GRAV * hj, 1e-20)
@@ -358,85 +489,184 @@ function sedtra!(state::CshoreState, config::CshoreConfig, l::Int;
                 pswd[j] = min(pswd[j], pbwd[j])
 
                 slope_fac = sqrt(1.0 + state.bslope[j, l]^2)
-                vswd[j] = vbf * pswd[j] * slope_fac
+                fj = (nf == 1 || j == jwd) ? 1.0 : _availability(state, mf, j, k)
+                vswd[j] = vbf * fj * pswd[j] * slope_fac
 
-                # Swash bedload orbital velocity
-                ustd_sw_j = state.ustd[j]
-                ustd_swash_j = if config.ig !== nothing && config.ig.ustd_ig_in_transport
-                    sqrt(ustd_sw_j * ustd_sw_j + state.ustd_ig[j] * state.ustd_ig[j])
-                else
-                    ustd_sw_j
-                end
-                qbxwd[j] = blds_k * pbwd[j] * state.gslope[j] * ustd_swash_j^3
+                ustd_swash_j = state.ustd[j]
+                qbxwd[j] = blds_k * fj * pbwd[j] * state.gslope[j] * ustd_swash_j^3
+                stone_k && (kmag[j] = j == jwd ? state.qb_mag[j, k] : abs(blds_k) * fj * pbwd[j] * ustd_swash_j^3)
 
-                # Force swash values to match wet-zone values at the jwd transition.
                 if j == jwd
                     if vswd[j] > 1e-20
-                        vbf = state.vs[j, k] / vswd[j]
+                        vbf = vs_u / vswd[j]
                     else
                         vbf = 0.0
                     end
                     vswd[j] = state.vs[j, k]
                     if abs(qbxwd[j]) > 1e-20
-                        blds_k = state.qbx[j, k] / qbxwd[j]
+                        blds_k = qb_u / qbxwd[j]
                     else
                         blds_k = bld
                     end
                     qbxwd[j] = state.qbx[j, k]
                 end
 
-                # Hardbottom supply factor
-                if abs(isedav) >= 1
-                    dum_hp = state.hp[j, l]
-                    brf = dum_hp >= d_k ? 1.0 : (max(dum_hp, 0.0) / d_k)^bedlm
-                    vswd[j] *= brf
+                if abs(isedav) >= 1 || _stone_on_sand(config)
+                    brf = _supply_brf(state, config, j, l, d_k, bedlm)
+                    wall || (vswd[j] *= brf)
                     qbxwd[j] *= brf
+                    (stone_k && j > jwd) && (kmag[j] *= brf)
                 end
 
                 qsxwd[j] = state.aslope[j] * state.umean[j] * vswd[j]
 
-                # SLPOT: overtopping-driven onshore suspended transport.
                 if slpot_val > 0.0
                     hdip_j = max(hdip[j], hwdmin)
-                    qsxwd[j] += slpot_val * vswd[j] * qo_l / hdip_j
+                    dumq = qo_l
+                    if pond_on
+                        (j >= jcr && j < state.jx2) && (dumq = state.qd)
+                        j >= state.jx2 && (dumq = state.qm)
+                    end
+                    qsxwd[j] += slpot_val * vswd[j] * dumq / hdip_j
+                end
+
+                if j > jcr
+                    qsxwd[j] *= state.gslope[j]
+                end
+
+                if state.igmild_now
+                    j <= jext && (qbxwd[j] = qbxwd[jwd]; stone_k && (kmag[j] = kmag[jwd]))
+                    if j == jwd
+                        for jj in (jwd + 1):jr
+                            state.qbx[jj, k] = state.qbx[jwd, k]
+                        end
+                    end
+                end
+                if iangle == 1
+                    ustd_j = state.ustd[j]
+                    if ustd_j > 0.0
+                        us = state.umean[j] / ustd_j
+                        dumy = (1.0 + us * us) * state.vmean[j] / ustd_j + 2.0 * us * state.stheta[j]
+                        qbywd[j] = qbxwd[j] * dumy / state.gslope[j]
+                    else
+                        qbywd[j] = 0.0
+                    end
+                    qsywd[j] = state.vmean[j] * vswd[j]
                 end
             end
 
-            # TRANWD: blend wet-zone (1:jr) and swash (jwd:jdry) transport
+            if pond_on && min(jdry, jmax_l) > state.jxw
+                dlen = (state.xb[state.jx2] - state.xb[state.jxw]) / slpot_val
+                for j in (state.jxw + 1):min(jdry, jmax_l)
+                    att = exp(-(state.xb[j] - state.xb[state.jxw]) / dlen)
+                    pbwd[j] *= att; vswd[j] *= att; pswd[j] *= att
+                    qbxwd[j] *= att; qsxwd[j] *= att
+                    stone_k && (kmag[j] *= att)
+                    iangle == 1 && (qbywd[j] *= att; qsywd[j] *= att)
+                end
+            end
+
             jd = min(jdry, jmax_l)
             if jd > jr
-                tranwd!(view(state.pb, :, k), jr, view(pbwd, :), jwd, jd)
-                tranwd!(view(state.ps, :, k), jr, view(pswd, :), jwd, jd)
-                tranwd!(view(state.vs, :, k), jr, view(vswd, :), jwd, jd)
+                tranwd!(view(state.pb,  :, k), jr, view(pbwd,  :), jwd, jd)
+                tranwd!(view(state.ps,  :, k), jr, view(pswd,  :), jwd, jd)
+                tranwd!(view(state.vs,  :, k), jr, view(vswd,  :), jwd, jd)
                 tranwd!(view(state.qbx, :, k), jr, view(qbxwd, :), jwd, jd)
+                stone_k && tranwd!(view(state.qb_mag, :, k), jr, view(kmag, :), jwd, jd)
                 tranwd!(view(state.qsx, :, k), jr, view(qsxwd, :), jwd, jd)
+                qbx_q === nothing || tranwd!(qbx_q, jr, view(qbxwd, :), jwd, jd)
+                if iangle == 1
+                    tranwd!(view(state.qsy, :, k), jr, view(qsywd, :), jwd, jd)
+                    tranwd!(view(state.qby, :, k), jr, view(qbywd, :), jwd, jd)
+                end
             end
 
-            # Recompute q[j,k] and accumulate qraw_total for blended nodes
             for j in jwd:jd
-                qraw_k = (state.qbx[j, k] + state.qsx[j, k]) / sporo1
+                qraw_k = ((qbx_q === nothing ? state.qbx[j, k] : qbx_q[j]) + state.qsx[j, k]) / sporo1
                 state.q[j, k] = qraw_k
-                # Only add the increment (wet-zone already accumulated for j≤jr)
-                if j > jr
-                    qraw_total[j] += qraw_k
-                else
-                    # jwd..jr nodes were reblended — recalculate total
-                    qraw_total[j] += qraw_k - (state.qbx[j, k] + state.qsx[j, k]) / sporo1 + qraw_k
-                end
+                qraw_total[j] += qraw_k
             end
         end
 
         jd = min(jdry, jmax_l)
-        if jd < jmax_l
-            hrms_max = maximum(config.boundary.hrmsbc)
-            n_extrap = 1 + round(Int, hrms_max / (2.0 * config.grid.dx))
-            _extrapo_ramp!(view(state.qbx, :, :), jd, jmax_l, n_extrap, nf)
-            _extrapo_ramp!(view(state.qsx, :, :), jd, jmax_l, n_extrap, nf)
-            if iangle == 1
-                _extrapo_ramp!(view(state.qby, :, :), jd, jmax_l, n_extrap, nf)
-                _extrapo_ramp!(view(state.qsy, :, :), jd, jmax_l, n_extrap, nf)
+        config.user.hydro.submerged_transmission && (jd = min(max(jdry, jr), jmax_l))
+        if config.user.hydro.transmission && jdry == state.jsl1
+            jsl = state.jsl; jsl1 = state.jsl1
+            if jsl < jmax_l
+                @inbounds for k in 1:nf
+                    gsd50s_k = state.gsd50s_fractions[k]; ws_k = state.ws_fractions[k]; d_k = mf.grain_sizes[k]
+                    ucb_g = _stone_ucb(config, d_k)
+                    smag = _stone_magnitude(config, ucb_g)
+                    bq = 1.0; vbf = 1.0
+                    fr = nf == 1 ? 1.0 : _availability(state, mf, jsl1, k)
+                    for j in jsl:jmax_l
+                        fj = nf == 1 ? 1.0 : _availability(state, mf, j, k)
+                        fx = j == jsl ? 1.0 : fj
+                        ustd_j = state.ustd[j]
+                        rb = isfinite(ucb_g) ? ucb_g * sqrt(state.hiding[j, k]) / ustd_j :
+                                               sqrt(gsd50s_k * state.hiding[j, k] / state.fb2[j, l]) / ustd_j
+                        rs = ws_k / ustd_j / state.fb2[j, l]^0.3333
+                        us = state.umean[j] / ustd_j
+                        state.pb[j, k] = 0.5 * (erfcc((rb + us) / SQR2) + erfcc((rb - us) / SQR2))
+                        state.ps[j, k] = 0.5 * (erfcc((rs + us) / SQR2) + erfcc((rs - us) / SQR2))
+                        state.ps[j, k] > state.pb[j, k] && (state.ps[j, k] = state.pb[j, k])
+                        state.vs[j, k] = state.ps[j, k] * vbf * fx * sqrt(1.0 + state.bslope[j, l]^2)
+                        state.qbx[j, k] = bq * fx * state.pb[j, k] * state.gslope[j] * ustd_j^3
+                        if j == jsl
+                            vs_u = _per_share(state.vs[jsl1, k], fr); qb_u = _per_share(state.qbx[jsl1, k], fr)
+                            vbf = state.vs[j, k] > 1e-20 ? vs_u / state.vs[j, k] : 0.0
+                            state.vs[j, k] = vs_u * fj
+                            bq = abs(state.qbx[j, k]) > 1e-20 ? qb_u / state.qbx[j, k] : bld
+                            state.qbx[j, k] = qb_u * fj
+                        end
+                        smag && (state.qb_mag[j, k] = j == jsl ? _per_share(state.qb_mag[jsl1, k], fr) * fj :
+                                                                 abs(bq) * fx * state.pb[j, k] * ustd_j^3)
+                        if abs(isedav) >= 1 || _stone_on_sand(config)
+                            brf = _supply_brf(state, config, j, l, d_k, bedlm)
+                            state.vs[j, k] *= brf
+                            state.qbx[j, k] *= brf
+                            smag && (state.qb_mag[j, k] *= brf)
+                        end
+                        state.qsx[j, k] = state.aslope[j] * state.umean[j] * state.vs[j, k]
+                        state.q[j, k] = (state.qbx[j, k] + state.qsx[j, k]) / sporo1
+                        if iangle == 1
+                            state.qby[j, k] = 0.0; state.qsy[j, k] = 0.0
+                        end
+                    end
+                end
+                @inbounds for j in jsl:jmax_l
+                    acc = 0.0
+                    for k in 1:nf; acc += state.q[j, k]; end
+                    qraw_total[j] = acc
+                end
             end
-            @inbounds for j in (jd+1):jmax_l
+        elseif jd < jmax_l
+            hrms_max = maximum(config.user.forcing.hrms)
+            n_extrap = 1 + round(Int, hrms_max / (2.0 * state.dxf[jd]))
+            (config.user.solver.exner === :fortran_change || config.user.solver.fv_landward_tail) &&
+                (n_extrap = 1 + round(Int, state.hrms[1] / (2.0 * state.dxf[min(jd, jmax_l - 1)])))
+            if uswd_fortran
+                npe = fortran_npe(config, state.itime, state.hrms[1])
+                for k in 1:nf
+                    extrapo_taper!(view(state.qbx, :, k), jd + 1, jmax_l, npe)
+                    extrapo_taper!(view(state.qsx, :, k), jd + 1, jmax_l, npe)
+                    extrapo_taper!(view(state.pb,  :, k), jd + 1, jmax_l, npe)
+                    extrapo_taper!(view(state.ps,  :, k), jd + 1, jmax_l, npe)
+                    extrapo_taper!(view(state.vs,  :, k), jd + 1, jmax_l, npe)
+                    if iangle == 1
+                        extrapo_taper!(view(state.qby, :, k), jd + 1, jmax_l, npe)
+                        extrapo_taper!(view(state.qsy, :, k), jd + 1, jmax_l, npe)
+                    end
+                end
+            else
+                _extrapo_ramp!(view(state.qbx, :, :), jd, jmax_l, n_extrap, nf)
+                _extrapo_ramp!(view(state.qsx, :, :), jd, jmax_l, n_extrap, nf)
+                if iangle == 1
+                    _extrapo_ramp!(view(state.qby, :, :), jd, jmax_l, n_extrap, nf)
+                    _extrapo_ramp!(view(state.qsy, :, :), jd, jmax_l, n_extrap, nf)
+                end
+            end
+            @inbounds for j in (jd + 1):jmax_l
                 acc = 0.0
                 for k in 1:nf
                     qk = (state.qbx[j, k] + state.qsx[j, k]) / sporo1
@@ -447,26 +677,63 @@ function sedtra!(state::CshoreState, config::CshoreConfig, l::Int;
             end
         end
 
-        # Recompute qraw_total for the swash zone from scratch (clean sum)
         @inbounds for j in jwd:min(jdry, jmax_l)
             acc = 0.0
-            for k in 1:nf
-                acc += state.q[j, k]
-            end
+            for k in 1:nf; acc += state.q[j, k]; end
             qraw_total[j] = acc
         end
 
+    elseif (config.user.solver.exner === :fortran_change || config.user.solver.fv_landward_tail) && jr < jmax_l
+        npe = config.user.solver.smoothing_operator === :fortran_boxcar ?
+              fortran_npe(config, state.itime, state.hrms[1]) :
+              1 + round(Int, state.hrms[1] / (2.0 * state.dxf[min(jr, jmax_l - 1)]))
+        jr1 = jr + 1
+        je = jr1
+        if qraw_total[jr] < 0.0
+            tanphi = sediment(config.user).tanphi
+            while state.bslope[je, l] > tanphi
+                je += 1
+                je >= jmax_l && break
+            end
+        end
+        jd = je - jr
+        if jd >= 2
+            @inbounds for j in jr1:(je - 1)
+                qraw_total[j] = (je - j) / jd * qraw_total[jr]
+            end
+        end
+        @inbounds for k in 1:nf
+            extrapo_taper!(view(state.qbx, :, k), jr1, jmax_l, npe)
+            extrapo_taper!(view(state.qsx, :, k), jr1, jmax_l, npe)
+            extrapo_taper!(view(state.pb, :, k),  jr1, jmax_l, npe)
+            extrapo_taper!(view(state.ps, :, k),  jr1, jmax_l, npe)
+            extrapo_taper!(view(state.vs, :, k),  jr1, jmax_l, npe)
+            if iangle == 1
+                extrapo_taper!(view(state.qby, :, k), jr1, jmax_l, npe)
+                extrapo_taper!(view(state.qsy, :, k), jr1, jmax_l, npe)
+            end
+            for j in jr1:jmax_l
+                state.q[j, k] = (state.qbx[j, k] + state.qsx[j, k]) / sporo1
+            end
+            if jd >= 2
+                for j in jr1:(je - 1)
+                    state.q[j, k] = (je - j) / jd * state.q[jr, k]
+                end
+            end
+            extrapo_taper!(view(state.q, :, k), je, jmax_l, npe)
+        end
+        extrapo_taper!(qraw_total, je, jmax_l, npe)
     else
         if jr < jmax_l
-            hrms_max = maximum(config.boundary.hrmsbc)
-            n_extrap = 1 + round(Int, hrms_max / (2.0 * config.grid.dx))
+            hrms_max = maximum(config.user.forcing.hrms)
+            n_extrap = 1 + round(Int, hrms_max / (2.0 * state.dxf[jr]))
             _extrapo_ramp!(view(state.qbx, :, :), jr, jmax_l, n_extrap, nf)
             _extrapo_ramp!(view(state.qsx, :, :), jr, jmax_l, n_extrap, nf)
             if iangle == 1
                 _extrapo_ramp!(view(state.qby, :, :), jr, jmax_l, n_extrap, nf)
                 _extrapo_ramp!(view(state.qsy, :, :), jr, jmax_l, n_extrap, nf)
             end
-            @inbounds for j in (jr+1):jmax_l
+            @inbounds for j in (jr + 1):jmax_l
                 acc = 0.0
                 for k in 1:nf
                     qk = (state.qbx[j, k] + state.qsx[j, k]) / sporo1
@@ -478,48 +745,86 @@ function sedtra!(state::CshoreState, config::CshoreConfig, l::Int;
         end
     end
 
-    # Landward-boundary consistency
-    if jmax_l ≥ 2
+    if fortran && jmax_l ≥ 2
         @inbounds for k in 1:nf
-            state.qbx[jmax_l, k] = state.qbx[jmax_l-1, k]
-            state.qsx[jmax_l, k] = state.qsx[jmax_l-1, k]
-            state.q[jmax_l, k] = state.q[jmax_l-1, k]
+            state.qbx[1, k] = state.qbx[2, k]
+            state.qsx[1, k] = state.qsx[2, k]
+            state.q[1, k]   = state.q[2, k]
             if iangle == 1
-                state.qby[jmax_l, k] = state.qby[jmax_l-1, k]
-                state.qsy[jmax_l, k] = state.qsy[jmax_l-1, k]
+                state.qby[1, k] = state.qby[2, k]
+                state.qsy[1, k] = state.qsy[2, k]
             end
         end
-        qraw_total[jmax_l] = qraw_total[jmax_l-1]
+        qraw_total[1] = qraw_total[2]
+    end
+    if jmax_l ≥ 2
+        @inbounds for k in 1:nf
+            state.qbx[jmax_l, k] = state.qbx[jmax_l - 1, k]
+            state.qsx[jmax_l, k] = state.qsx[jmax_l - 1, k]
+            state.q[jmax_l, k]   = state.q[jmax_l - 1, k]
+            if iangle == 1 && !config.user.solver.fortran_numerics
+                state.qby[jmax_l, k] = state.qby[jmax_l - 1, k]
+                state.qsy[jmax_l, k] = state.qsy[jmax_l - 1, k]
+            end
+        end
+        qraw_total[jmax_l] = qraw_total[jmax_l - 1]
+    end
+
+    if config.user.bed.floor_transport_limit && jmax_l ≥ 2
+        numx = 3; hmin = 0.01
+        hpv(i) = 1 ≤ i ≤ jmax_l ? state.hp[i, l] : 10.0
+        qbxeq = zeros(jmax_l); qsxeq = zeros(jmax_l)
+        @inbounds for k in 1:nf
+            for j in 1:jmax_l
+                qbxeq[j] = state.qbx[j, k]; qsxeq[j] = state.qsx[j, k]
+            end
+            smag = _stone_magnitude(config, _stone_ucb(config, mf.grain_sizes[k]))
+            for j in 2:jmax_l
+                min(hpv(j + numx), state.hp[j, l], hpv(j - numx)) > hmin && continue
+                state.qbx[j, k] = min(state.qbx[j - 1, k], qbxeq[j])
+                smag && (state.qb_mag[j, k] = qbxeq[j] != 0.0 ?
+                         state.qb_mag[j, k] * min(1.0, abs(state.qbx[j, k] / qbxeq[j])) : 0.0)
+            end
+            for j in (jmax_l - 1):-1:1
+                if min(hpv(j + numx), state.hp[j, l], hpv(j - numx)) ≤ hmin
+                    state.qsx[j, k] = max(state.qsx[j + 1, k], qsxeq[j])
+                end
+                den = state.aslope[j] * state.umean[j]
+                den != 0.0 && (state.vs[j, k] = state.qsx[j, k] / den)
+                state.q[j, k] = (state.qbx[j, k] + state.qsx[j, k]) / sporo1
+            end
+        end
+        @inbounds for j in 1:(jmax_l - 1)
+            acc = 0.0
+            for k in 1:nf
+                acc += state.q[j, k]
+            end
+            qraw_total[j] = acc
+        end
     end
 
     state.q_total[1:jmax_l] .= qraw_total
-    smooth_tridiagonal!(view(state.q_total, 1:jmax_l))
+    smooth_field!(view(state.q_total, 1:jmax_l), config, state.hrms[1]; itime = state.itime)
 
-    # --- Root biomass transport reduction ---
-    # When vegetation with root depth (vegrd > 0) is present, reduce
-    # sediment transport by (1 - root_factor) where root_factor ∈ [0,1]
-    # scales with root density × depth.  The reduction applies to total transport AND
-    # per-fraction fluxes so that the Exner equation sees the reduced
-    # rates.
-    #
-    #   root_factor_j = clamp(vegn_j * vegrd_j / root_ref, 0, max_reduction)
-    #
-    if config.vegetation !== nothing
-        veg = config.vegetation
+    if veg_drag(config.user) !== nothing && config.user.vegetation.root_binding &&
+       size(state.uproot, 1) >= jmax_l
+        veg = veg_drag(config.user)
         if size(veg.vegrd, 1) >= jmax_l
             root_ref = 500.0
             max_reduction = 0.30
             @inbounds for j in 1:jmax_l
                 rd = veg.vegrd[j, l]
                 nn_veg = veg.vegn[j, l]
-                if rd > 0.0 && nn_veg > 0.0
-                    rf = clamp(nn_veg * rd / root_ref, 0.0, max_reduction)
-                    scale = 1.0 - rf
-                    state.q_total[j] *= scale
-                    for k in 1:nf
-                        state.qbx[j, k] *= scale
-                        state.qsx[j, k] *= scale
-                    end
+                (rd > 0.0 && nn_veg > 0.0 && state.uproot[j, l] == 1.0) || continue
+                zb0 = state.vegzr[j, l] + veg.vegrh[j, l]
+                (state.vegzr[j, l] < state.zb[j, l] <= zb0 + 0.01) || continue
+                rf = clamp(nn_veg * rd / root_ref, 0.0, max_reduction)
+                scale = 1.0 - rf
+                state.q_total[j] *= scale
+                for k in 1:nf
+                    state.qbx[j, k] *= scale
+                    state.qsx[j, k] *= scale
+                    state.q[j, k]   *= scale
                 end
             end
         end
@@ -528,310 +833,54 @@ function sedtra!(state::CshoreState, config::CshoreConfig, l::Int;
     return state
 end
 
-#==============================================================================
-Per-fraction transport kernels — dispatched on TransportMethod.
-
-Return a 5-tuple `(qbx_k, qsx_k, pb_k, ps_k, vs_k)`. Each kernel assumes the
-state has already been populated by `transform_waves!` and the slope
-corrections by the outer `sedtra!` preamble.
-==============================================================================#
-
-# ---------------------------------------------------------------------------
-# Skewness/asymmetry coupling helpers (ISKEW_SPATIAL)
-#
-# iskew_spatial=0 (default): return the global facSK, facAS scalars verbatim.
-# iskew_spatial=1: weight by tanh(Ur / ur_sk_ref) so that coupling is full
-#   strength in the nonlinear surf zone (high Ur) and tapers toward zero in
-#   the linear shoaling region (low Ur). This prevents a surf-zone-calibrated
-#   facSK from over-driving transport far offshore.
-# ---------------------------------------------------------------------------
-@inline function _skew_coupling(config::CshoreConfig, ur::Float64)
+@inline function _skew_coupling(config::CshoreConfig)
     nl = nonlinearity(config)
-    nl.spatial_weighting || return nl.skewness, nl.asymmetry
-    w = tanh(ur / nl.ur_reference)
-    return nl.skewness * w, nl.asymmetry * w
+    return nl.skewness, nl.asymmetry
 end
 
-# ---------------------------------------------------------------------------
-# Undertow vertical-structure correction (UndertowConfig)
-#
-# The depth-averaged umean[j] underestimates the near-bed return current in
-# the surf zone. _undertow_bed returns an amplified bed-velocity that drives
-# suspended-load transport magnitude/direction inside the kernels. Outside
-# this function umean is unchanged (drives momentum, IG, etc.).
-#
-#   :hrms_h        U_bed = U_mean · (1 + α · (Hrms/h)^p)         (capped)
-#   :dissipation   U_bed = U_mean - β · D_b / (g · h · c_p)       (capped)
-#                  ⤷ canonical CSHORE units: D_b carries m³/s²,
-#                    so D_b / (g · h · c_p) has units m/s already.
-#
-# Returns U_mean unchanged when undertow is disabled or the kernel is in
-# linear/dry conditions. The cap limits the amplification to prevent runaway
-# in very shallow swash water (where Hrms/h ≈ γ_b but the kernel quickly
-# blows up otherwise).
-# ---------------------------------------------------------------------------
-# ---------------------------------------------------------------------------
-# Phase-lag relaxation on suspended sediment volume (Reniers et al. 2004
-# style non-equilibrium closure).
-#
-# After the per-fraction kernels have populated state.vs[j,k] with the
-# *equilibrium* suspended volume v_s,eq, this routine applies an upwind
-# spatial relaxation:
-#
-#     U(j) ∂v_s/∂x = (v_s,eq − v_s) / τ_lag(j,k)
-#
-# in dimensionless form
-#
-#     v_s,lag[j] = v_s,lag[j_up] + α(j,k) · (v_s,eq[j] − v_s,lag[j_up])
-#     α = dx / max(|U_bed(j)|·τ_lag(j,k),  L_min)
-#
-# τ_lag is either user-fixed (cfg.tau_lag), or derived per-cell as
-# h(j) / w_s(k) when cfg.tau_lag is NaN.  α is capped at cfg.cap_alpha
-# (1.0 → no lag, 0.0 → frozen at upstream value).
-#
-# The march is run twice — once forward (handles U_bed > 0 cells) and once
-# backward (handles U_bed < 0 cells, the typical undertow regime).  Cells
-# whose local U_bed has the wrong sign for the active sweep are left at
-# their already-lagged value.  The boundary condition is v_s = v_s,eq
-# at the upwind end.
-#
-# After the relaxation, qsx[j,k] is recomputed from the lagged volume:
-#
-#     qsx[j,k] = aslope[j] · U_bed[j] · v_s,lag[j,k]
-# ---------------------------------------------------------------------------
-function _apply_phase_lag!(state::CshoreState, config::CshoreConfig,
-    jr::Int, nf::Int, sporo1::Float64,
-    qraw_total::Vector{Float64})
-    nl = nonlinearity(config)
-    dx = config.grid.dx
-    L_min = nl.phase_lag_L_min
-    cap_α = nl.phase_lag_cap
-    tau_cfg = nl.phase_lag_tau
-
-    # Save equilibrium values (we'll overwrite state.vs with lagged values)
-    vs_eq = copy(view(state.vs, 1:jr, 1:nf))
-
-    # Per-cell undertow-corrected velocity
-    Ubed = Vector{Float64}(undef, jr)
-    @inbounds for j in 1:jr
-        Ubed[j] = _undertow_bed(config, state, j, state.umean[j])
-    end
-
-    # Per-cell, per-fraction relaxation coefficient α(j,k)
-    @inbounds for k in 1:nf
-        ws_k = state.ws_fractions[k]
-        # Boundary: at offshore (j=1), assume equilibrium (no upstream cloud)
-        state.vs[1, k] = vs_eq[1, k]
-
-        # ── Forward sweep (handles U_bed > 0 cells) ─────────────────────────
-        for j in 2:jr
-            U_j = Ubed[j]
-            U_j > 0 || continue   # skip when undertow / no flow this direction
-            τ = isnan(tau_cfg) ? max(state.h[j], 0.05) / max(ws_k, 1e-6) : tau_cfg
-            L_lag = max(abs(U_j) * τ, L_min)
-            α = clamp(dx / L_lag, 0.0, cap_α)
-            state.vs[j, k] = state.vs[j-1, k] + α * (vs_eq[j, k] - state.vs[j-1, k])
-        end
-
-        # ── Backward sweep (handles U_bed < 0 cells — typical undertow) ─────
-        # For these cells, the upstream value is at j+1 (sediment flowing
-        # from landward toward seaward).  Run after forward sweep so any
-        # forward-only nodes already have their relaxed values to feed in.
-        for j in (jr-1):-1:1
-            U_j = Ubed[j]
-            U_j < 0 || continue
-            τ = isnan(tau_cfg) ? max(state.h[j], 0.05) / max(ws_k, 1e-6) : tau_cfg
-            L_lag = max(abs(U_j) * τ, L_min)
-            α = clamp(dx / L_lag, 0.0, cap_α)
-            # Upstream = j+1 (further landward = where the cloud originated)
-            state.vs[j, k] = state.vs[j+1, k] + α * (vs_eq[j, k] - state.vs[j+1, k])
-        end
-    end
-
-    # ── Recompute qsx[j,k] from the lagged volume ──────────────────────────────
-    # Bedload qbx[j,k] is left untouched (no phase-lag for bedload).  The
-    # kernels store state.vs[j,k] **already weighted by comp_k**, so the
-    # recomputation does NOT multiply by comp_k a second time:
-    #
-    #     qsx[j,k] = aslope · U_bed · v_s,lag(comp-weighted)
-    #
-    # qraw_total must also be updated because the q_total smoothing pass
-    # that follows uses it.
-    @inbounds for j in 1:jr
-        U_bed_j = Ubed[j]
-        as_j = state.aslope[j]
-        qraw_acc = 0.0
-        for k in 1:nf
-            qsx_new = as_j * U_bed_j * state.vs[j, k]
-            state.qsx[j, k] = qsx_new
-            state.q[j, k] = (state.qbx[j, k] + qsx_new) / sporo1
-            qraw_acc += state.q[j, k]
-        end
-        qraw_total[j] = qraw_acc
-    end
-    return state
+@inline function _xbeach_slope_suspended(config::CshoreConfig, state::CshoreState, j::Int, l::Int, vs::Float64, u_adv::Float64)
+    f = config.user.bed.transport.xbeach_facsl
+    f > 0.0 || return 0.0
+    return -f * vs * abs(u_adv) * state.exner_ws.tslope[j]
+end
+@inline function _xbeach_slope_bedload(config::CshoreConfig, state::CshoreState, j::Int, l::Int, qb::Float64)
+    f = config.user.bed.transport.xbeach_facsl
+    f > 0.0 || return qb
+    return qb - f * abs(qb) * state.exner_ws.tslope[j]
 end
 
-# ---------------------------------------------------------------------------
-# Bailard (1981) velocity-moment suspended transport correction.
-#
-# Adds (or replaces) qsx with two physically-motivated terms from the
-# decomposition of ⟨|u|³·u⟩ for u(t) = U + u_w(t):
-#
-#   q_xc(j,k) = aslope · K_s(k) · γ_xc · ustd³ · U_bed       (cross term)
-#   q_sk(j,k) = aslope · K_s(k) · γ_sk · ustd⁴ · Sk          (skewness term)
-#   q_as(j,k) = aslope · K_s(k) · γ_as · ustd⁴ · As          (asymmetry term)
-#
-# with K_s(k) = ε_s / ((s−1)·g·w_s,k)  [s³/m²].  Units check:
-#   [s³/m²] · [m³/s³] · [m/s] = m²/s  ✓   (cross term)
-#   [s³/m²] · [m⁴/s⁴] · [-]   = m²/s  ✓   (skewness/asymmetry)
-#
-# Sign convention: U_bed < 0 = undertow → q_xc < 0 = offshore;
-# Sk > 0 (crest > trough) → q_sk > 0 = onshore.  Cross + skewness terms
-# therefore sum to a profile that flips sign across the breakpoint —
-# producing the sharp ∂q/∂x required for bar formation.
-#
-# Bedload Bailard term ⟨|u|²·u⟩ is *not* added here; the existing
-# pb·gslope·ustd³ formulation is its instantaneous-equilibrium analog.
-# ---------------------------------------------------------------------------
-function _apply_bailard!(state::CshoreState, config::CshoreConfig,
-    jr::Int, nf::Int, sporo1::Float64,
-    qraw_total::Vector{Float64})
-    nl = nonlinearity(config)
-    sed = config.sediment
-    sgm1 = submerged_sgm1(sed)
-    # Note: nl.skewness / nl.asymmetry already absorb the old Bailard
-    # gamma_sk / gamma_as factors (see fanout in nonlinearity()), so they
-    # multiply u_rms⁴·Sk / u_rms⁴·As directly here.
-
-    # Per-cell undertow-corrected velocity (consistent with phase-lag use)
-    Ubed = Vector{Float64}(undef, jr)
-    @inbounds for j in 1:jr
-        Ubed[j] = _undertow_bed(config, state, j, state.umean[j])
-    end
-
-    @inbounds for j in 1:jr
-        u_rms = state.ustd[j]
-        u_rms <= 1e-6 && continue
-        u_rms2 = u_rms * u_rms
-        u_rms3 = u_rms2 * u_rms
-        u_rms4 = u_rms2 * u_rms2
-        U = Ubed[j]
-        Sk_j = state.skewness[j]
-        As_j = state.asymmetry[j]
-        aslope = state.aslope[j]
-
-        qraw_acc = 0.0
-        for k in 1:nf
-            ws_k = state.ws_fractions[k]
-            ws_k <= 1e-6 && continue
-            K_s = nl.bailard_eps_s / (sgm1 * GRAV * ws_k)
-
-            comp_k = _pickup_weight(state, config, j, k)
-            if comp_k ≤ 0 && sum(view(state.active_frac, j, :)) ≤ 0
-                comp_k = config.multifraction.initial_fractions[k]
-            end
-
-            q_xc = nl.bailard_gamma_xc * u_rms3 * U
-            q_sk = nl.skewness * u_rms4 * Sk_j
-            q_as = nl.asymmetry * u_rms4 * As_j
-            q_bailard = K_s * (q_xc + q_sk + q_as) * aslope * comp_k
-
-            if nl.bailard_additive
-                state.qsx[j, k] += q_bailard
-            else
-                state.qsx[j, k] = q_bailard
-            end
-            state.q[j, k] = (state.qbx[j, k] + state.qsx[j, k]) / sporo1
-            qraw_acc += state.q[j, k]
-        end
-        qraw_total[j] = qraw_acc
-    end
-    return state
-end
-
-@inline function _undertow_bed(config::CshoreConfig, state::CshoreState,
-    j::Int, U_mean::Float64)
-    config.undertow === nothing && return U_mean
-    und = config.undertow
-    und.enabled || return U_mean
-    h = max(state.h[j], und.h_min)
-    h <= 0.0 && return U_mean
-
-    if und.mode == :hrms_h
-        ratio = state.hrms[j] / h
-        # Only apply where wave breaking has nontrivial Hrms/h
-        ratio <= 0.05 && return U_mean
-        amp = 1.0 + und.alpha * ratio^und.exponent
-        amp = min(amp, und.cap)
-        return U_mean * amp
-    elseif und.mode == :dissipation
-        Db = state.dbsta[j]
-        Db <= 0.0 && return U_mean
-        cp_j = state.cp[j]
-        cp_j <= 1e-3 && return U_mean
-        # ΔU = β · D_b / (g · h · c_p) — always offshore-directed
-        delta = und.alpha * Db / (GRAV * h * cp_j)
-        # Sign convention: in CSHORE +x is onshore, undertow is negative.
-        # We *strengthen* the existing return flow (sign-preserving on U_mean
-        # if it's already negative; otherwise add an offshore component).
-        U_bed = U_mean - delta
-        # Cap relative amplification to prevent unphysical near-bed velocities
-        if abs(U_mean) > 1e-6
-            amp = abs(U_bed) / abs(U_mean)
-            amp > und.cap && (U_bed = sign(U_bed) * und.cap * abs(U_mean))
-        end
-        return U_bed
-    else
-        return U_mean
-    end
-end
+@inline _umean_tr(config::CshoreConfig, state::CshoreState, j::Int) =
+    config.user.bed.transport.swash_transport_unblended ? state.umean_wave[j] : state.umean[j]
+@inline _ustd_tr(config::CshoreConfig, state::CshoreState, j::Int) =
+    config.user.bed.transport.swash_transport_unblended ? state.ustd_wave[j] : state.ustd[j]
 
 """
     _transport_kernel(::OriginalCshoreTransport, ...)
 
-FORTRAN SEDTRA bedload/suspended with `comp[k]` availability weighting.
-Used for single-grain runs and as the FORTRAN-parity reference. In the
-surf zone this formula produces little grain-size discrimination because
-`pb_k` and `ps_k` saturate near 1 for all grain sizes.
+cshore.f SEDTRA bedload and suspended load, weighted by the availability `comp_k`.
 """
 @inline function _transport_kernel(::OriginalCshoreTransport,
-    state::CshoreState, config::CshoreConfig,
-    j::Int, l::Int, k::Int, comp_k::Float64,
-    bld::Float64, effb::Float64, efff::Float64,
-    bedlm::Float64, isedav::Int)
-    mf = config.multifraction
-    sed = config.sediment
-    ustd_j = state.ustd[j]
-    us = state.usta[j]
+                                   state::CshoreState, config::CshoreConfig,
+                                   j::Int, l::Int, k::Int, comp_k::Float64,
+                                   bld::Float64, effb::Float64, efff::Float64,
+                                   bedlm::Float64, isedav::Int)
+    mf  = multifraction(config.user)
+    sed = sediment(config.user)
+    ustd_j = _ustd_tr(config, state, j)
+    us     = state.usta[j]
 
-    d_k = mf.grain_sizes[k]
-    ws_k = state.ws_fractions[k]
+    d_k      = mf.grain_sizes[k]
+    ws_k     = state.ws_fractions[k]
     gsd50s_k = state.gsd50s_fractions[k]
-    wfsgm1_k = ws_k * submerged_sgm1(sed)
+    wfsgm1_k = ws_k * (sed.sg - 1.0)
 
-    # IG wave orbital velocity contribution (IgConfig, Layer 1–2 output).
-    # Added in quadrature to short-wave ustd: ustd_comb = sqrt(ustd_ss² + ustd_ig²).
-    # Only applied when IgConfig is active AND ustd_ig_in_transport = true.
-    ustd_ss = if config.ig !== nothing && config.ig.ustd_ig_in_transport
-        ustd_ig_j = state.ustd_ig[j]
-        sqrt(ustd_j * ustd_j + ustd_ig_j * ustd_ig_j)
-    else
-        ustd_j
-    end
-
-    # When IV_TRANSPORT=1, augment bed shear with the alongshore current vmean.
-    # The current increases the combined bed orbital+current velocity used for
-    # motion initiation (rb, rs) and bedload magnitude (ustd_eff³), while the
-    # dissipation-driven suspended stirring (vs_k) and undertow-directed
-    # suspended transport (qsx) remain unchanged.  This naturally increases
-    # transport at bar depth where waves alone may be near-threshold, without
-    # disrupting the wave-dissipation peak that tracks the outer bar.
-    v_j = config.options.iv_transport == 1 ? state.vmean[j] : 0.0
-    ustd_eff = sqrt(ustd_ss * ustd_ss + v_j * v_j)
+    v_j = config.user.hydro.v_transport ? state.vmean[j] : 0.0
+    ustd_eff = sqrt(ustd_j * ustd_j + v_j * v_j)
     ustd_eff = max(ustd_eff, 1e-10)
 
-    rb = sqrt(max(gsd50s_k / state.fb2[j, l], 0.0)) / ustd_eff
+    ucb_g = _stone_ucb(config, d_k)
+    rb = isfinite(ucb_g) ? ucb_g * sqrt(state.hiding[j, k]) / ustd_eff :
+                           sqrt(max(gsd50s_k * state.hiding[j, k] / state.fb2[j, l], 0.0)) / ustd_eff
     rs = ws_k / ustd_eff / state.fb2[j, l]^0.3333
 
     pb_k = 0.5 * (erfcc((rb + us) / SQR2) + erfcc((rb - us) / SQR2))
@@ -839,185 +888,122 @@ surf zone this formula produces little grain-size discrimination because
     ps_k = min(ps_k, pb_k)
 
     slope_fac = sqrt(1.0 + state.bslope[j, l]^2)
-    # When roller is active, roller dissipation (rbeta*rq) replaces wave
-    # breaking dissipation (dbsta) as the suspended sediment stirring term.
-    db_eff = config.options.iroll == 1 ? state.rbeta[j] * state.rq[j] : state.dbsta[j]
+    db_eff = config.user.hydro.roller ? state.rbeta[j] * state.rq[j] : state.dbsta[j]
     vs_k = ps_k * (efff * state.dfsta[j] + effb * db_eff) / wfsgm1_k
     vs_k *= slope_fac
 
-    bq = bld * (0.5 + state.qbreak[j])
+    bq = _bedload_bq(state, config, bld, j, isfinite(ucb_g))
     qbx_k = bq * pb_k * state.gslope[j] * ustd_eff^3
+    smag = _stone_magnitude(config, ucb_g)
+    mag_k = smag ? bq * pb_k * ustd_eff^3 : 0.0
 
-    # Nonlinear wave asymmetry/skewness (Ruessink et al. 2012).
-    # Adds an onshore-biased bedload term proportional to velocity
-    # skewness Sk (captures crest-trough asymmetry) and asymmetry As
-    # (acceleration skewness, sawtooth wave shape).
-    # Sk drives steady onshore transport in the shoaling zone;
-    # As captures the "boundary-layer streaming" acceleration effect.
-    # Gated by WaveNonlinearityConfig.enabled (or legacy iasym>0 via fanout).
     if nonlinearity(config).enabled
-        fsk_j, fas_j = _skew_coupling(config, state.ursell[j])
+        fsk_j, fas_j = _skew_coupling(config)
         qbx_k += bq * pb_k * state.gslope[j] * ustd_eff^3 *
-                 (fsk_j * state.skewness[j] + fas_j * state.asymmetry[j])
+                 (fsk_j * state.skewness[j] - fas_j * state.asymmetry[j])
+        mag_k *= abs(1.0 + fsk_j * state.skewness[j] - fas_j * state.asymmetry[j])
     end
 
-    if abs(isedav) ≥ 1
-        dum = state.hp[j, l]
-        brf = dum ≥ d_k ? 1.0 : (dum / d_k)^bedlm
+    if abs(isedav) ≥ 1 || _stone_on_sand(config)
+        brf = _supply_brf(state, config, j, l, d_k, bedlm)
         qbx_k *= brf
-        vs_k *= brf
+        vs_k  *= brf
+        mag_k *= brf
     end
+    smag && (state.qb_mag[j, k] = mag_k * comp_k)
 
-    # Undertow vertical-structure correction (only inside the kernel; depth-
-    # averaged umean elsewhere is unchanged). Falls back to umean when the
-    # UndertowConfig is absent or disabled.
-    U_bed = _undertow_bed(config, state, j, state.umean[j])
-    qsx_k = state.aslope[j] * U_bed * vs_k
+    U_bed = _umean_tr(config, state, j)
+    qbx_k = _xbeach_slope_bedload(config, state, j, l, qbx_k)
+    qsx_k = state.aslope[j] * U_bed * vs_k +
+            _xbeach_slope_suspended(config, state, j, l, vs_k, U_bed)
 
-    # Availability weighting — avoids nf× over-transport for the original-
-    # CSHORE formula (sorting is weak anyway, so this is the right trade).
     qbx_k *= comp_k
     qsx_k *= comp_k
-    vs_k *= comp_k
+    vs_k  *= comp_k
 
     return qbx_k, qsx_k, pb_k, ps_k, vs_k
 end
 
-# ============================================================================
-# Soulsby-Van Rijn (1997) kernel — valid for all grain sizes
-# ============================================================================
-
 """
     _transport_kernel(::SvrTransport, ...) -> (qbx_k, qsx_k, pb_k, ps_k, vs_k)
 
-Soulsby-Van Rijn (1997) combined bedload + suspended load formula.
-Reference: Soulsby, R.L. (1997) "Dynamics of Marine Sands", Thomas Telford.
-
-Key equations:
-  Ucr = critical depth-averaged velocity (grain-size dependent)
-  Asb = 0.005·h·(d/h)^1.2 / [(s-1)·g·d]^0.6  (bedload coefficient)
-  Ass = 0.012·d·D*^(-0.6) / [(s-1)·g·d]^0.6   (suspended coefficient)
-  qt  = (Asb + Ass) · [sqrt(U² + 0.018/Cd·Urms²) - Ucr]^2.4
+Soulsby-Van Rijn formula (Soulsby 1997, "Dynamics of Marine Sands"):
+qt = (Asb + Ass)·Ū·[sqrt(Ū² + 0.018/Cd·Urms²) − Ucr]^2.4, Asb, Ass ∝ [(s−1)g d]^−1.2 (eq. 136).
 """
 @inline function _transport_kernel(::SvrTransport,
-    state::CshoreState, config::CshoreConfig,
-    j::Int, l::Int, k::Int, comp_k::Float64,
-    bld::Float64, effb::Float64, efff::Float64,
-    bedlm::Float64, isedav::Int)
-    mf = config.multifraction
-    sed = config.sediment
+                                   state::CshoreState, config::CshoreConfig,
+                                   j::Int, l::Int, k::Int, comp_k::Float64,
+                                   bld::Float64, effb::Float64, efff::Float64,
+                                   bedlm::Float64, isedav::Int)
+    mf  = multifraction(config.user)
+    sed = sediment(config.user)
+    s   = sed.sg
     d_k = mf.grain_sizes[k]
     h_j = state.h[j]
-    h_j = max(h_j, 0.01)  # minimum depth
+    h_j = max(h_j, 0.01)
 
-    # Dimensionless grain size D* — uses ρ_s/ρ_w-1 (seawater-aware), not sg-1.
     ν = 1.0e-6
-    sgm1 = submerged_sgm1(sed)
-    dstar = d_k * (sgm1 * GRAV / ν^2)^(1.0 / 3.0)
+    sgm1 = s - 1.0
+    dstar = d_k * (sgm1 * GRAV / ν^2)^(1.0/3.0)
 
-    # Critical depth-averaged velocity (Soulsby 1997, eq. 75-76)
     Ucr_d = if d_k ≤ 0.5e-3
-        # Fine: threshold from Shields via log-profile
         0.19 * d_k^0.1 * log10(4.0 * h_j / max(d_k, 1e-8))
     else
-        # Coarse: modified formula
         8.5 * d_k^0.6 * log10(4.0 * h_j / max(d_k, 1e-8))
     end
-    Ucr = max(Ucr_d, 0.01)
+    Ucr = max(Ucr_d, 0.01) * sqrt(state.hiding[j, k])
 
-    # Drag coefficient from friction factor
-    Cd = max(state.fb2[j, l], 1e-6)
+    Cd = (0.40 / max(log(h_j / 0.006) - 1.0, 1.0))^2
 
-    # Effective velocity. With IV_TRANSPORT=1, the alongshore mean current
-    # `vmean` contributes to total bed-shear, increasing entrainment when
-    # waves are weak. With IV_TRANSPORT=0 (default), behavior is FORTRAN-
-    # parity (cross-shore mean only).
-    # svr_wave_scale and svr_current_scale allow independent calibration of the
-    # wave-orbital and mean-flow contributions to Ueff before the power law,
-    # enabling separate tuning of wave-driven vs current-driven transport.
-    U_x = _undertow_bed(config, state, j, state.umean[j])
-    V_y = config.options.iv_transport == 1 ? state.vmean[j] : 0.0
+    U_x  = _umean_tr(config, state, j)
+    V_y  = config.user.hydro.v_transport ? state.vmean[j] : 0.0
     Umag = sqrt(U_x * U_x + V_y * V_y)
-    # IG orbital velocity contribution (IgConfig). Add IG in quadrature to
-    # short-wave Urms so the SVR Ueff integrates both energy components.
-    Urms_ss = state.ustd[j]
-    Urms = if config.ig !== nothing && config.ig.ustd_ig_in_transport
-        sqrt(Urms_ss^2 + state.ustd_ig[j]^2)
-    else
-        Urms_ss
-    end
-    wave_sc = config.multifraction.svr_wave_scale
-    curr_sc = config.multifraction.svr_current_scale
+    Urms = state.ustd[j]
+    wave_sc = config.user.bed.transport.svr_wave_scale
+    curr_sc = config.user.bed.transport.svr_current_scale
     Ueff = sqrt(curr_sc * Umag * Umag + wave_sc * 0.018 / Cd * Urms^2)
 
     if Ueff ≤ Ucr
         return 0.0, 0.0, 0.0, 0.0, 0.0
     end
 
-    # Transport coefficients (Soulsby 1997)
-    denom = (sgm1 * GRAV * d_k)^0.6
+    denom = (sgm1 * GRAV * d_k)^1.2
     Asb = 0.005 * h_j * (d_k / h_j)^1.2 / max(denom, 1e-12)
     Ass = 0.012 * d_k * max(dstar, 0.1)^(-0.6) / max(denom, 1e-12)
 
-    # Total transport magnitude
     excess = (Ueff - Ucr)^2.4
-    svr_scale = config.multifraction.svr_scale
-    qb_mag = svr_scale * Asb * excess   # bedload component (scaled)
-    qs_mag = svr_scale * Ass * excess   # suspended component (scaled)
+    svr_scale = config.user.bed.transport.svr_scale
+    qb_mag = svr_scale * Asb * Umag * excess
+    qs_mag = svr_scale * Ass * Umag * excess
 
-    # Direction. With IV_TRANSPORT=1, the cross-shore direction smoothly
-    # blends from the standard sign(U_x)·gslope formulation (when waves and
-    # cross-shore current dominate) toward a slope-cascade direction
-    # (sign(downhill)·bs_factor) when the alongshore current dominates.
-    # The blend weight w = |V| / (wave_drive + |V|).
-    #
-    # Direction — split bedload vs suspended, matching the wave-averaged physics
-    # of the original CSHORE formula:
-    #
-    #   Bedload  (qbx): wave-driven → net ONSHORE by default (gslope > 0).
-    #     Waves are the primary driver of near-bed bedload; even in the surf
-    #     zone the asymmetric wave orbital velocity produces a net onshore
-    #     bedload tendency.  This mirrors original CSHORE: bld·pb·gslope·ustd³
-    #     is always positive (onshore) because ustd > 0 and gslope ≈ +1.
-    #
-    #   Suspended load (qsx): undertow-driven → OFFSHORE in the surf zone.
-    #     The mean cross-shore current (umean < 0 = undertow) advects suspended
-    #     material offshore.  sign_u = sign(umean).
-    #
-    # With IV_TRANSPORT=1 and a significant V current, a blended downslope-
-    # cascade term (weight w) represents the cross-shore consequence of
-    # current-driven stirring settling under gravity.
-    sign_u = U_x ≥ 0 ? 1.0 : -1.0   # used by suspended load only
+    sign_u = U_x ≥ 0 ? 1.0 : -1.0
 
-    # ── Bedload: wave-driven, onshore by default ──────────────────────────────
-    cross_factor_bed = state.gslope[j]   # +gslope → onshore (no sign_u)
+    cross_factor_bed = state.gslope[j]
 
-    if config.options.iv_transport == 1 && abs(V_y) > 1e-6
+    if config.user.hydro.v_transport && abs(V_y) > 1e-6
         wave_drive = abs(U_x) + Urms * sqrt(0.018 / Cd)
         w = abs(V_y) / (wave_drive + abs(V_y) + 1e-6)
-        bs = state.bslope[j]
+        bs = state.exner_ws.tslope[j]
         if abs(bs) > 1e-6
-            sign_down = -sign(bs)                        # downhill in CSHORE +x convention
-            bs_factor = min(abs(bs) / sed.tanphi, 1.0)   # 0 on flat, 1 at repose
+            sign_down = -sign(bs)
+            bs_factor = min(abs(bs) / sed.tanphi, 1.0)
             cross_factor_bed = (1.0 - w) * state.gslope[j] +
-                               w * sign_down * bs_factor
+                                      w  * sign_down * bs_factor
         end
-        # negligible slope: pure wave-driven onshore, no change
     end
 
     qbx_k = qb_mag * cross_factor_bed
 
-    # ── Suspended load: undertow-driven, offshore in surf zone ────────────────
     asuspended = state.aslope[j]
-    if config.options.iv_transport == 1 && abs(V_y) > 1e-6
+    if config.user.hydro.v_transport && abs(V_y) > 1e-6
         wave_drive = abs(U_x) + Urms * sqrt(0.018 / Cd)
         w = abs(V_y) / (wave_drive + abs(V_y) + 1e-6)
-        bs = state.bslope[j]
+        bs = state.exner_ws.tslope[j]
         if abs(bs) > 1e-6
             sign_down = -sign(bs)
             bs_factor = min(abs(bs) / sed.tanphi, 1.0)
             qsx_k = (1.0 - w) * sign_u * qs_mag * asuspended +
-                    w * sign_down * qs_mag * bs_factor
+                           w  * sign_down * qs_mag * bs_factor
         else
             qsx_k = (1.0 - w) * sign_u * qs_mag * asuspended
         end
@@ -1025,28 +1011,21 @@ Key equations:
         qsx_k = sign_u * qs_mag * asuspended
     end
 
-    # Nonlinear wave asymmetry (Ruessink 2012): positive Sk biases bedload
-    # onshore; applied as an additive term scaled by bedload magnitude.
-    # Gated by WaveNonlinearityConfig.enabled (or legacy iasym>0 via fanout).
     if nonlinearity(config).enabled
-        fsk_j, fas_j = _skew_coupling(config, state.ursell[j])
+        fsk_j, fas_j = _skew_coupling(config)
         qbx_k += qb_mag * state.gslope[j] *
-                 (fsk_j * state.skewness[j] + fas_j * state.asymmetry[j])
+                 (fsk_j * state.skewness[j] - fas_j * state.asymmetry[j])
     end
 
-    # BRF supply limitation
-    if abs(isedav) ≥ 1
-        hp_j = state.hp[j, l]
-        brf = hp_j ≥ d_k ? 1.0 : (hp_j / d_k)^bedlm
+    if abs(isedav) ≥ 1 || _stone_on_sand(config)
+        brf = _supply_brf(state, config, j, l, d_k, bedlm)
         qbx_k *= brf
         qsx_k *= brf
     end
 
-    # Availability weighting
     qbx_k *= comp_k
     qsx_k *= comp_k
 
-    # Probabilities (diagnostic — not used in formula but stored)
     pb_k = Ueff > Ucr ? 1.0 : 0.0
     ps_k = pb_k
     vs_k = abs(qsx_k) / max(abs(state.umean[j]), 1e-10)
@@ -1057,8 +1036,7 @@ end
 """
     _transport_kernel_oblique(state, config, j, l, k, comp_k, bld, effb, efff, bedlm, isedav)
 
-Oblique-incidence sediment transport kernel for IANGLE=1. Returns a 7-tuple:
-  `(qbx_k, qsx_k, qby_k, qsy_k, pb_k, ps_k, vs_k)`
+Oblique-incidence transport kernel (IANGLE=1). Returns `(qbx_k, qsx_k, qby_k, qsy_k, pb_k, ps_k, vs_k)`.
 """
 @inline function _transport_kernel_oblique(
     state::CshoreState, config::CshoreConfig,
@@ -1066,32 +1044,30 @@ Oblique-incidence sediment transport kernel for IANGLE=1. Returns a 7-tuple:
     bld::Float64, effb::Float64, efff::Float64,
     bedlm::Float64, isedav::Int,
 )
-    mf = config.multifraction
-    sed = config.sediment
+    mf  = multifraction(config.user)
+    sed = sediment(config.user)
 
-    d_k = mf.grain_sizes[k]
-    ws_k = state.ws_fractions[k]
+    d_k      = mf.grain_sizes[k]
+    ws_k     = state.ws_fractions[k]
     gsd50s_k = state.gsd50s_fractions[k]
-    wfsgm1_k = ws_k * submerged_sgm1(sed)
+    wfsgm1_k = ws_k * (sed.sg - 1.0)
 
-    ustd_j = state.ustd[j]
-    cth = state.ctheta[j]
-    sth = state.stheta[j]
+    ustd_j = _ustd_tr(config, state, j)
+    cth    = state.ctheta[j]
+    sth    = state.stheta[j]
 
-    # Oblique velocity projection
-    us_j = state.usta[j]
-    vs_j = state.vsta[j]
-    wsta = us_j * cth + vs_j * sth      # projected along wave dir
-    vcus = vs_j * cth - us_j * sth      # cross-wave component
-    vcus2 = vcus * vcus
+    us_j   = state.usta[j]
+    vs_j   = state.vsta[j]
+    wsta   = us_j * cth + vs_j * sth
+    vcus   = vs_j * cth - us_j * sth
+    vcus2  = vcus * vcus
 
-    # Sigt for oblique = ustd / ctheta
     sigt = ustd_j / max(abs(cth), 1e-10)
 
-    rb = sqrt(gsd50s_k / state.fb2[j, l]) / sigt
+    ucb_g = _stone_ucb(config, d_k)
+    rb = isfinite(ucb_g) ? ucb_g * sqrt(state.hiding[j, k]) / sigt : sqrt(gsd50s_k * state.hiding[j, k] / state.fb2[j, l]) / sigt
     rs = ws_k / sigt / state.fb2[j, l]^0.3333
 
-    # Oblique threshold
     fs = rs * rs - vcus2
     if fs < 0.0
         ps_k = 1.0
@@ -1109,151 +1085,74 @@ Oblique-incidence sediment transport kernel for IANGLE=1. Returns a 7-tuple:
     end
     ps_k = min(ps_k, pb_k)
 
-    # When roller is active, roller dissipation (rbeta*rq) replaces dbsta.
     slope_fac = sqrt(1.0 + state.bslope[j, l]^2)
-    db_eff = config.options.iroll == 1 ? state.rbeta[j] * state.rq[j] : state.dbsta[j]
+    db_eff = config.user.hydro.roller ? state.rbeta[j] * state.rq[j] : state.dbsta[j]
     vs_k = ps_k * (efff * state.dfsta[j] + effb * db_eff) / wfsgm1_k
     vs_k *= slope_fac
 
-    bq = bld * (0.5 + state.qbreak[j])
+    bq = _bedload_bq(state, config, bld, j, isfinite(ucb_g))
     vsta2 = vs_j * vs_j
-    twos = 2.0 * sth
-    dum = bq * pb_k * (ustd_j^2 + state.vstd[j]^2)^1.5
+    twos  = 2.0 * sth
+    dum   = bq * pb_k * (ustd_j^2 + state.vstd[j]^2)^1.5
 
     qbx_k = dum * state.gslope[j] * (1.0 + us_j * vsta2 + twos * vcus)
     qby_k = dum * (vs_j * (1.0 + us_j^2 + vsta2) + twos * wsta)
+    smag = _stone_magnitude(config, ucb_g)
+    mag_k = smag ? dum * abs(1.0 + us_j * vsta2 + twos * vcus) : 0.0
 
-    # Nonlinear wave asymmetry (Ruessink 2012): onshore-biased bedload
-    # from velocity skewness and acceleration asymmetry.
-    # Gated by WaveNonlinearityConfig.enabled (or legacy iasym>0 via fanout).
     if nonlinearity(config).enabled
-        fsk_j, fas_j = _skew_coupling(config, state.ursell[j])
+        fsk_j, fas_j = _skew_coupling(config)
         qbx_k += dum * state.gslope[j] *
-                 (fsk_j * state.skewness[j] + fas_j * state.asymmetry[j])
+                 (fsk_j * state.skewness[j] - fas_j * state.asymmetry[j])
+        mag_k = smag ? dum * abs(1.0 + us_j * vsta2 + twos * vcus + fsk_j * state.skewness[j] - fas_j * state.asymmetry[j]) : 0.0
     end
 
-    # BRF supply limitation
-    if abs(isedav) ≥ 1
-        dum_hp = state.hp[j, l]
-        brf = dum_hp ≥ d_k ? 1.0 : (dum_hp / d_k)^bedlm
-        vs_k *= brf
+    if abs(isedav) ≥ 1 || _stone_on_sand(config)
+        brf = _supply_brf(state, config, j, l, d_k, bedlm)
+        vs_k  *= brf
         qbx_k *= brf
         qby_k *= brf
+        mag_k *= brf
     end
+    smag && (state.qb_mag[j, k] = mag_k * comp_k)
 
-    U_bed = _undertow_bed(config, state, j, state.umean[j])
-    qsx_k = state.aslope[j] * U_bed * vs_k
+    U_bed = _umean_tr(config, state, j)
+    qbx_k = _xbeach_slope_bedload(config, state, j, l, qbx_k)
+    qsx_k = state.aslope[j] * U_bed * vs_k +
+            _xbeach_slope_suspended(config, state, j, l, vs_k, U_bed)
     qsy_k = state.vmean[j] * vs_k
 
-    # Availability weighting
     qbx_k *= comp_k
     qsx_k *= comp_k
     qby_k *= comp_k
     qsy_k *= comp_k
-    vs_k *= comp_k
+    vs_k  *= comp_k
 
     return qbx_k, qsx_k, qby_k, qsy_k, pb_k, ps_k, vs_k
 end
 
-# ============================================================================
-# Meyer-Peter-Müller (1948) kernel — gravel bedload only
-# ============================================================================
-
-"""
-    _mpm_kernel(state, config, j, l, k, comp_k, bedlm, isedav)
-
-Meyer-Peter-Müller (1948) bedload formula for gravel/cobble.
-Reference: Meyer-Peter, E. & Müller, R. (1948), IAHR.
-
-    τ* = fb2 · ustd² / [g · (s-1) · d_k]
-    qb = 8 · sqrt(g · (s-1) · d³) · max(0, τ* - τ*_cr)^1.5
-
-Returns `(qbx_k, 0.0, pb_k, 0.0, 0.0)` — **no suspended load** (gravel
-does not suspend in the water column).
-"""
-@inline function _mpm_kernel(
-    state::CshoreState, config::CshoreConfig,
-    j::Int, l::Int, k::Int, comp_k::Float64,
-    bedlm::Float64, isedav::Int,
-)
-    mf = config.multifraction
-    sed = config.sediment
-    d_k = mf.grain_sizes[k]
-
-    sgm1 = submerged_sgm1(sed)   # ρ_s/ρ_w - 1 (seawater-aware)
-    ustd_j = state.ustd[j]
-    ustd_j ≤ 1e-10 && return (0.0, 0.0, 0.0, 0.0, 0.0)
-
-    # Shields parameter: τ* = fb2 · u*² / [g(s-1)d]
-    # where u* ≈ sqrt(fb2) · ustd (bottom shear velocity)
-    fb2_j = state.fb2[j, l]
-    tau_star = fb2_j * ustd_j^2 / (GRAV * sgm1 * d_k)
-
-    # Critical Shields (Soulsby 1997 curve)
-    tau_cr = state.theta_cr_fractions[k]
-
-    excess = tau_star - tau_cr
-    if excess ≤ 0.0
-        return 0.0, 0.0, 0.0, 0.0, 0.0
-    end
-
-    # MPM formula: qb* = 8 · (τ* - τ*_cr)^1.5
-    # Dimensional: qb = qb* · sqrt(g(s-1)d³)
-    qb_dim = 8.0 * sqrt(GRAV * sgm1 * d_k^3) * excess^1.5
-
-    # Direction: follows slope correction (downslope bedload)
-    qbx_k = qb_dim * state.gslope[j]
-
-    # BRF supply limitation
-    if abs(isedav) ≥ 1
-        hp_j = state.hp[j, l]
-        brf = hp_j ≥ d_k ? 1.0 : (hp_j / d_k)^bedlm
-        qbx_k *= brf
-    end
-
-    # Availability weighting
-    qbx_k *= comp_k
-
-    # Probability of motion (diagnostic)
-    pb_k = excess > 0 ? min(1.0, excess / tau_cr) : 0.0
-
-    # No suspended load for gravel
-    return qbx_k, 0.0, pb_k, 0.0, 0.0
-end
-
-# ============================================================================
-# SizeAdaptiveTransport — per-fraction dispatch by grain size
-# ============================================================================
-
 """
     _transport_kernel(::SizeAdaptiveTransport, ...) -> 5-tuple
 
-Dispatches per-fraction based on grain diameter:
-- d < threshold (default 2 mm): Original CSHORE formula (sand) by default.
-  When `iv_transport=1`, sand falls through to the Soulsby-Van Rijn kernel
-  instead, because the original CSHORE bedload `~ ustd³` is purely wave-
-  driven and zeroes out without waves; SVR carries a current-aware
-  entrainment term that reads vmean.
-- d ≥ threshold: Meyer-Peter-Müller (gravel bedload only).
+d < threshold: original CSHORE kernel (Soulsby-Van Rijn with `v_transport`);
+d ≥ threshold: original kernel with the stone/gravel branch (`_stone_ucb`).
 """
 @inline function _transport_kernel(m::SizeAdaptiveTransport,
-    state::CshoreState, config::CshoreConfig,
-    j::Int, l::Int, k::Int, comp_k::Float64,
-    bld::Float64, effb::Float64, efff::Float64,
-    bedlm::Float64, isedav::Int)
-    d_k = config.multifraction.grain_sizes[k]
+                                   state::CshoreState, config::CshoreConfig,
+                                   j::Int, l::Int, k::Int, comp_k::Float64,
+                                   bld::Float64, effb::Float64, efff::Float64,
+                                   bedlm::Float64, isedav::Int)
+    d_k = config.user.initial.composition.grain_sizes[k]
     if d_k < m.gravel_threshold
-        if config.options.iv_transport == 1
-            # Sand + current-aware: Soulsby-Van Rijn (which honors iv_transport)
+        if config.user.hydro.v_transport
             return _transport_kernel(SvrTransport(),
                 state, config, j, l, k, comp_k, bld, effb, efff, bedlm, isedav)
         else
-            # Sand, FORTRAN parity: original CSHORE bedload
             return _transport_kernel(OriginalCshoreTransport(),
                 state, config, j, l, k, comp_k, bld, effb, efff, bedlm, isedav)
         end
     else
-        # Gravel: use MPM (bedload only)
-        return _mpm_kernel(state, config, j, l, k, comp_k, bedlm, isedav)
+        return _transport_kernel(OriginalCshoreTransport(),
+            state, config, j, l, k, comp_k, bld, effb, efff, bedlm, isedav)
     end
 end

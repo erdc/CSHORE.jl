@@ -1,47 +1,42 @@
 # Developed by N. Cohn, US Army Engineer Research and Development Center —
 # Coastal and Hydraulics Laboratory (2026).
 
-#==============================================================================
-porous.jl — Porous-layer flow (IPERM=1).
+@inline _hp_por(state::CshoreState, j::Int, l::Int)   = state.por_sep ? state.hp_por[j, l] : state.hp[j, l]
+@inline _zp_por(state::CshoreState, j::Int, l::Int)   = state.por_sep ? state.zpor[j, l] : state.zb_hard[j, l]
+@inline _ztop_por(state::CshoreState, j::Int, l::Int) = state.por_sep ? state.ztop_por[j, l] : Inf
 
-Computes the mean and oscillatory discharge velocity, water flux, and
-energy dissipation within a permeable layer (e.g., gravel beach,
-rubble-mound revetment) using the Forchheimer resistance equation.
+"""
+    _update_hp_por!(state, l)
 
-The porous layer acts as:
-  - An energy sink (DPSTA added to total dissipation in the energy equation)
-  - A water sink (QP reduces the effective cross-shore water flux)
-  - Both effects reduce wave setup and modify swash excursion
-==============================================================================#
+`hp_por = max(min(zb, ztop) - zp, 0)` on line `l`.
+"""
+function _update_hp_por!(state::CshoreState, l::Int)
+    @inbounds for j in 1:state.jmax[l]
+        d = min(state.zb[j, l], state.ztop_por[j, l]) - state.zpor[j, l]
+        state.hp_por[j, l] = d > 0.0 ? d : 0.0
+    end
+    return state
+end
 
 """
     porous_flow!(state, config, j, l, pkhsig, dedx)
 
-Computes porous-layer velocity moments and dissipation at node `j`:
-- `state.upmean[j]` — mean horizontal discharge velocity (m/s)
-- `state.upstd[j]`  — std dev of discharge velocity (m/s)
-- `state.qp[j]`     — water flux through porous layer (m²/s)
-- `state.dpsta[j]`  — energy dissipation rate in porous layer
-
-Arguments:
-- `pkhsig`: dimensionless wave parameter `k·σ` (product of wavenumber and sigma)
-- `dedx`: water-surface elevation gradient `∂η/∂x`
+Set the porous-layer discharge velocity mean `upmean` and std `upstd` (m/s), flux `qp` (m²/s) and
+dissipation `dpsta` at node `j`. `pkhsig`: wavenumber × σ; `dedx`: surface gradient ∂η/∂x.
 """
 function porous_flow!(state::CshoreState, config::CshoreConfig,
                       j::Int, l::Int, pkhsig::Float64, dedx::Float64)
-    hp_j = state.hp[j, l]
+    hp_j = _hp_por(state, j, l)
 
-    # No porous layer at this node — zero everything
     if hp_j == 0.0
         state.upmean[j] = 0.0
         state.upstd[j]  = 0.0
         state.dpsta[j]  = 0.0
-        state.qp[j]     = 0.0
+        config.user.solver.fortran_numerics || (state.qp[j] = 0.0)
         return nothing
     end
 
-    # Forchheimer resistance coefficients
-    p = config.porous
+    p = porous(config.user)
     wnu = p === nothing ? 1.0e-6 : p.wnu
     snp = p === nothing ? 0.4 : p.snp
     sdp = p === nothing ? 0.05 : p.sdp
@@ -53,19 +48,16 @@ function porous_flow!(state::CshoreState, config::CshoreConfig,
     besta1 = β1 / GRAV
     besta2 = β2 / GRAV
 
-    # Standard deviation of porous velocity (Forchheimer resistance)
     a_coef = 1.9 * besta1
     b2_val = besta2 / state.wt[j]
     b_coef = alsta + 1.9 * b2_val
     state.upstd[j] = 0.5 * (sqrt(b_coef^2 + 4.0 * a_coef * pkhsig) - b_coef) / a_coef
 
-    # Mean porous velocity from pressure gradient
-    sqrg1 = sqrt(2.0 / π)   # √(2/π)
+    sqrg1 = sqrt(2.0 / pif())
     a_fric = sqrg1 * (b2_val + besta1 * state.upstd[j])
     c_cos2 = state.ctheta[j]^2
     state.upmean[j] = -dedx / (alsta + a_fric * (1.0 + c_cos2))
 
-    # Stability clipping: limit |UPMEAN/UPSTD| ≤ 0.5
     upstd_j = state.upstd[j]
     if upstd_j > 0.0
         ratio = state.upmean[j] / upstd_j
@@ -76,10 +68,8 @@ function porous_flow!(state::CshoreState, config::CshoreConfig,
         end
     end
 
-    # Water flux through porous layer
     state.qp[j] = state.upmean[j] * hp_j
 
-    # Energy dissipation
     a2 = state.upmean[j]^2
     b2 = state.upstd[j]^2
     state.dpsta[j] = hp_j * (alsta * (a2 + b2) + a_fric * (2.0 * b2 + a2 * (1.0 + 2.0 * c_cos2)))

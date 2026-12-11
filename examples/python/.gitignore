@@ -1,0 +1,4 @@
+__pycache__/
+cases/**/*.nc
+cases/**/*.log
+cases/**/*_run.json

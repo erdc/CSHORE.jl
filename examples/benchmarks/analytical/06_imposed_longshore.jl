@@ -1,42 +1,15 @@
-#==============================================================================
-06_imposed_longshore.jl — V→DETADY inversion check (ICURRENT=1).
-
-Validates the new ICURRENT=1 capability: the user prescribes an alongshore
-current speed `vbc` at the offshore boundary, and CSHORE.jl back-solves the
-alongshore water-surface gradient DETADY required to produce it via analytical
-inversion of the longshore-momentum balance.
-
-This is the exact inverse of the Longuet-Higgins-style forward problem in
-`03_longshore_current.jl`: there we gave the model wave forcing and read off
-the peak V; here we GIVE the model V and check that:
-
-  (1) `vmean` at the offshore boundary matches the prescribed `vbc`
-      to numerical precision;
-  (2) the implied DETADY is non-zero, finite, and changes sign with the
-      sign of the prescribed V;
-  (3) the V profile across the rest of the surf zone is physically
-      sensible (smoothly varying, peaks at break, decays toward shore).
-
-SETUP:
-  - Planar beach (slope 1:50), oblique incidence (θ=20°)
-  - Sweep across vbc = -0.5, -0.2, 0.0, +0.2, +0.5 m/s
-  - Compare ICURRENT=0 baseline (no imposed current) to each ICURRENT=1 case
-==============================================================================#
-
-import Pkg; Pkg.activate(joinpath(@__DIR__, "..", "..", ".."), io=devnull)
+import Pkg; Pkg.activate(joinpath(@__DIR__, "..", ".."), io=devnull)
 using CSHORE, Printf
-using CSHORE: build_config, OptionFlags, make_sediment, MultifractionConfig,
+using CSHORE: MultifractionConfig,
               initialize_state, apply_initial_bathymetry!,
               compute_derived_constants!, compute_bed_slope!, step_bc_window!,
               CurrentInput
-const CM = CSHORE.CairoMakie
+import CairoMakie
+const CM = CairoMakie
 
 const OUTDIR = joinpath(@__DIR__, "..", "output")
 mkpath(OUTDIR)
 
-# ------------------------------------------------------------------
-# 1. Common setup — planar beach, oblique waves
-# ------------------------------------------------------------------
 DX = 1.0
 x  = collect(0.0:DX:400.0)
 slope = 1.0 / 50.0
@@ -51,28 +24,14 @@ ntimes = 5
 timebc = collect(range(0.0, 3600.0; length = ntimes))
 
 function run_case(; icurrent::Int, vbc_value::Float64)
-    cfg = build_config(
-        dx = DX, bathymetry_x = x, bathymetry_z = copy(z0),
-        friction = 0.003,
-        timebc = timebc,
-        tpbc = fill(Tp, ntimes),
-        hrmsbc = fill(Hrms0, ntimes),
-        swlbc = fill(swl, ntimes),
-        wangbc = fill(theta0_deg, ntimes),
-        options = OptionFlags(iprofl = 0, iangle = 1, icurrent = icurrent),
-        sediment = make_sediment(d50 = 0.3e-3),
-        multifraction = MultifractionConfig(
-            grain_sizes = [0.3e-3], nlayers = 1,
-            layer_thickness = 0.1, porosity = 0.4,
-            initial_fractions = [1.0]),
-        current = icurrent == 1 ?
-                  CurrentInput(time = [timebc[1], timebc[end]],
-                               vbc  = [vbc_value, vbc_value]) : nothing,
-    )
+    cfg = configure(
+        initial = InitialConditions(x = x, z = copy(z0), dx = DX),
+        forcing = Forcing(time = timebc, hrms = fill(Hrms0, ntimes), tp = fill(Tp, ntimes), swl = fill(swl, ntimes), wang = fill(theta0_deg, ntimes),
+                          current = icurrent == 1 ? CurrentInput(time = [timebc[1], timebc[end]], vbc = [vbc_value, vbc_value]) : nothing),
+        bed     = Bed(friction = 0.003),
+        hydro   = Hydrodynamics(angle = true), mode = :extended)
     state = initialize_state(cfg)
-    apply_initial_bathymetry!(state, cfg)
-    compute_derived_constants!(state, cfg)
-    for l in 1:cfg.options.iline; compute_bed_slope!(state, cfg, l); end
+    for l in 1:cfg.grid.nl; compute_bed_slope!(state, cfg, l); end
     step_bc_window!(state, cfg, 1)
     jm = state.jmax[1]
     return (
@@ -86,9 +45,6 @@ function run_case(; icurrent::Int, vbc_value::Float64)
     )
 end
 
-# ------------------------------------------------------------------
-# 2. Baseline (icurrent=0) — purely wave-driven
-# ------------------------------------------------------------------
 base = run_case(icurrent = 0, vbc_value = 0.0)
 @printf("=== Baseline (ICURRENT=0, no imposed current) ===\n")
 @printf("Peak |V| = %.3f m/s at x = %.1f m   (Longuet-Higgins-style)\n",
@@ -96,17 +52,11 @@ base = run_case(icurrent = 0, vbc_value = 0.0)
 @printf("DETADY   = %.3e   (should be 0 — no tide / no imposed V)\n\n",
         base.detady)
 
-# ------------------------------------------------------------------
-# 3. Sweep imposed V at offshore boundary
-# ------------------------------------------------------------------
 vbc_sweep = (-0.5, -0.2, 0.0, 0.2, 0.5)
 results = Dict{Float64, Any}()
 for vb in vbc_sweep
     r = run_case(icurrent = 1, vbc_value = vb)
     results[vb] = r
-    # vmean at offshore boundary cell. Cell 1 is the boundary node (no momentum
-    # solve there); cell 2 is the most-offshore valid cell where the inversion
-    # was applied.
     v_offshore = r.vmean[2]
     err = abs(v_offshore - vb)
     @printf("=== ICURRENT=1, vbc = %+.2f m/s ===\n", vb)
@@ -120,9 +70,6 @@ for vb in vbc_sweep
     println()
 end
 
-# ------------------------------------------------------------------
-# 4. PASS / FAIL summary
-# ------------------------------------------------------------------
 println("=== Validation summary ===")
 let all_pass = true, TOL = 1e-3
     global validation_passed = true
@@ -138,9 +85,6 @@ let all_pass = true, TOL = 1e-3
     println(all_pass ? "ALL PASS — V→DETADY inversion is exact." : "FAIL — see errors above.")
 end
 
-# ------------------------------------------------------------------
-# 5. Plot — V profiles for the swept vbc values
-# ------------------------------------------------------------------
 fig = CM.Figure(size=(1100, 800), backgroundcolor=:white)
 
 ax1 = CM.Axis(fig[1,1]; ylabel = "Mean longshore current V (m/s)",
@@ -154,7 +98,6 @@ for (i, vb) in enumerate(vbc_sweep)
     CM.lines!(ax1, r.x, r.vmean;
               color = colors[i], linewidth = 2.0,
               label = @sprintf("vbc = %+.2f m/s  (DETADY=%+.2e)", vb, r.detady))
-    # Mark the offshore reference cell where V was imposed
     CM.scatter!(ax1, [r.x[2]], [r.vmean[2]];
                 color = colors[i], markersize = 12, marker = :star5)
 end

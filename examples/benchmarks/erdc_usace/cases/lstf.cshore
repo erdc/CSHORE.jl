@@ -1,0 +1,38 @@
+allow_unbounded = true
+
+[options]
+iprofl  = 1
+ilab    = 1
+iangle  = 1
+iroll   = 1
+iwcint  = 0
+ismooth = 1
+
+[grid]
+dx = 0.5
+
+[bathymetry]
+file = "lstf_bathy.csv"
+
+[breaking]
+gamma = 1.0
+
+[sediment]
+d50      = 0.00015
+wf       = 0.0165
+sg       = 2.65
+porosity = 0.4
+shield   = 0.05
+effb     = 0.002
+efff     = 0.004
+slp      = 0.5
+slpot    = 0.1
+tanphi   = 0.63
+blp      = 0.003
+
+[multifraction]
+grain_sizes = [0.00015]
+
+[boundary]
+bc_file = "lstf_waves.csv"
+t_end   = 9000.0

@@ -1,0 +1,17 @@
+[extended]
+P5a = 0.70
+P6a = 0.86
+Dette = 0.55
+GEEfin = 0.95
+GEEmean = 0.90
+LSTF_H = 0.015
+LSTF_V = 0.045
+
+[cshore_f]
+P5a = 0.70
+P6a = 0.86
+Dette = 0.64
+GEEfin = 0.97
+GEEmean = 0.90
+LSTF_H = 0.015
+LSTF_V = 0.045

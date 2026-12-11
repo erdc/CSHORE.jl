@@ -1,0 +1,81 @@
+ CSHORE USACE version, 2014 last edit 2026-08-25                       
+ ILAB=1 wind 0 -> 20 m/s: cshore.f averages it over each window        
+COMPUTATION OPTION ILINE=  1
+Alongshore gradient IQYDY=  0
+ILINE cross-shore lines are computed together
+
+COMPUTATION OPTION IPROFL =  0
+Bottom profile is fixed and No sediment transport                is computed
+
+NO ROLLER is included in computation
+
+NO wave and current interaction included
+
+NO wave overtopping, overflow and seepage
+
+IMPERMEABLE BOTTOM assumed
+
+WIND shear stresses in momentum equations
+Number of wind speed and direction input =   1
+
+NO vegetation in computation domain
+
+BREAKER RATIO PARAMETER
+Input Gamma = 0.78
+
+
+INPUT WAVE AND WATER LEVEL:NTIME=     2 from TIME=0.0
+Output lines are limited to first and last   100 lines
+End Time(sec) Tp (sec)  Hrms(m) Wave Setup(m)Storm tide(m) ANGLE(deg)
+
+     1800.0     8.0000     1.0000     0.0000     0.0000     0.0000
+     3600.0     8.0000     1.0000     0.0000     0.0000     0.0000
+
+INPUT BEACH AND STRUCTURE GEOMETRY
+Cross-shore line number               L=    1
+Alongshore coordinate             YLINE=         0.0000
+Line angle(degrees)              AGLINE=         0.0000
+Depth at seaward boundary (m)          =       5.000000
+Number of input points            NBINP=        11
+Output lines are limited to first and last 5 lines
+Node spacing (m)                    DX=       1.000000
+Shoreline location (m) of Zb=0       Xs=       7.142857
+Maximum landward node              JMAX=      11
+
+X  (m)      Zb  (m)  Fric.factor  Wire mesh
+     0.000    -5.000
+     1.000    -4.300     0.002
+     2.000    -3.600     0.002
+     3.000    -2.900     0.002
+     4.000    -2.200     0.002
+     6.000    -0.800     0.002
+     7.000    -0.100     0.002
+     8.000     0.600     0.002
+     9.000     1.300     0.002
+    10.000     2.000     0.002
+
+INPUT WIND SPEED, DIRECTION AND STRESSES
+Start & End Time(s) Speed(m/s) Dir(deg) DragCoef
+
+        0.0     1800.0       5.00       0.00 0.1200E-02
+     1800.0     3600.0      15.00       0.00 0.1465E-02
+
+**********COMPUTED CROSS-SHORE VARIATIONS**********
+on input bottom profile at TIME =     1800.0  Line L=  1
+
+LANDWARD WET COMPUTATION LIMIT
+Most landward node of wet zone computation    JR=       8
+X-coordinate at JR (m)                        XR=       7.000000
+Bottom elevation at JR (m)                    ZR=      -0.100000
+Mean water depth at this node (m)          H(JR)=       0.243162
+
+
+**********COMPUTED CROSS-SHORE VARIATIONS**********
+on input bottom profile at TIME =     3600.0  Line L=  1
+
+LANDWARD WET COMPUTATION LIMIT
+Most landward node of wet zone computation    JR=       8
+X-coordinate at JR (m)                        XR=       7.000000
+Bottom elevation at JR (m)                    ZR=      -0.100000
+Mean water depth at this node (m)          H(JR)=       0.243258
+

@@ -1,18 +1,7 @@
-"""
-Plot cross-shore profile comparisons for all ERDC USACE benchmark cases.
-
-Usage:
-  julia --project=../../.. examples/benchmarks/erdc_usace/plot_benchmarks.jl
-
-Produces: examples/benchmarks/erdc_usace/erdc_comparison.png
-Each row shows one case with four panels:
-  (a) Hrms   (b) wave setup   (c) bed-level change   (d) bed profile
-"""
-
 include(joinpath(@__DIR__, "compare_utils.jl"))
 using CairoMakie
 
-outpath = joinpath(@__DIR__, "erdc_comparison.png")
+outpath = joinpath(mkpath(joinpath(@__DIR__, "..", "output")), "erdc_comparison.png")
 
 ncases = length(CASES)
 fig = Figure(size=(1400, 290 * ncases), fontsize=12)
@@ -24,9 +13,8 @@ ax_kw = (xgridvisible=true, ygridvisible=true,
          xgridcolor=:lightgray, ygridcolor=:lightgray)
 
 for (row, case) in enumerate(CASES)
-    # ── Load reference ────────────────────────────────────────────────────────
-    ref_os = read_ref_block(joinpath(case.dir, "ref_OSETUP.txt"); ncols=4)
-    ref_ob = read_ref_block(joinpath(case.dir, "ref_OBPROF.txt"); ncols=2)
+    ref_os = read_ref_block(case_file(case, "_ref_OSETUP.txt"); ncols=4)
+    ref_ob = read_ref_block(case_file(case, "_ref_OBPROF.txt"); ncols=2)
 
     ft_x_wave = ref_os[:, 1]
     ft_hrms   = sqrt(8.0) .* ref_os[:, 4]
@@ -34,14 +22,12 @@ for (row, case) in enumerate(CASES)
     ft_x_prof = ref_ob[:, 1]
     ft_zb     = ref_ob[:, 2]
 
-    # Initial bed (from infile)
-    cfg = read_infile(joinpath(case.dir, "infile"); strict=false)
+    cfg = read_infile(case_file(case, ".infile"); strict=false, mode = :extended)
     nb0   = cfg.bathymetry.nbinp[1]
     x0    = cfg.bathymetry.xbinp[1:nb0, 1]
     zb0   = cfg.bathymetry.zbinp[1:nb0, 1]
     ft_dzb = ft_zb .- zb0[1:length(ft_zb)]
 
-    # ── Run Julia ─────────────────────────────────────────────────────────────
     state = run_simulation!(cfg)
     jmax = state.jmax[1]; jr = state.jr
     x_jl    = state.xb[1:jmax]
@@ -56,7 +42,6 @@ for (row, case) in enumerate(CASES)
     rms_h = sqrt(sum((ft_hrms[1:n_w] .- hrms_jl[1:n_w]).^2) / n_w)
     rms_z = sqrt(sum((ft_dzb[1:n_p]  .- dzb_jl[1:n_p]).^2)  / n_p)
 
-    # ── Panel A: Hrms ─────────────────────────────────────────────────────────
     ax1 = Axis(fig[row, 1];
         title="$(case.name) — Hrms [RMS=$(round(rms_h,digits=3)) m]",
         xlabel="x (m)", ylabel="Hrms (m)", ax_kw...)
@@ -66,7 +51,6 @@ for (row, case) in enumerate(CASES)
            color=:orangered, linewidth=2, linestyle=:dash, label="Julia")
     axislegend(ax1; position=:lb, labelsize=10, framevisible=false)
 
-    # ── Panel B: Wave setup ───────────────────────────────────────────────────
     ax2 = Axis(fig[row, 2];
         title="$(case.name) — Wave setup",
         xlabel="x (m)", ylabel="setup (m)", ax_kw...)
@@ -77,7 +61,6 @@ for (row, case) in enumerate(CASES)
            color=:orangered, linewidth=2, linestyle=:dash, label="Julia")
     axislegend(ax2; position=:lt, labelsize=10, framevisible=false)
 
-    # ── Panel C: Bed-level change ─────────────────────────────────────────────
     ax3 = Axis(fig[row, 3];
         title="$(case.name) — Δzb [RMS=$(round(rms_z,digits=3)) m]",
         xlabel="x (m)", ylabel="Δzb (m)", ax_kw...)
@@ -88,7 +71,6 @@ for (row, case) in enumerate(CASES)
            color=:orangered, linewidth=2, linestyle=:dash, label="Julia")
     axislegend(ax3; position=:lt, labelsize=10, framevisible=false)
 
-    # ── Panel D: Bed profile ──────────────────────────────────────────────────
     ax4 = Axis(fig[row, 4];
         title="$(case.name) — Bed profile",
         xlabel="x (m)", ylabel="z (m)", ax_kw...)

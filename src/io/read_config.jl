@@ -4,25 +4,10 @@
 """
     read_config(path; kwargs...) -> CshoreConfig
 
-Format-dispatched configuration reader. Routes `path` to the appropriate
-underlying reader based on what the path points to:
-
-| Path looks like…                      | Reader                |
-|---------------------------------------|-----------------------|
-| a directory                           | `read_xbeach_params`  |
-| a file ending in `.toml` or `.cshore` | `read_cshorejl`       |
-| anything else (e.g. `infile`, `*.in`) | `read_infile`         |
-
-Keyword arguments are forwarded to the underlying reader. Each reader
-accepts a different subset; unknown kwargs propagate the underlying
-MethodError unchanged so the user sees which reader rejected them.
-
-# Examples
-```julia
-cfg = read_config("test/fixtures/simple.infile")            # → read_infile
-cfg = read_config("setups/run01.toml")                       # → read_cshorejl
-cfg = read_config("examples/benchmarks/xbeach/Boers_1C")     # → read_xbeach_params
-```
+Read by format: a directory → `read_xbeach_params`; `.toml` / `.cshore` → `read_cshorejl`; a `.txt` file with
+`name = value` lines (an XBeach params file) → `read_xbeach_params` on its folder with that file; anything else
+(a cshore.f infile) → `read_infile`. Keyword arguments (e.g. `mode = :cshore_f` | `:extended`) go to that
+reader. The command line (`cshore`) reads its config with this function.
 """
 function read_config(path::AbstractString; kwargs...)
     if isdir(path)
@@ -32,6 +17,11 @@ function read_config(path::AbstractString; kwargs...)
     ext = lowercase(splitext(path)[2])
     if ext in (".toml", ".cshore")
         return read_cshorejl(path; kwargs...)
+    elseif ext == ".txt" && _is_xbeach_params(path)
+        return read_xbeach_params(dirname(abspath(path)); params_file = basename(path), kwargs...)
     end
     return read_infile(path; kwargs...)
 end
+
+_is_xbeach_params(path::AbstractString) =
+    any(l -> occursin(r"^\s*[A-Za-z_][A-Za-z0-9_]*\s*=", l), _text_lines(path))

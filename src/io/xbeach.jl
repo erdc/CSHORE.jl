@@ -1,64 +1,37 @@
 # Developed by N. Cohn, US Army Engineer Research and Development Center —
 # Coastal and Hydraulics Laboratory (2026).
 
-#==============================================================================
-io/xbeach.jl — XBeach params.txt → CshoreConfig adapter.
-
-Reads an XBeach run directory (containing params.txt and associated grid /
-boundary files) and returns a CshoreConfig that approximates the XBeach
-setup as closely as CSHORE physics allow.
-
-Supported:
-  - 1D profiles (ny=0): depfile + xfile (uniform or variable dx)
-  - Grain size: D50, D90 (D90 triggers two-fraction mode)
-  - Wave BCs: stationary (instat=0/stat), JONSWAP file (instat=jons/jons_table),
-    energy time series (wbctype=ts_1 gen.ezs format)
-  - Morphology: sedtrans / morphology flags → iprofl
-  - Friction: manning / chezy / quadratic → fw conversion
-  - Breaking: gamma / alpha → CshoreConfig
-
-Not mapped (silently ignored — XBeach-specific, no CSHORE equivalent):
-  - 2D grids (ny>0 warns but takes first cross-shore transect)
-  - morfac (morphological acceleration): warns if ≠ 1
-  - XBeach flow/roller solver parameters (eps, ARC, nuhfac, order, …)
-  - Non-JONSWAP spectral types (instat=2,3, …)
-  - Output settings (outputformat, tintm, nglobalvar, …)
-  - XBeach physics toggles with no CSHORE analogue (back, front, wbcEvarreduce, …)
-  - Anything not explicitly mapped is simply discarded without warning
-==============================================================================#
-
-const _RHO_WATER = 1025.0   # kg/m³ for energy→Hrms conversion
-const _GRAV_XB   = 9.81     # m/s²
+const _RHO_WATER = 1025.0
+const _GRAV_XB   = 9.81
 
 """
     read_xbeach_params(dir; dt_bc=nothing, strict=false) -> CshoreConfig
 
 Read an XBeach run directory and return a `CshoreConfig`.
 
-`dir` must contain a `params.txt` (or `params_*.txt` — if multiple are found
-the user is asked to disambiguate via the file kwarg).
+- `dt_bc` — resample the wave boundary series to this interval (s).
+- `strict` — throw instead of warning on an XBeach setting that is not translated.
+- `params_file` — the params file within `dir` (needed when there are several `params*.txt`).
+- `mode` — `:cshore_f` (default): one grain size (D50). `:extended`: D50 and D90 as two grain sizes under the
+  size-adaptive transport formula.
 
-- `dt_bc`  — resample the wave BC time series to this interval (s).
-  Defaults to ~100 evenly spaced points. Pass `nothing` to keep the original
-  resolution (may be very dense for surfbeat ts_1 BCs).
-- `strict` — if `true`, throw on any XBeach parameter that has no CSHORE
-  equivalent; if `false` (default), warn and continue.
-- `params_file` — override the params.txt filename within `dir`.
+Each boundary node holds the forcing of the window it starts (a sea state for its own duration) in both modes:
+the default mode takes these window values as cshore.f takes stepped forcing (ILAB = 1), not as the mean of
+neighbouring nodes (its interpolated field forcing, ILAB = 0).
 
-# Example
-```julia
-cfg = read_xbeach_params("examples/benchmarks/xbeach/data/Boers_1C";
-                         params_file="params_BOI.txt")
-state = run_simulation!(cfg; outfile="boers_out.nc")
-```
+XBeach `gamma` becomes CSHORE's breaker ratio unchanged (0.55, XBeach's default, when params.txt has none). Both
+models use it in Hmax = 0.88/k·tanh(γ·k·h/0.88) with H the rms wave height and h the local mean water depth, so
+no conversion applies; but the value is calibrated for XBeach's breaker dissipation (`break`, Roelvink by
+default, not translated: CSHORE uses Battjes-Janssen), and CSHORE's own default is 0.78.
 """
 function read_xbeach_params(dir::AbstractString;
                              dt_bc::Union{Nothing,Float64}=nothing,
                              strict::Bool=false,
-                             params_file::Union{Nothing,String}=nothing)
+                             params_file::Union{Nothing,String}=nothing,
+                             mode::Symbol=:cshore_f)
+    _check_mode(mode)
     isdir(dir) || throw(ArgumentError("read_xbeach_params: directory not found: $dir"))
 
-    # --- locate params.txt ---
     pfile = if params_file !== nothing
         joinpath(dir, params_file)
     else
@@ -76,25 +49,25 @@ function read_xbeach_params(dir::AbstractString;
 
     p = _parse_xbeach_params(pfile)
 
-    # --- 2D guard ---
     ny = _xb_int(p, "ny", 0)
     if ny > 0
         _xb_warn_or_throw("XBeach ny=$ny — 2D grids not supported; only the first cross-shore transect will be used", strict)
     end
 
-    # --- grid ---
     depfile = _xb_str(p, "depfile", "bed.dep")
     xfile   = _xb_str(p, "xfile",  nothing)
-    posdwn  = _xb_int(p, "posdwn", -1)   # -1 = depth positive downward (common XBeach default)
+    posdwn  = _xb_int(p, "posdwn", 1)
 
-    # Read grid files directly — use file token count rather than nx+1 so that
-    # 2D XBeach setups (or params.txt files with stale nx) are handled gracefully.
     z_raw_all = _read_xb_array_all(joinpath(dir, depfile))
     nx     = _xb_int(p, "nx", length(z_raw_all) - 1)
     ny     = _xb_int(p, "ny", 0)
     n_nodes = nx + 1
+    if ny == 0 && xfile !== nothing && length(z_raw_all) > n_nodes &&
+       length(_read_xb_array_all(joinpath(dir, xfile))) == length(z_raw_all)
+        @warn "read_xbeach_params: nx=$(nx) but $(depfile) and $(xfile) both hold $(length(z_raw_all)) values (ny = 0) — using all of them"
+        n_nodes = length(z_raw_all)
+    end
 
-    # For 2D setups take only the first cross-shore transect (first nx+1 values)
     if length(z_raw_all) > n_nodes
         @warn "read_xbeach_params: $(depfile) has $(length(z_raw_all)) values but nx=$(nx) ($(n_nodes) nodes) — using first $(n_nodes) values as cross-shore transect"
         z_raw = z_raw_all[1:n_nodes]
@@ -103,11 +76,8 @@ function read_xbeach_params(dir::AbstractString;
         z_raw = z_raw_all
     end
 
-    # XBeach sign: posdwn=-1 → file stores positive depth (zb = -depth)
-    #              posdwn= 0 → file stores bed elevation (positive up, same as CSHORE)
-    #              posdwn= 1 → file stores depth positive downward
-    z_bathy = if posdwn == -1 || posdwn == 1
-        -z_raw    # flip to positive-up elevation
+    z_bathy = if posdwn > 0
+        -z_raw
     else
         z_raw
     end
@@ -139,17 +109,15 @@ function read_xbeach_params(dir::AbstractString;
     end
     dx_val > 0 || (dx_val = 1.0; @warn "read_xbeach_params: computed dx ≤ 0, defaulting to 1.0 m")
 
-    # Friction conversion
     bedfriction = lowercase(get(p, "bedfriction", "chezy"))
-    bedfriccoef = _xb_float(p, "bedfriccoef", 0.01)
+    bedfriccoef = _xb_float(p, "bedfriccoef",
+        bedfriction == "chezy" ? _xb_float(p, "c", 55.0) : bedfriction == "manning" ? 0.02 : 0.003)
     fw = _xbeach_friction_to_fw(bedfriction, bedfriccoef, strict)
 
-    # --- grain size ---
     d50 = _xb_float(p, "d50", 2.5e-4)
     d90 = _xb_float(p, "d90", nothing)
 
-    multifrac = if d90 !== nothing && d90 > d50 * 1.05
-        # Set up two-fraction: d50 as fine, d90 as coarse; 80/20 split
+    multifrac = if mode === :extended && d90 !== nothing && d90 > d50 * 1.05
         f_fine = 0.8; f_coarse = 0.2
         MultifractionConfig(
             grain_sizes=[d50, d90],
@@ -161,19 +129,14 @@ function read_xbeach_params(dir::AbstractString;
         MultifractionConfig(grain_sizes=[d50], initial_fractions=[1.0])
     end
 
-    sed = make_sediment(d50=d50)
+    sed = SedimentConfig(d50=d50)
 
-    # --- SWL and timing ---
     zs0   = _xb_float(p, "zs0",   0.0)
     tstop = _xb_float(p, "tstop", nothing)
     tstop !== nothing || throw(ArgumentError("XBeach params: 'tstop' is required"))
 
-    # --- wave breaking ---
     gamma_val = _xb_float(p, "gamma", 0.55)
-    # XBeach alpha is a breaking dissipation coefficient (Roelvink), not directly
-    # the CSHORE gamma. We use the XBeach gamma as the breaker index.
 
-    # --- morphology ---
     sedtrans  = _xb_int(p, "sedtrans",  1)
     morphology = _xb_int(p, "morphology", 1)
     iprofl = (sedtrans == 1 && morphology == 1) ? 1 : 0
@@ -183,32 +146,18 @@ function read_xbeach_params(dir::AbstractString;
         _xb_warn_or_throw("XBeach morfac=$morfac — morphological acceleration not supported in CSHORE (morfac will be ignored; run time is tstop=$tstop s)", strict)
     end
 
-    # --- wave boundary conditions ---
     timebc, hrmsbc, tpbc, swlbc, wangbc = _xbeach_build_bc(p, dir, tstop, zs0, strict)
 
-    # Optionally resample BC time series to dt_bc
     if dt_bc !== nothing && length(timebc) > 2
         timebc, hrmsbc, tpbc, swlbc, wangbc =
             _resample_bc(timebc, hrmsbc, tpbc, swlbc, wangbc, dt_bc)
-    elseif dt_bc === nothing && length(timebc) > 200
-        # Auto-thin very dense surfbeat BCs to ~100 points
-        target = 100
-        stride = max(1, div(length(timebc) - 1, target - 1))
-        idx = unique(vcat(1:stride:length(timebc), length(timebc)))
-        timebc  = timebc[idx]
-        hrmsbc  = hrmsbc[idx]
-        tpbc    = tpbc[idx]
-        swlbc   = swlbc[idx]
-        wangbc  = wangbc[idx]
     end
 
-    bc = BoundaryTimeSeries(; timebc=timebc, tpbc=tpbc, hrmsbc=hrmsbc,
-                              wsetbc=zeros(length(timebc)),
-                              swlbc=swlbc, wangbc=wangbc)
-
-    # --- build CshoreConfig ---
-    opts = OptionFlags(; iprofl=iprofl)
-    build_config(;
+    _xb_float(p, "struct", 0.0) == 0.0 || throw(ArgumentError(
+        "XBeach struct = 1 (non-erodible layer) is not translated; build the config with hardbottom_z instead"))
+    opts = OptionFlags(; iprofl=iprofl, iangle = any(!iszero, wangbc) ? 1 : 0)
+    stepped(u) = _rebuild(u; forcing = _rebuild(u.forcing; window_mean = false))
+    _build_mode(_flat_to_categories(;
         dx=dx_val,
         bathymetry_x=collect(Float64, x_bathy),
         bathymetry_z=collect(Float64, z_bathy),
@@ -218,26 +167,24 @@ function read_xbeach_params(dir::AbstractString;
         sediment=sed,
         multifraction=multifrac,
         gamma=gamma_val,
-    )
+        allow_unbounded=true,
+    ), mode; post = stepped, who = "read_xbeach_params")
 end
 
-# ─── Private helpers ────────────────────────────────────────────────────────
+_xb_angle_off(mainang::Real, normal::Real) = mod(mainang - normal + 180.0, 360.0) - 180.0
 
 """Parse an XBeach params.txt file into a Dict{String,String}."""
 function _parse_xbeach_params(path::AbstractString)
     params = Dict{String,String}()
-    for line in eachline(path)
-        # Strip comments (% anywhere on line)
+    for line in _text_lines(path)
         idx = findfirst('%', line)
         content = idx === nothing ? line : line[1:idx-1]
         content = strip(content)
         isempty(content) && continue
-        # Key = value  or  key value
         m = match(r"^(\w+)\s*=\s*(.+)$", content)
         if m !== nothing
             params[lowercase(strip(m[1]))] = strip(m[2])
         else
-            # space-separated key value
             parts = split(content, limit=2)
             if length(parts) == 2
                 params[lowercase(strip(parts[1]))] = strip(parts[2])
@@ -263,7 +210,7 @@ end
 function _read_xb_array_all(path::AbstractString)
     isfile(path) || throw(ArgumentError("XBeach data file not found: $path"))
     vals = Float64[]
-    for line in eachline(path)
+    for line in _text_lines(path)
         for tok in split(line)
             isempty(tok) && continue
             v = tryparse(Float64, tok)
@@ -273,31 +220,18 @@ function _read_xb_array_all(path::AbstractString)
     return vals
 end
 
-# Kept for callers that need exactly expected_n values.
-function _read_xb_array(path::AbstractString, expected_n::Int)
-    vals = _read_xb_array_all(path)
-    if length(vals) != expected_n
-        @warn "read_xbeach_params: $path has $(length(vals)) values, expected $expected_n — truncating/padding to $expected_n"
-        if length(vals) > expected_n
-            resize!(vals, expected_n)
-        else
-            append!(vals, fill(last(vals), expected_n - length(vals)))
-        end
-    end
-    return vals
-end
-
 """Convert XBeach bedfriction type + coefficient to CSHORE fw (bottom friction factor)."""
 function _xbeach_friction_to_fw(frtype::AbstractString, coef::Float64, strict::Bool)
     if frtype == "manning"
-        # Manning n → fw: fw ≈ 2g n²/h^(1/3); representative depth h≈2m
         h_rep = 2.0
         return 2.0 * _GRAV_XB * coef^2 / h_rep^(1/3)
     elseif frtype == "chezy"
-        # Chezy C → fw: fw = 2g/C²
         return 2.0 * _GRAV_XB / coef^2
-    elseif frtype in ("quadratic", "constant", "white_colebrook")
-        return coef
+    elseif frtype == "cf"
+        return 2.0 * coef
+    elseif frtype in ("white-colebrook", "white-colebrook-grainsize")
+        _xb_warn_or_throw("XBeach bedfriction = $frtype (a roughness height) is not translated: using the Chezy default C = 55", strict)
+        return 2.0 * _GRAV_XB / 55.0^2
     else
         @warn "read_xbeach_params: unknown bedfriction='$frtype', using coef=$coef directly as fw"
         return coef
@@ -305,176 +239,196 @@ function _xbeach_friction_to_fw(frtype::AbstractString, coef::Float64, strict::B
 end
 
 """
-Build CSHORE boundary time series from XBeach params dict and BC files.
-Returns (timebc, hrmsbc, tpbc, swlbc, wangbc).
+Boundary series (timebc, hrmsbc, tpbc, swlbc, wangbc), `wangbc` in degrees from the shore normal. `wbctype` (or
+`instat`): `stat` / `params` (one sea state from params.txt); `jons` / `parametric` (`bcfile` is a JONSWAP file or
+a `FILELIST`); `jonstable` / `jons_table` / `stat_table` (a sea-state table); `ts_1` / `ts_2` (gen.ezs energy
+series, averaged over about 100 windows). Water level: `zs0`, or `zs0file` when `tideloc` > 0 (the window
+mean). Each node holds the value of the window it starts; the last node closes the series.
 """
 function _xbeach_build_bc(p::Dict, dir::AbstractString,
                            tstop::Float64, zs0::Float64, strict::Bool)
-    instat  = get(p, "instat",  nothing)
-    wbctype = get(p, "wbctype", nothing)
-
-    # Derive the effective BC type token
-    bc_type = if wbctype !== nothing
-        lowercase(wbctype)
-    elseif instat !== nothing
-        lowercase(instat)
-    else
-        "stat"
-    end
-
-    trep = _xb_float(p, "trep", 8.0)
-    hm0  = _xb_float(p, "hm0",  nothing)
+    bc_type = lowercase(something(get(p, "wbctype", nothing), get(p, "instat", nothing), "stat"))
+    bc_type = get(Dict("0" => "stat", "2" => "ts_1", "3" => "ts_2", "4" => "jons", "40" => "stat_table",
+                       "41" => "jons_table"), bc_type, bc_type)
     bcfile = _xb_str(p, "bcfile", nothing)
-    rt     = _xb_float(p, "rt",    3600.0)   # record length per JONSWAP entry (s)
-    mainang = _xb_float(p, "mainang", 270.0)  # default shore-normal in nautical degrees
-    # Convert nautical wave direction to math angle (degrees from +x)
-    # XBeach: 270° nautical = coming from west = toward east = shore-normal for west-facing coast
-    wangle = 0.0   # CSHORE normal incidence default
+    rt     = _xb_float(p, "rt", min(3600.0, tstop))
+    normal = 270.0 - _xb_float(p, "alfa", 0.0)
+    dir_default = _xb_float(p, "mainang", _xb_float(p, "dir0", 270.0))
+    tp_default = haskey(p, "tp") ? _xb_float(p, "tp", 8.0) : haskey(p, "fp") ? 1.0 / _xb_float(p, "fp", 0.125) :
+                 _xb_float(p, "trep", 8.0)
+    hrms_default = haskey(p, "hm0") ? _xb_float(p, "hm0", 1.0) / sqrt(2.0) : haskey(p, "hs") ? _xb_float(p, "hs", 1.0) / sqrt(2.0) : _xb_float(p, "hrms", 1.0)
+    one_state() = ([0.0, tstop], fill(hrms_default, 2), fill(tp_default, 2), fill(dir_default, 2))
 
-    if bc_type in ("stat", "0", "stationary")
-        # Stationary: single bulk parameters
-        hrms_val = if hm0 !== nothing
-            hm0 / sqrt(2.0)
+    t, hrms, tp, mainang = if bc_type in ("stat", "stationary", "params")
+        one_state()
+    elseif bc_type in ("jons", "parametric", "jonstable", "jons_table", "stat_table")
+        if bcfile === nothing
+            _xb_warn_or_throw("XBeach wbctype = $bc_type without bcfile: one sea state from params.txt", strict)
+            one_state()
         else
-            _xb_float(p, "hrms", _xb_float(p, "hs", 1.0))
-        end
-        return [0.0, tstop], [hrms_val, hrms_val], [trep, trep],
-               [zs0, zs0], [wangle, wangle]
-
-    elseif bc_type in ("jons", "jons_table", "1")
-        # JONSWAP file: each row = Hm0 fp mainang gammajsp s
-        bcfile !== nothing || begin
-            @warn "read_xbeach_params: instat=jons but no bcfile — using stationary fallback"
-            hrms_val = hm0 !== nothing ? hm0/sqrt(2.0) : 1.0
-            return [0.0, tstop], [hrms_val, hrms_val], [trep, trep],
-                   [zs0, zs0], [wangle, wangle]
-        end
-        fp = joinpath(dir, bcfile)
-        if !isfile(fp)
-            # Try bcfile as directory of JONSWAP files (DUROS case)
+            fp = joinpath(dir, bcfile)
             if isdir(fp)
                 jfiles = sort(filter(f -> !startswith(f, "."), readdir(fp)))
                 isempty(jfiles) && throw(ArgumentError("bcfile directory $fp is empty"))
                 fp = joinpath(fp, jfiles[1])
-                @info "read_xbeach_params: reading first JONSWAP file: $fp"
+                @info "read_xbeach_params: reading the first JONSWAP file: $fp"
+            end
+            isfile(fp) || throw(ArgumentError("XBeach bcfile not found: $fp"))
+            _xb_sea_states(fp, rt, tstop, dir_default, tp_default, strict)
+        end
+    elseif bc_type in ("ts_1", "ts_2")
+        cands = [joinpath(dir, "bc", "gen.ezs"), joinpath(dir, "gen.ezs"), bcfile !== nothing ? joinpath(dir, bcfile) : ""]
+        k = findfirst(c -> !isempty(c) && isfile(c), cands)
+        if k === nothing
+            _xb_warn_or_throw("XBeach $bc_type energy file not found (tried $cands): one sea state from params.txt", strict)
+            one_state()
+        else
+            te, he, _, _, _ = _parse_gen_ezs_bc(cands[k], tp_default, zs0, strict)
+            t_last = min(te[end], tstop)
+            edges = te[te .< t_last]
+            isempty(edges) && throw(ArgumentError("XBeach $(cands[k]): no energy samples before tstop = $tstop"))
+            edges = vcat(edges[1:max(1, div(length(edges) - 1, 99)):end], t_last)
+            (edges, _xb_window_mean(te, he, edges; energy = true), fill(tp_default, length(edges)),
+             fill(dir_default, length(edges)))
+        end
+    else
+        _xb_warn_or_throw("XBeach wave boundary type '$bc_type' is not translated: one sea state from params.txt", strict)
+        one_state()
+    end
+
+    wang = _xb_wave_angles!(hrms, mainang, normal, strict)
+
+    tide = _xb_tide(p, dir, strict)
+    if tide === nothing
+        return t, hrms, tp, fill(zs0, length(t)), wang
+    end
+    tt, zt = tide
+    tg = sort(unique(vcat(t, filter(v -> t[1] < v < t[end], tt))))
+    level(v) = v <= tt[1] ? zt[1] : v >= tt[end] ? zt[end] : interp1(tt, zt, v)
+    held(s) = [time_series_interp(t, s, v) for v in tg]
+    return tg, held(hrms), held(tp), [i < length(tg) ? 0.5 * (level(tg[i]) + level(tg[i + 1])) : level(tg[i])
+                                      for i in eachindex(tg)], held(wang)
+end
+
+"""
+Means of the stepped series `v` (`v[k]` from `t[k]` to `t[k+1]`, held beyond the ends) over the windows between
+`edges`, by energy (`v²`) when `energy`; the last entry repeats the last window's.
+"""
+function _xb_window_mean(t, v, edges; energy::Bool = false)
+    f = energy ? v .^ 2 : v
+    F = vcat(0.0, cumsum(f[1:end-1] .* diff(t)))
+    at(x) = (k = clamp(searchsortedlast(t, x), 1, length(t)); F[k] + f[k] * (x - t[k]))
+    m = [(at(edges[i + 1]) - at(edges[i])) / (edges[i + 1] - edges[i]) for i in 1:length(edges) - 1]
+    push!(m, m[end])
+    return energy ? sqrt.(max.(m, 0.0)) : m
+end
+
+"""
+CSHORE wave angle (degrees from the shore normal, positive towards +y) of waves from the nautical direction
+`mainang`. Angles beyond 80 degrees are set to 80; sea states travelling offshore also get Hrms = 0.01 m.
+"""
+function _xb_wave_angles!(hrms::Vector{Float64}, mainang::Vector{Float64}, normal::Float64, strict::Bool)
+    wang = [0.0 - _xb_angle_off(a, normal) for a in mainang]
+    states = view(wang, 1:max(length(wang) - 1, 1))
+    nclip = count(a -> 80.0 < abs(a) < 90.0, states); noff = count(a -> abs(a) >= 90.0, states)
+    for k in eachindex(wang)
+        abs(wang[k]) >= 90.0 && (hrms[k] = 0.01)
+        abs(wang[k]) > 80.0 && (wang[k] = copysign(80.0, wang[k]))
+    end
+    (nclip + noff) > 0 && _xb_warn_or_throw("XBeach wave directions against a shore normal of $(normal) nautical: " *
+        "$nclip sea state(s) between 80 and 90 degrees set to 80; $noff travelling offshore set to 80 with Hrms 0.01 m", strict)
+    return wang
+end
+
+function _xb_jonswap_file(path::AbstractString, dir_default::Float64, tp_default::Float64)
+    isfile(path) || throw(ArgumentError("XBeach JONSWAP file not found: $path"))
+    kv = Dict{String,Float64}()
+    for line in _text_lines(path)
+        m = match(r"^\s*(\w+)\s*=\s*([+-]?\d*\.?\d+(?:[eE][+-]?\d+)?)", line)
+        m !== nothing && (kv[lowercase(m[1])] = parse(Float64, m[2]))
+    end
+    hm0 = get(kv, "hm0", get(kv, "hs", 0.0))
+    tp = haskey(kv, "tp") ? kv["tp"] : haskey(kv, "fp") ? 1.0 / kv["fp"] : haskey(kv, "fpeak") ? 1.0 / kv["fpeak"] : tp_default
+    return hm0, tp, get(kv, "mainang", dir_default)
+end
+
+"""
+Sea states of a `bcfile`: (start times, Hrms, Tp, mainang), closed at `tstop` with the last state.
+Formats: one JONSWAP key = value file; a `FILELIST`; a table `Hm0 Tp mainang gammajsp s duration dtbc`; a table
+with fewer than six columns, read as `Hm0 fp [mainang ...]` with `rt` seconds per row.
+"""
+function _xb_sea_states(path::AbstractString, rt::Float64, tstop::Float64, dir_default::Float64,
+                        tp_default::Float64, strict::Bool)
+    lines = filter(l -> !isempty(l) && !(l[1] in ('%', '!', '#', '*')), strip.(_text_lines(path)))
+    isempty(lines) && throw(ArgumentError("XBeach bcfile $path is empty"))
+    dur = Float64[]; hm0 = Float64[]; tp = Float64[]; ang = Float64[]
+    if uppercase(lines[1]) == "FILELIST"
+        for l in lines[2:end]
+            tk = split(l)
+            length(tk) >= 3 || throw(ArgumentError("XBeach FILELIST $path: expected 'duration dtbc filename', got '$l'"))
+            h, T, a = _xb_jonswap_file(joinpath(dirname(path), tk[3]), dir_default, tp_default)
+            push!(dur, parse(Float64, tk[1])); push!(hm0, h); push!(tp, T); push!(ang, a)
+        end
+    elseif any(l -> '=' in l, lines)
+        h, T, a = _xb_jonswap_file(path, dir_default, tp_default)
+        push!(dur, tstop); push!(hm0, h); push!(tp, T); push!(ang, a)
+    else
+        for l in lines
+            v = tryparse.(Float64, split(l))
+            (isempty(v) || v[1] === nothing) && continue
+            any(isnothing, v) && throw(ArgumentError("XBeach bcfile $path: cannot read the row '$l'"))
+            n = length(v)
+            push!(hm0, v[1])
+            if n >= 6
+                push!(tp, v[2]); push!(ang, v[3]); push!(dur, v[6])
             else
-                throw(ArgumentError("XBeach bcfile not found: $fp"))
+                push!(tp, n >= 2 ? 1.0 / v[2] : tp_default); push!(ang, n >= 3 ? v[3] : dir_default); push!(dur, rt)
             end
         end
-        return _parse_jonswap_bc(fp, rt, tstop, zs0, strict)
-
-    elseif bc_type in ("ts_1", "41", "jons_1d")
-        # Surfbeat energy time series — gen.ezs format or ts format
-        # Look for gen.ezs in bc/ subdirectory or current dir
-        ezs_candidates = [
-            joinpath(dir, "bc", "gen.ezs"),
-            joinpath(dir, "gen.ezs"),
-            bcfile !== nothing ? joinpath(dir, bcfile) : "",
-        ]
-        ezs_file = ""
-        for c in ezs_candidates
-            !isempty(c) && isfile(c) && (ezs_file = c; break)
-        end
-        if isempty(ezs_file)
-            @warn "read_xbeach_params: ts_1 BC file not found (tried $(ezs_candidates)) — stationary fallback"
-            hrms_val = hm0 !== nothing ? hm0/sqrt(2.0) : 1.0
-            return [0.0, tstop], [hrms_val, hrms_val], [trep, trep],
-                   [zs0, zs0], [wangle, wangle]
-        end
-        return _parse_gen_ezs_bc(ezs_file, trep, zs0, strict)
-
-    else
-        _xb_warn_or_throw("XBeach BC type '$bc_type' not supported — stationary fallback", strict)
-        hrms_val = hm0 !== nothing ? hm0/sqrt(2.0) : 1.0
-        return [0.0, tstop], [hrms_val, hrms_val], [trep, trep],
-               [zs0, zs0], [wangle, wangle]
     end
+    isempty(hm0) && throw(ArgumentError("XBeach bcfile $path: no sea states found"))
+    all(>(0.0), dur) || throw(ArgumentError("XBeach bcfile $path: a sea state has a duration <= 0"))
+    all(>(0.0), tp) || throw(ArgumentError("XBeach bcfile $path: a sea state has a peak period <= 0"))
+    t = vcat(0.0, cumsum(dur)[1:end-1])
+    sum(dur) < tstop && length(dur) > 1 &&
+        _xb_warn_or_throw("XBeach bcfile $path covers $(sum(dur)) s of tstop = $tstop s: the last sea state is held", strict)
+    keep = findall(<(tstop), t)
+    t, hm0, tp, ang = t[keep], hm0[keep], tp[keep], ang[keep]
+    push!(t, tstop); push!(hm0, hm0[end]); push!(tp, tp[end]); push!(ang, ang[end])
+    return t, hm0 ./ sqrt(2.0), tp, ang
+end
+
+function _xb_tide(p::Dict, dir::AbstractString, strict::Bool)
+    zfile = _xb_str(p, "zs0file", nothing)
+    tideloc = _xb_int(p, "tideloc", zfile === nothing ? 0 : 1)
+    (zfile === nothing || tideloc == 0) && return nothing
+    fp = joinpath(dir, zfile)
+    isfile(fp) || throw(ArgumentError("XBeach zs0file not found: $fp"))
+    tt = Float64[]; zt = Float64[]
+    for l in _text_lines(fp)
+        v = tryparse.(Float64, split(l))
+        (length(v) < 2 || v[1] === nothing || v[2] === nothing) && continue
+        push!(tt, v[1]); push!(zt, v[2])
+    end
+    length(tt) >= 1 || throw(ArgumentError("XBeach zs0file $fp: no 'time level' rows found"))
+    issorted(tt) || throw(ArgumentError("XBeach zs0file $fp: times are not increasing"))
+    tideloc > 1 && _xb_warn_or_throw("XBeach tideloc = $tideloc: the first water-level column of $zfile is used at the seaward boundary", strict)
+    return tt, zt
 end
 
 """
-Parse a JONSWAP boundary condition file. Two formats are supported:
-
-1. **Key=value** (single sea state): lines like `Hm0 = 1.5` or `fp = 0.1`
-2. **Table** (time series): whitespace-separated rows of `Hm0 fp mainang gammajsp s`,
-   one row per record interval `rt`.
-
-Returns (timebc, hrmsbc, tpbc, swlbc, wangbc).
-"""
-function _parse_jonswap_bc(path::AbstractString, rt::Float64, tstop::Float64,
-                            zs0::Float64, strict::Bool)
-    # Detect format by checking if any line contains '='
-    lines = filter(l -> !isempty(strip(l)) && !startswith(strip(l), '%') &&
-                        !startswith(strip(l), '!') && !startswith(strip(l), '#'),
-                   readlines(path))
-    isempty(lines) && throw(ArgumentError("JONSWAP file $path is empty"))
-
-    is_keyvalue = any(l -> '=' in l, lines)
-
-    if is_keyvalue
-        # Key=value single sea state
-        kv = Dict{String,Float64}()
-        for line in lines
-            m = match(r"^\s*(\w+)\s*=\s*([+-]?\d*\.?\d+(?:[eE][+-]?\d+)?)", line)
-            m !== nothing && (kv[lowercase(m[1])] = parse(Float64, m[2]))
-        end
-        hm0 = get(kv, "hm0", get(kv, "hs", 1.0))
-        fp  = get(kv, "fp",  get(kv, "fpeak", 0.1))
-        hrms_val = hm0 / sqrt(2.0)
-        tp_val   = 1.0 / fp
-        return [0.0, tstop], [hrms_val, hrms_val], [tp_val, tp_val],
-               [zs0, zs0], [0.0, 0.0]
-    else
-        # Table format: each row = Hm0 fp [mainang gammajsp s ...]
-        rows = Float64[]
-        ncols = 0
-        for line in lines
-            toks = split(strip(line))
-            isempty(toks) && continue
-            t1 = tryparse(Float64, toks[1])
-            t1 === nothing && continue   # skip non-numeric rows (e.g. stray headers)
-            ncols == 0 && (ncols = length(toks))
-            for tok in toks[1:min(ncols, length(toks))]
-                push!(rows, parse(Float64, tok))
-            end
-        end
-        ncols == 0 && throw(ArgumentError("JONSWAP file $path: no numeric rows found"))
-        nrows = div(length(rows), ncols)
-        nrows == 0 && throw(ArgumentError("JONSWAP file $path: could not parse any rows"))
-        mat = reshape(rows[1:nrows*ncols], ncols, nrows)'
-
-        hm0_arr  = mat[:, 1]
-        fp_arr   = ncols >= 2 ? mat[:, 2] : fill(0.1, nrows)
-        hrms_arr = hm0_arr ./ sqrt(2.0)
-        tp_arr   = 1.0 ./ fp_arr
-        t_arr    = collect(Float64, (0:(nrows-1)) .* rt)
-        if last(t_arr) < tstop
-            push!(t_arr, tstop); push!(hrms_arr, hrms_arr[end]); push!(tp_arr, tp_arr[end])
-        end
-        return t_arr, collect(hrms_arr), collect(tp_arr), fill(zs0, length(t_arr)),
-               zeros(length(t_arr))
-    end
-end
-
-"""
-Parse a gen.ezs surfbeat BC file.
-Format: header lines (starting with * or row-count line), then data columns:
-  t (s)  eta_LF (m)  E (J/m²)  eta_BI (m)  eta_F (m)
-
-Derives Hrms from E: Hrms = sqrt(8E / (ρg)).
-Uses `trep` as the representative wave period (Tp).
+Parse a gen.ezs file (columns t (s), eta_LF (m), E (J/m²), ...): Hrms = sqrt(8E / (ρg)), Tp = `trep`.
 """
 function _parse_gen_ezs_bc(path::AbstractString, trep::Float64, zs0::Float64, strict::Bool)
     times  = Float64[]
     energies = Float64[]
-    for line in eachline(path)
+    for line in _text_lines(path)
         s = strip(line)
         isempty(s) && continue
-        # Skip header lines
         (startswith(s, '*') || startswith(s, '%') || startswith(s, '!') ||
          startswith(s, '#')) && continue
         toks = split(s)
         length(toks) < 3 && continue
-        # Try parsing first token as time — if it fails it's a descriptor line
         t_val = tryparse(Float64, toks[1])
         t_val === nothing && continue
         e_val = tryparse(Float64, toks[3])
@@ -492,14 +446,11 @@ function _parse_gen_ezs_bc(path::AbstractString, trep::Float64, zs0::Float64, st
     return times, hrms_arr, tp_arr, swl_arr, wang_arr
 end
 
-"""Resample BC arrays to a uniform interval of dt_bc seconds."""
+"""Window values on windows of dt_bc seconds: the time means of the stepped series (Hrms by energy)."""
 function _resample_bc(t, h, tp, swl, wang, dt_bc::Float64)
     t_new = collect(t[1]:dt_bc:t[end])
     isempty(t_new) && (t_new = [t[1], t[end]])
     last(t_new) < t[end] && push!(t_new, t[end])
-    h_new    = [interp1(t, h,    ti) for ti in t_new]
-    tp_new   = [interp1(t, tp,   ti) for ti in t_new]
-    swl_new  = [interp1(t, swl,  ti) for ti in t_new]
-    wang_new = [interp1(t, wang, ti) for ti in t_new]
-    return t_new, h_new, tp_new, swl_new, wang_new
+    return t_new, _xb_window_mean(t, h, t_new; energy = true), _xb_window_mean(t, tp, t_new),
+           _xb_window_mean(t, swl, t_new), _xb_window_mean(t, wang, t_new)
 end

@@ -1,0 +1,394 @@
+
+END OF LANDWARD MARCHING: 
+Square of sigma SIGTIE is negative at node     47Line=  1
+ TIME =        0.000 ITEQO= 1 ITE= 0 QO=  0.000000000
+
+NO CONVERGENCE OF QO ITERATION
+Landward end node JR=    46 Line=  1 TIME=        0.000
+Iteration number ITEQO=  1   assumed QO=  0.000000000
+computed QO=  0.000442855
+
+END OF LANDWARD MARCHING: 
+Square of sigma SIGTIE is negative at node     47Line=  1
+ TIME =        0.000 ITEQO= 2 ITE= 0 QO=  0.000442855
+
+NO CONVERGENCE OF QO ITERATION
+Landward end node JR=    46 Line=  1 TIME=        0.000
+Iteration number ITEQO=  2   assumed QO=  0.000442855
+computed QO=  0.000701776
+
+END OF LANDWARD MARCHING: 
+Square of sigma SIGTIE is negative at node     47Line=  1
+ TIME =        0.000 ITEQO= 3 ITE= 0 QO=  0.000701776
+
+NO CONVERGENCE OF QO ITERATION
+Landward end node JR=    46 Line=  1 TIME=        0.000
+Iteration number ITEQO=  3   assumed QO=  0.000701776
+computed QO=  0.000789119
+
+END OF LANDWARD MARCHING: 
+Square of sigma SIGTIE is negative at node     47Line=  1
+ TIME =        0.000 ITEQO= 4 ITE= 0 QO=  0.000789119
+
+NO CONVERGENCE OF QO ITERATION
+Landward end node JR=    46 Line=  1 TIME=        0.000
+Iteration number ITEQO=  4   assumed QO=  0.000789119
+computed QO=  0.000819788
+
+END OF LANDWARD MARCHING: 
+Square of sigma SIGTIE is negative at node     46Line=  1
+ TIME =      250.000 ITEQO= 1 ITE= 0 QO=  0.000819788
+
+NO CONVERGENCE OF QO ITERATION
+Landward end node JR=    45 Line=  1 TIME=      250.000
+Iteration number ITEQO=  1   assumed QO=  0.000819788
+computed QO=  0.000653626
+
+END OF LANDWARD MARCHING: 
+Square of sigma SIGTIE is negative at node     46Line=  1
+ TIME =      250.000 ITEQO= 2 ITE= 0 QO=  0.000653626
+
+NO CONVERGENCE OF QO ITERATION
+Landward end node JR=    45 Line=  1 TIME=      250.000
+Iteration number ITEQO=  2   assumed QO=  0.000653626
+computed QO=  0.000588530
+
+END OF LANDWARD MARCHING: 
+Square of sigma SIGTIE is negative at node     46Line=  1
+ TIME =      250.000 ITEQO= 3 ITE= 0 QO=  0.000588530
+
+NO CONVERGENCE OF QO ITERATION
+Landward end node JR=    45 Line=  1 TIME=      250.000
+Iteration number ITEQO=  3   assumed QO=  0.000588530
+computed QO=  0.000560868
+
+END OF LANDWARD MARCHING: 
+Square of sigma SIGTIE is negative at node     46Line=  1
+ TIME =      250.000 ITEQO= 4 ITE= 0 QO=  0.000560868
+
+NO CONVERGENCE OF QO ITERATION
+Landward end node JR=    45 Line=  1 TIME=      250.000
+Iteration number ITEQO=  4   assumed QO=  0.000560868
+computed QO=  0.000550798
+
+END OF LANDWARD MARCHING: 
+Square of sigma SIGTIE is negative at node     46Line=  1
+ TIME =      500.000 ITEQO= 1 ITE= 0 QO=  0.000550798
+
+END OF LANDWARD MARCHING: 
+Square of sigma SIGTIE is negative at node     46Line=  1
+ TIME =      750.000 ITEQO= 1 ITE= 0 QO=  0.000527571
+
+END OF LANDWARD MARCHING: 
+Square of sigma SIGTIE is negative at node     50Line=  1
+ TIME =      900.000 ITEQO= 1 ITE= 0 QO=  0.000000000
+
+NO CONVERGENCE OF QO ITERATION
+Landward end node JR=    49 Line=  1 TIME=      900.000
+Iteration number ITEQO=  1   assumed QO=  0.000000000
+computed QO=  0.000696317
+
+END OF LANDWARD MARCHING: 
+Square of sigma SIGTIE is negative at node     50Line=  1
+ TIME =      900.000 ITEQO= 2 ITE= 0 QO=  0.000696317
+
+NO CONVERGENCE OF QO ITERATION
+Landward end node JR=    49 Line=  1 TIME=      900.000
+Iteration number ITEQO=  2   assumed QO=  0.000696317
+computed QO=  0.001149706
+
+END OF LANDWARD MARCHING: 
+Square of sigma SIGTIE is negative at node     50Line=  1
+ TIME =      900.000 ITEQO= 3 ITE= 0 QO=  0.001149706
+
+NO CONVERGENCE OF QO ITERATION
+Landward end node JR=    49 Line=  1 TIME=      900.000
+Iteration number ITEQO=  3   assumed QO=  0.001149706
+computed QO=  0.001307519
+
+END OF LANDWARD MARCHING: 
+Square of sigma SIGTIE is negative at node     50Line=  1
+ TIME =      900.000 ITEQO= 4 ITE= 0 QO=  0.001307519
+
+NO CONVERGENCE OF QO ITERATION
+Landward end node JR=    49 Line=  1 TIME=      900.000
+Iteration number ITEQO=  4   assumed QO=  0.001307519
+computed QO=  0.001360340
+
+END OF LANDWARD MARCHING: 
+Square of sigma SIGTIE is negative at node     50Line=  1
+ TIME =     1150.000 ITEQO= 1 ITE= 0 QO=  0.001360340
+
+NO CONVERGENCE OF QO ITERATION
+Landward end node JR=    49 Line=  1 TIME=     1150.000
+Iteration number ITEQO=  1   assumed QO=  0.001360340
+computed QO=  0.001811199
+
+END OF LANDWARD MARCHING: 
+Square of sigma SIGTIE is negative at node     50Line=  1
+ TIME =     1150.000 ITEQO= 2 ITE= 0 QO=  0.001811199
+
+NO CONVERGENCE OF QO ITERATION
+Landward end node JR=    49 Line=  1 TIME=     1150.000
+Iteration number ITEQO=  2   assumed QO=  0.001811199
+computed QO=  0.001943259
+
+END OF LANDWARD MARCHING: 
+Square of sigma SIGTIE is negative at node     50Line=  1
+ TIME =     1150.000 ITEQO= 3 ITE= 0 QO=  0.001943259
+
+NO CONVERGENCE OF QO ITERATION
+Landward end node JR=    49 Line=  1 TIME=     1150.000
+Iteration number ITEQO=  3   assumed QO=  0.001943259
+computed QO=  0.001997669
+
+END OF LANDWARD MARCHING: 
+Square of sigma SIGTIE is negative at node     50Line=  1
+ TIME =     1150.000 ITEQO= 4 ITE= 0 QO=  0.001997669
+
+NO CONVERGENCE OF QO ITERATION
+Landward end node JR=    49 Line=  1 TIME=     1150.000
+Iteration number ITEQO=  4   assumed QO=  0.001997669
+computed QO=  0.002017615
+
+END OF LANDWARD MARCHING: 
+Square of sigma SIGTIE is negative at node     50Line=  1
+ TIME =     1400.000 ITEQO= 1 ITE= 0 QO=  0.002017615
+
+NO CONVERGENCE OF QO ITERATION
+Landward end node JR=    49 Line=  1 TIME=     1400.000
+Iteration number ITEQO=  1   assumed QO=  0.002017615
+computed QO=  0.002610337
+
+END OF LANDWARD MARCHING: 
+Square of sigma SIGTIE is negative at node     50Line=  1
+ TIME =     1400.000 ITEQO= 2 ITE= 0 QO=  0.002610337
+
+NO CONVERGENCE OF QO ITERATION
+Landward end node JR=    49 Line=  1 TIME=     1400.000
+Iteration number ITEQO=  2   assumed QO=  0.002610337
+computed QO=  0.002777919
+
+END OF LANDWARD MARCHING: 
+Square of sigma SIGTIE is negative at node     50Line=  1
+ TIME =     1400.000 ITEQO= 3 ITE= 0 QO=  0.002777919
+
+NO CONVERGENCE OF QO ITERATION
+Landward end node JR=    49 Line=  1 TIME=     1400.000
+Iteration number ITEQO=  3   assumed QO=  0.002777919
+computed QO=  0.002846186
+
+END OF LANDWARD MARCHING: 
+Square of sigma SIGTIE is negative at node     50Line=  1
+ TIME =     1400.000 ITEQO= 4 ITE= 0 QO=  0.002846186
+
+NO CONVERGENCE OF QO ITERATION
+Landward end node JR=    49 Line=  1 TIME=     1400.000
+Iteration number ITEQO=  4   assumed QO=  0.002846186
+computed QO=  0.002871079
+
+END OF LANDWARD MARCHING: 
+Square of sigma SIGTIE is negative at node     50Line=  1
+ TIME =     1650.000 ITEQO= 1 ITE= 0 QO=  0.002871079
+
+NO CONVERGENCE OF QO ITERATION
+Landward end node JR=    49 Line=  1 TIME=     1650.000
+Iteration number ITEQO=  1   assumed QO=  0.002871079
+computed QO=  0.004397690
+
+END OF LANDWARD MARCHING: 
+Square of sigma SIGTIE is negative at node     50Line=  1
+ TIME =     1650.000 ITEQO= 2 ITE= 0 QO=  0.004397690
+
+NO CONVERGENCE OF QO ITERATION
+Landward end node JR=    49 Line=  1 TIME=     1650.000
+Iteration number ITEQO=  2   assumed QO=  0.004397690
+computed QO=  0.004757667
+
+END OF LANDWARD MARCHING: 
+Square of sigma SIGTIE is negative at node     50Line=  1
+ TIME =     1650.000 ITEQO= 3 ITE= 0 QO=  0.004757667
+
+NO CONVERGENCE OF QO ITERATION
+Landward end node JR=    49 Line=  1 TIME=     1650.000
+Iteration number ITEQO=  3   assumed QO=  0.004757667
+computed QO=  0.004889449
+
+END OF LANDWARD MARCHING: 
+Square of sigma SIGTIE is negative at node     50Line=  1
+ TIME =     1650.000 ITEQO= 4 ITE= 0 QO=  0.004889449
+
+NO CONVERGENCE OF QO ITERATION
+Landward end node JR=    49 Line=  1 TIME=     1650.000
+Iteration number ITEQO=  4   assumed QO=  0.004889449
+computed QO=  0.004937948
+
+END OF LANDWARD MARCHING: 
+Square of sigma SIGTIE is negative at node     53Line=  1
+ TIME =     1800.000 ITEQO= 1 ITE= 0 QO=  0.000000000
+
+NO CONVERGENCE OF QO ITERATION
+Landward end node JR=    52 Line=  1 TIME=     1800.000
+Iteration number ITEQO=  1   assumed QO=  0.000000000
+computed QO=  0.003914205
+
+END OF LANDWARD MARCHING: 
+Square of sigma SIGTIE is negative at node     53Line=  1
+ TIME =     1800.000 ITEQO= 2 ITE= 0 QO=  0.003914205
+
+NO CONVERGENCE OF QO ITERATION
+Landward end node JR=    52 Line=  1 TIME=     1800.000
+Iteration number ITEQO=  2   assumed QO=  0.003914205
+computed QO=  0.006692328
+
+END OF LANDWARD MARCHING: 
+Square of sigma SIGTIE is negative at node     53Line=  1
+ TIME =     1800.000 ITEQO= 3 ITE= 2 QO=  0.006692328
+
+NO CONVERGENCE OF QO ITERATION
+Landward end node JR=    52 Line=  1 TIME=     1800.000
+Iteration number ITEQO=  3   assumed QO=  0.006692328
+computed QO=  0.007574715
+
+END OF LANDWARD MARCHING: 
+Water depth is less than EPS1 at node     53Line=  1
+ TIME =     1800.000 ITEQO = 4 QO =  0.007574715
+
+NO CONVERGENCE OF QO ITERATION
+Landward end node JR=    52 Line=  1 TIME=     1800.000
+Iteration number ITEQO=  4   assumed QO=  0.007574715
+computed QO=  0.007865497
+
+END OF LANDWARD MARCHING: 
+Water depth is less than EPS1 at node     53Line=  1
+ TIME =     2050.000 ITEQO = 1 QO =  0.007865497
+
+NO CONVERGENCE OF QO ITERATION
+Landward end node JR=    52 Line=  1 TIME=     2050.000
+Iteration number ITEQO=  1   assumed QO=  0.007865497
+computed QO=  0.008668952
+
+END OF LANDWARD MARCHING: 
+Square of sigma SIGTIE is negative at node     53Line=  1
+ TIME =     2050.000 ITEQO= 2 ITE= 1 QO=  0.008668952
+
+NO CONVERGENCE OF QO ITERATION
+Landward end node JR=    52 Line=  1 TIME=     2050.000
+Iteration number ITEQO=  2   assumed QO=  0.008668952
+computed QO=  0.008837367
+
+END OF LANDWARD MARCHING: 
+Square of sigma SIGTIE is negative at node     53Line=  1
+ TIME =     2050.000 ITEQO= 3 ITE= 1 QO=  0.008837367
+
+NO CONVERGENCE OF QO ITERATION
+Landward end node JR=    52 Line=  1 TIME=     2050.000
+Iteration number ITEQO=  3   assumed QO=  0.008837367
+computed QO=  0.008904732
+
+END OF LANDWARD MARCHING: 
+Square of sigma SIGTIE is negative at node     53Line=  1
+ TIME =     2050.000 ITEQO= 4 ITE= 1 QO=  0.008904732
+
+NO CONVERGENCE OF QO ITERATION
+Landward end node JR=    52 Line=  1 TIME=     2050.000
+Iteration number ITEQO=  4   assumed QO=  0.008904732
+computed QO=  0.008929298
+
+END OF LANDWARD MARCHING: 
+Square of sigma SIGTIE is negative at node     53Line=  1
+ TIME =     2300.000 ITEQO= 1 ITE= 1 QO=  0.008929298
+
+END OF LANDWARD MARCHING: 
+Square of sigma SIGTIE is negative at node     53Line=  1
+ TIME =     2550.000 ITEQO= 1 ITE= 1 QO=  0.008964683
+
+NO CONVERGENCE OF QO ITERATION
+Landward end node JR=    52 Line=  1 TIME=     2550.000
+Iteration number ITEQO=  1   assumed QO=  0.008964683
+computed QO=  0.008895220
+
+END OF LANDWARD MARCHING: 
+Square of sigma SIGTIE is negative at node     53Line=  1
+ TIME =     2550.000 ITEQO= 2 ITE= 1 QO=  0.008895220
+
+END OF LANDWARD MARCHING: 
+Square of sigma SIGTIE is negative at node     56Line=  1
+ TIME =     2700.000 ITEQO= 1 ITE= 0 QO=  0.000000000
+
+NO CONVERGENCE OF QO ITERATION
+Landward end node JR=    55 Line=  1 TIME=     2700.000
+Iteration number ITEQO=  1   assumed QO=  0.000000000
+computed QO=  0.006455373
+
+WARNING: Convergence was not reached after MAXITE=   20
+ iterations with relative error EPS1 =       0.10000E-02
+at node JP1 =   56 Line L=  1 TIME=      2700.000
+QO(L)=  0.006455373
+
+END OF LANDWARD MARCHING: 
+Square of sigma SIGTIE is negative at node     57Line=  1
+ TIME =     2700.000 ITEQO= 2 ITE= 0 QO=  0.006455373
+
+NO CONVERGENCE OF QO ITERATION
+Landward end node JR=    56 Line=  1 TIME=     2700.000
+Iteration number ITEQO=  2   assumed QO=  0.006455373
+computed QO=  0.011053541
+
+END OF LANDWARD MARCHING: 
+Square of sigma SIGTIE is negative at node     56Line=  1
+ TIME =     2700.000 ITEQO= 3 ITE= 1 QO=  0.011053541
+
+NO CONVERGENCE OF QO ITERATION
+Landward end node JR=    55 Line=  1 TIME=     2700.000
+Iteration number ITEQO=  3   assumed QO=  0.011053541
+computed QO=  0.012409372
+
+END OF LANDWARD MARCHING: 
+Square of sigma SIGTIE is negative at node     56Line=  1
+ TIME =     2700.000 ITEQO= 4 ITE= 1 QO=  0.012409372
+
+NO CONVERGENCE OF QO ITERATION
+Landward end node JR=    55 Line=  1 TIME=     2700.000
+Iteration number ITEQO=  4   assumed QO=  0.012409372
+computed QO=  0.012854111
+
+END OF LANDWARD MARCHING: 
+Square of sigma SIGTIE is negative at node     56Line=  1
+ TIME =     2950.000 ITEQO= 1 ITE= 1 QO=  0.012854111
+
+NO CONVERGENCE OF QO ITERATION
+Landward end node JR=    55 Line=  1 TIME=     2950.000
+Iteration number ITEQO=  1   assumed QO=  0.012854111
+computed QO=  0.014047422
+
+END OF LANDWARD MARCHING: 
+Water depth is less than EPS1 at node     56Line=  1
+ TIME =     2950.000 ITEQO = 2 QO =  0.014047422
+
+NO CONVERGENCE OF QO ITERATION
+Landward end node JR=    55 Line=  1 TIME=     2950.000
+Iteration number ITEQO=  2   assumed QO=  0.014047422
+computed QO=  0.014112545
+
+END OF LANDWARD MARCHING: 
+Water depth is less than EPS1 at node     56Line=  1
+ TIME =     2950.000 ITEQO = 3 QO =  0.014112545
+
+WARNING: Convergence was not reached after MAXITE=   20
+ iterations with relative error EPS1 =       0.10000E-02
+at node JP1 =   55 Line L=  1 TIME=      3200.000
+QO(L)=  0.014165240
+
+END OF LANDWARD MARCHING: 
+Water depth is less than EPS1 at node     56Line=  1
+ TIME =     3200.000 ITEQO = 1 QO =  0.014165240
+
+WARNING: Convergence was not reached after MAXITE=   20
+ iterations with relative error EPS1 =       0.10000E-02
+at node JP1 =   55 Line L=  1 TIME=      3450.000
+QO(L)=  0.014165240
+
+END OF LANDWARD MARCHING: 
+Water depth is less than EPS1 at node     56Line=  1
+ TIME =     3450.000 ITEQO = 1 QO =  0.014165240

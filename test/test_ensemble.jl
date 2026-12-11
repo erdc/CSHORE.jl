@@ -1,5 +1,4 @@
 @testset "ensemble" begin
-    # Tiny fixed-bed config (iprofl=0) so each ensemble member runs fast.
     n_nodes = 20
     x = collect(0.0:1.0:Float64(n_nodes - 1))
     z = collect(range(-3.0, 1.0; length=n_nodes))
@@ -7,10 +6,14 @@
         dx=1.0, bathymetry_x=x, bathymetry_z=copy(z), friction=0.002,
         timebc=[0.0, 60.0, 120.0], tpbc=[8.0, 8.0, 8.0],
         hrmsbc=[1.0, 1.0, 1.0], swlbc=[0.0, 0.0, 0.0],
-        options=OptionFlags(iprofl=0),
-        sediment=make_sediment(d50=0.25e-3),
+        options=CSHORE.OptionFlags(iprofl=0),
+        sediment=SedimentConfig(d50=0.25e-3),
     )
-    base = build_config(; base_kwargs...)
+    base = configure(
+        initial = InitialConditions(allow_unbounded = true, dx = 1.0, x = x, z = copy(z)),
+        forcing = Forcing(time = [0.0, 60.0, 120.0], tp = [8.0, 8.0, 8.0], hrms = [1.0, 1.0, 1.0], swl = [0.0, 0.0, 0.0]),
+        bed = Bed(friction = 0.002, sediment = SedimentConfig(d50=0.25e-3), morphodynamic = false), mode = :extended
+    )
 
     hrmss = [0.5, 1.0, 1.5]
     patches = [cfg -> begin
@@ -41,12 +44,10 @@
     end
 
     @testset "patches don't share state" begin
-        # Each member should see its own HRMS, not the last patch's value.
         r = ensemble_run(base, patches; threaded=false)
         for (i, h) in enumerate(hrmss)
             @test r.configs[i].boundary.hrmsbc[1] ≈ h
         end
-        # Base config left untouched.
         @test base.boundary.hrmsbc[1] ≈ 1.0
     end
 
@@ -75,8 +76,6 @@
     end
 
     @testset "threaded execution" begin
-        # Smoke test: just confirms threaded=true doesn't crash and yields
-        # the same success pattern. Cannot assert speedup with 3 tiny members.
         r = ensemble_run(base, patches; threaded=true)
         @test all(r.succeeded)
     end

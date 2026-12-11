@@ -1,56 +1,20 @@
-#==============================================================================
-04_dean_equilibrium.jl — Dean equilibrium profile stability.
-
-The Dean equilibrium profile (Dean 1977, 1991) is the cross-shore bathymetry
-that minimises uniform wave energy dissipation per unit area:
-
-      h(x) = A · x^(2/3)
-
-where A is a grain-size-dependent shape parameter (0.10-0.15 for medium sand).
-A beach initialised exactly on this profile should be morphodynamically
-close to steady under moderate wave forcing — the onshore (bedload/
-asymmetry) and offshore (undertow/suspended) transport components are
-approximately balanced by construction.
-
-PHYSICS:
-  In the wet (non-swash) zone, the equilibrium condition is:
-      d(Ax^(2/3)) / dx · (onshore flux) = (offshore flux)
-  Dean's derivation: equal energy dissipation per unit volume → profile
-  shape that is stable under monochromatic constant waves.
-
-SETUP:
-  - Dean profile with A = 0.125 (typical medium sand ~0.3 mm)
-  - Constant moderate waves (Hrms=0.8, Tp=8 s)
-  - 2-day run to accumulate morphodynamic change
-  - Full morphodynamic run (iprofl=1) to see drift from equilibrium
-
-EXPECTED:
-  - Profile drift is SMALL (RMSE < 0.1 m over the beach face)
-  - No runaway bar/trough formation
-  - Any drift is systematic (wave over/under-shoaling) not numerical noise
-==============================================================================#
-
-import Pkg; Pkg.activate(joinpath(@__DIR__, "..", "..", ".."), io=devnull)
+import Pkg; Pkg.activate(joinpath(@__DIR__, "..", ".."), io=devnull)
 using CSHORE, Printf
-using CSHORE: build_config, OptionFlags, make_sediment, MultifractionConfig,
+using CSHORE: MultifractionConfig,
               initialize_state, apply_initial_bathymetry!,
               compute_derived_constants!, compute_bed_slope!, step_bc_window!
-const CM = CSHORE.CairoMakie
+import CairoMakie
+const CM = CairoMakie
 
 const OUTDIR = joinpath(@__DIR__, "..", "output")
 mkpath(OUTDIR)
 
-# --- Setup: Dean profile h = A·x^(2/3) ---
-A = 0.125       # shape parameter, medium sand
+A = 0.125
 DX = 1.0
-# Place x=0 at the shoreline, extend offshore; CSHORE wants increasing x
-# We'll invert: build the profile in "distance offshore from shore", then
-# flip so x increases shoreward.
-x_offshore = collect(5.0:DX:500.0)   # start 5 m offshore (avoid singular h=0)
+x_offshore = collect(5.0:DX:500.0)
 h_dean = A .* x_offshore.^(2/3)
-# CSHORE coordinates: x=0 offshore, x increases toward shore
 x = collect(0.0:DX:(length(x_offshore)-1)*DX)
-z0 = -reverse(h_dean)    # bed elevation = -water depth; flip to CSHORE orientation
+z0 = -reverse(h_dean)
 
 Hrms0 = 0.8
 Tp = 8.0
@@ -60,38 +24,26 @@ DAYS = 2.0
 ntimes = DAYS * 24 + 1 |> round |> Int
 timebc = collect(range(0.0, DAYS*86400.0; length = ntimes))
 
-cfg = build_config(
-    dx = DX, bathymetry_x = x, bathymetry_z = copy(z0),
-    friction = 0.003,
-    timebc = timebc,
-    tpbc = fill(Tp, ntimes),
-    hrmsbc = fill(Hrms0, ntimes),
-    swlbc = fill(swl, ntimes),
-    options = OptionFlags(iprofl = 1),
-    sediment = make_sediment(d50 = 0.3e-3),
-    multifraction = MultifractionConfig(
-        grain_sizes = [0.3e-3], nlayers = 3,
-        layer_thickness = 0.3, porosity = 0.4,
-        initial_fractions = [1.0]),
-    max_dzb_per_step = 0.05,
-)
+cfg = configure(
+    initial = InitialConditions(x = x, z = copy(z0), dx = DX, dx_fine = 0.0, allow_unbounded = true,
+                                composition = BedComposition(grain_sizes = [0.3e-3], fractions = [1.0],
+                                                             nlayers = 3, layer_thickness = 0.3, porosity = 0.4)),
+    forcing = Forcing(time = timebc, hrms = fill(Hrms0, ntimes), tp = fill(Tp, ntimes), swl = fill(swl, ntimes)),
+    bed     = Bed(friction = 0.003, sediment = SedimentConfig(d50 = 0.3e-3)),
+    numerics = Numerics(max_dzb_per_step = 0.05), mode = :extended)
 
 state = initialize_state(cfg)
-apply_initial_bathymetry!(state, cfg)
-compute_derived_constants!(state, cfg)
-for l in 1:cfg.options.iline; compute_bed_slope!(state, cfg, l); end
+for l in 1:cfg.grid.nl; compute_bed_slope!(state, cfg, l); end
 
 for itime in 1:(ntimes-1)
     step_bc_window!(state, cfg, itime)
 end
 jmax = state.jmax[1]
 
-# Compare final profile to initial Dean profile
 zb_init = z0[1:jmax]
 zb_final = state.zb[1:jmax, 1]
 dzb = zb_final .- zb_init
 
-# Metric: RMSE on the beach face (non-trivial depth)
 deep_enough = state.h[1:jmax] .> 0.2
 rmse = sqrt(sum(dzb[deep_enough].^2) / count(deep_enough))
 max_drift = maximum(abs, dzb[deep_enough])
@@ -105,12 +57,10 @@ mean_drift = sum(abs, dzb[deep_enough]) / count(deep_enough)
 @printf("Max drift:            %.4f m  @  x = %.1f m\n",
         max_drift, state.xb[argmax(abs.(dzb))])
 @printf("Mean |drift|:         %.4f m\n", mean_drift)
-# A stable-ish Dean profile should have drift << local depth (say < 10% of H)
 threshold = 0.2
 @printf("Stability threshold (RMSE < %.2f m): %s\n", threshold,
         rmse < threshold ? "PASS ✓" : "FAIL ✗")
 
-# --- Plot ---
 fig = CM.Figure(size = (1100, 900), backgroundcolor = :white)
 
 ax1 = CM.Axis(fig[1, 1]; ylabel = "Elevation (m)",

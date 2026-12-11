@@ -1,0 +1,31 @@
+mode = "extended"
+
+[options]
+iprofl   = 1
+ithermal = 1
+
+[grid]
+dx = 1.0
+
+[bathymetry]
+file     = "thermal_bluff_bathy.csv"
+friction = 0.03
+
+[sediment]
+d50 = 2.0e-4
+
+[slopes]
+tanphi_dry = 1.2
+
+[boundary]
+bc_file = "thermal_bluff_waves.csv"
+
+[thermal]
+thermal_bc_file = "thermal_bluff_climate.csv"
+T_init   = -6.0
+T_lower  = -6.0
+nz       = 30
+dz       = 0.1
+moisture = 0.40
+k_frozen = 2.0
+k_thawed = 1.2
