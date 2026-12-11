@@ -1,376 +1,304 @@
 <!DOCTYPE html>
-<html lang="en">
+<html lang="en" data-theme="light">
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>CSHORE.jl</title>
 
-  <!-- Pico.css — tiny classless framework for nice form defaults -->
   <link rel="stylesheet"
         href="https://cdn.jsdelivr.net/npm/@picocss/pico@2/css/pico.min.css">
 
-  <!-- Plotly.js — pinned. Loaded with defer so a slow CDN never blocks
-       the parser from reaching the inline UI script below. -->
   <script defer
           src="https://cdn.plot.ly/plotly-2.35.2.min.js"
           charset="utf-8"
           onerror="window.__plotlyFailed=true;showBootBanner&&showBootBanner();"></script>
 
   <style>
-    body  { max-width: 1400px; margin: 0 auto; padding: 0.5rem 1rem; font-size: 0.9rem; }
-    h1    { font-size: 1.4rem; color: #0d47a1; margin: 0.4rem 0; }
-    h2    { font-size: 1.0rem; color: #1976d2; border-bottom: 1px solid #e0e0e0;
-            margin-top: 0.7rem; margin-bottom: 0.4rem; padding-bottom: 2px; }
-    .grid { display: grid; grid-template-columns: minmax(380px, 1fr) 2fr; gap: 1rem; }
-    fieldset    { padding: 0.4rem 0.7rem; margin-bottom: 0.5rem; }
-    fieldset > label { font-size: 0.78rem; margin: 1px 0; display: block; }
-    fieldset > label > input,
-    fieldset > label > select { font-size: 0.82rem; padding: 0.2rem 0.4rem;
-                                height: auto; margin-top: 1px; margin-bottom: 2px; }
-    .row-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 0.4rem; }
-    .row-3 { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 0.4rem; }
-    .tabs { display: flex; flex-wrap: wrap; gap: 0; margin-bottom: 0.4rem; border-bottom: 1px solid #ccc; }
-    .tabs button {
-        background: transparent; border: 0;
-        padding: 0.25rem 0.45rem; margin: 0; cursor: pointer;
-        font-size: 0.72rem; border-bottom: 2px solid transparent;
-        color: #555; white-space: nowrap;
+    :root[data-theme="light"] {
+      --ink: #191919; --ink-2: #666666; --rule: #e2e2e2; --wash: #f7f7f7;
+      --pico-font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
+      --pico-background-color: #ffffff; --pico-color: #191919;
+      --pico-primary: #1b64be; --pico-primary-background: #1b64be; --pico-primary-border: #1b64be;
+      --pico-primary-hover: #1757ac; --pico-primary-hover-background: #1757ac; --pico-primary-hover-border: #1757ac;
+      --pico-border-radius: 3px; --pico-form-element-spacing-vertical: 0.3rem;
     }
-    .tabs button.active { color: #0d47a1; border-bottom-color: #0d47a1; font-weight: 600; }
-    .banner-warn { background: #fff3cd; color: #664d03; padding: 0.4rem 0.6rem;
-                   border-radius: 4px; font-size: 0.82rem; }
-    .banner-err  { background: #f8d7da; color: #842029; padding: 0.4rem 0.6rem;
-                   border-radius: 4px; font-size: 0.82rem; }
+    body  { max-width: 1400px; margin: 0 auto; padding: 0.75rem 1.25rem; font-size: 0.88rem; background: #fff; color: var(--ink); }
+    header.top { display: flex; align-items: baseline; gap: 0.8rem; border-bottom: 1px solid var(--rule);
+                 padding-bottom: 0.45rem; margin-bottom: 0.8rem; }
+    header.top h1   { font-size: 1.2rem; font-weight: 600; color: var(--ink); margin: 0; }
+    header.top .disclaimer { margin-left: auto; max-width: 22rem; padding: 0.35rem 0.65rem; font-size: 0.78rem;
+                             line-height: 1.35; color: var(--ink-2); background: var(--wash);
+                             border: 1px solid #c2c2c2; border-radius: 3px; align-self: center; }
+    h2    { font-size: 0.9rem; font-weight: 600; color: var(--ink); margin: 0.9rem 0 0.35rem; }
+    .grid { display: grid; grid-template-columns: minmax(340px, 1fr) 2fr; gap: 1.5rem; }
+    fieldset    { border: 0; padding: 0; margin: 0 0 0.4rem; }
+    fieldset > h2:first-child { margin-top: 0.3rem; }
+    fieldset label { font-size: 0.8rem; color: var(--ink); margin: 1px 0; display: block; }
+    fieldset label > input:not([type=checkbox]),
+    fieldset label > select { font-size: 0.84rem; padding: 0.2rem 0.45rem; height: auto; margin: 2px 0 4px; }
+    .note { display: block; color: var(--ink-2); font-size: 0.76rem; margin: 0 0 0.3rem; }
+    .row-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 0 0.6rem; }
+    .row-3 { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 0 0.6rem; }
+    .tabs { display: flex; flex-wrap: wrap; margin-bottom: 0.5rem; border-bottom: 1px solid var(--rule); }
+    .tabs button {
+        background: transparent; border: 0; border-radius: 0; border-bottom: 2px solid transparent;
+        padding: 0.3rem 0.55rem; margin: 0 0 -1px; cursor: pointer;
+        font-size: 0.8rem; color: var(--ink-2); white-space: nowrap; box-shadow: none;
+    }
+    .tabs button:hover  { color: var(--ink); }
+    .tabs button.active { color: var(--ink); border-bottom-color: var(--ink); }
+    .banner-warn { background: #fff6dc; color: #5c4400; padding: 0.4rem 0.6rem; border-radius: 3px; font-size: 0.8rem; }
+    .banner-err  { background: #fbe4e4; color: #8a1c1c; padding: 0.4rem 0.6rem; border-radius: 3px; font-size: 0.8rem; }
     .hidden { display: none !important; }
-    pre.mono { font-size: 0.78rem; background: #f8f9fa; padding: 0.4rem;
-               border-radius: 4px; overflow: auto; max-height: 200px; margin: 0; }
-    button.run { width: 100%; margin-top: 0.5rem; }
-    .plot-card { border: 1px solid #ddd; border-radius: 6px; padding: 0.4rem; margin-bottom: 0.5rem; }
+    pre.mono { font-size: 0.76rem; background: var(--wash); color: var(--ink); border: 1px solid var(--rule);
+               padding: 0.35rem 0.5rem; border-radius: 3px; overflow: auto; max-height: 200px; margin: 0; }
+    #status-pane { white-space: pre-wrap; word-break: break-word; }
+    button.run { width: 100%; margin-top: 0.5rem; padding: 0.45rem; font-size: 0.88rem; }
+    button.small { font-size: 0.76rem; padding: 0.15rem 0.5rem; margin-top: 0.2rem; width: auto; }
+    .plot-card { border-top: 1px solid var(--rule); padding: 0.1rem 0 0.4rem; margin-bottom: 0.6rem; }
+    .plot-card:first-child { border-top: 0; }
     .plot-target { width: 100%; height: 320px; }
-    .ens-nbs-row { padding: 0.2rem 0; border-bottom: 1px dotted #eee; }
-    .ens-nbs-row label.ens-cb { font-size: 0.82rem; font-weight: 600; }
-    .ens-nbs-row label.ens-cb input { margin-right: 0.3rem; }
-    .ens-nbs-params { margin-left: 1.4rem; margin-top: 0.15rem; }
-    .ens-nbs-params label { display: inline-block; font-size: 0.74rem; margin: 0 0.4rem 0.15rem 0; color: #444; }
+    .ens-nbs-row { padding: 0.15rem 0; border-bottom: 1px solid var(--wash); }
+    .ens-nbs-row label.ens-cb { font-size: 0.82rem; }
+    .ens-nbs-row label.ens-cb input { margin-right: 0.35rem; }
+    .ens-nbs-params { margin-left: 1.5rem; margin-top: 0.1rem; }
+    .ens-nbs-params label { display: inline-block; font-size: 0.74rem; margin: 0 0.5rem 0.15rem 0; color: var(--ink-2); }
     .ens-nbs-params label input { width: 4.5em; font-size: 0.76rem; padding: 0.1rem 0.3rem; margin-left: 0.15rem; }
+    #download-row a { flex: 1; text-align: center; font-size: 0.8rem; padding: 0.3rem; }
+    input[type=file]::file-selector-button { background: #fff; color: var(--ink); border: 1px solid #c2c2c2;
+                                             border-radius: 3px; padding: 0.2rem 0.6rem; font-size: 0.8rem; }
   </style>
 </head>
 
 <body>
 
-<h1>CSHORE.jl — Web GUI</h1>
+<header class="top">
+  <h1>CSHORE.jl</h1>
+  <div class="disclaimer">This is a demonstration tool that should be used for testing and evaluation purposes only.</div>
+</header>
 
-<!-- Visible diagnostic for any boot-time JS / CDN failure. -->
 <div id="js-boot-banner" class="banner-err hidden"></div>
 
 <div class="grid">
-  <!-- ============================================================ LEFT: form -->
   <div>
-    <!-- Tab bar. Vanilla buttons; click handler attached in JS. -->
     <div class="tabs" id="tabs">
-      <button type="button" data-tab="case"    class="active">Case</button>
-      <button type="button" data-tab="env">Env</button>
+      <button type="button" data-tab="case"    class="active">Profile</button>
+      <button type="button" data-tab="env">Waves</button>
       <button type="button" data-tab="mfx">Sediment</button>
       <button type="button" data-tab="thermal">Thermal</button>
       <button type="button" data-tab="nbs">Structures</button>
-      <button type="button" data-tab="params">Params</button>
+      <button type="button" data-tab="params">Parameters</button>
       <button type="button" data-tab="ensemble">Ensemble</button>
-      <button type="button" data-tab="nhi">NHI Scoping</button>
+      <button type="button" data-tab="nhi">NHI scoping</button>
+      <button type="button" data-tab="zip">Case file</button>
     </div>
 
-    <!-- Case & geometry -->
     <fieldset data-tab-panel="case">
-      <h2>Case &amp; geometry</h2>
-      <label>Case name <input name="case_name" value="webrun"></label>
-      <label>Profile preset
+      <h2>Profile</h2>
+      <label>Run name <input name="case_name" value="webrun"></label>
+      <label>Shape
         <select name="profile">
-          <option value="planar_beach">planar_beach</option>
-          <option value="beach_dune" selected>beach_dune</option>
+          <option value="planar_beach">Planar beach</option>
+          <option value="beach_dune" selected>Beach and dune</option>
         </select>
       </label>
       <div class="row-2">
-        <label>Depth (m below SWL) <input type="number" step="0.1" name="depth_m" value="8.0"></label>
-        <label>Slope (rise/run)    <input type="number" step="0.01" name="slope_rr" value="0.05"></label>
-        <label>Backshore elev. (m) <input type="number" step="0.1"  name="backshore_elev_m" value="2.0"></label>
-        <label>Dune height (m)     <input type="number" step="0.1"  name="dune_m" value="4.0"></label>
-        <label>Grid dx (m)         <input type="number" step="0.1"  name="dx_m" value="1.0"></label>
+        <label>Offshore depth (m) <input type="number" step="0.1"  name="depth_m" value="8.0"></label>
+        <label>Slope (m/m)        <input type="number" step="0.01" name="slope_rr" value="0.05"></label>
+        <label>Backshore (m)      <input type="number" step="0.1"  name="backshore_elev_m" value="2.0"></label>
+        <label>Dune height (m)    <input type="number" step="0.1"  name="dune_m" value="4.0"></label>
       </div>
-      <label>Custom XZ profile (.csv, optional)
+      <label>OPTIONAL: Load External Profile (.csv, columns: x,z, units:meters)
         <input type="file" id="profile-csv" accept=".csv,.txt">
       </label>
-      <small id="profile-csv-status" style="display:block; color:#555;">
-        Format: two columns <code>x_m, z_m</code> (header row optional). Overrides the preset + depth/slope/backshore/dune fields above.
-      </small>
-      <button type="button" id="profile-csv-clear" class="hidden"
-              style="font-size:0.78rem; padding:0.2rem 0.5rem; margin-top:0.2rem;">
-        Clear loaded profile
-      </button>
+      <small id="profile-csv-status" class="note"></small>
+      <button type="button" id="profile-csv-clear" class="hidden small secondary outline">Clear profile</button>
     </fieldset>
 
-    <!-- Environmental Conditions -->
     <fieldset data-tab-panel="env" class="hidden">
-      <h2>Environmental Conditions</h2>
+      <h2>Waves and water level</h2>
       <div class="row-2">
         <label>Hrms (m)     <input type="number" step="0.1" name="hrms" value="1.0"></label>
         <label>Tp (s)       <input type="number" step="0.5" name="tp" value="8.0"></label>
-        <label>SWL (m)      <input type="number" step="0.1" name="swl" value="0.5"></label>
+        <label>Still water level (m) <input type="number" step="0.1" name="swl" value="0.5"></label>
         <label>Duration (h) <input type="number" step="0.5" name="duration_h" value="12.0"></label>
       </div>
-      <label><input type="checkbox" name="tide_on"> Sinusoidal tide overlay</label>
+      <label><input type="checkbox" name="tide_on"> Add a tide</label>
       <div class="row-2" data-show-when="tide_on">
-        <label>Tide amplitude (m) <input type="number" step="0.05" name="tide_amp_m" value="0.5"></label>
-        <label>Tide period (h)    <input type="number" step="0.01" name="tide_period_h" value="12.42"></label>
+        <label>Amplitude (m) <input type="number" step="0.05" name="tide_amp_m" value="0.5"></label>
+        <label>Period (h)    <input type="number" step="0.01" name="tide_period_h" value="12.42"></label>
       </div>
-      <label><input type="checkbox" name="storm_on"> Storm envelope on Hrms</label>
+      <label><input type="checkbox" name="storm_on"> Add recurring storms</label>
       <div class="row-2" data-show-when="storm_on">
-        <label>Peak Hrms (m)             <input type="number" step="0.1" name="storm_hrms_peak"    value="3.0"></label>
-        <label>Storm recurrence (days)   <input type="number" step="1"   name="storm_recurrence_d" value="30"></label>
+        <label>Peak Hrms (m)   <input type="number" step="0.1" name="storm_hrms_peak"    value="3.0"></label>
+        <label>Every (days)    <input type="number" step="1"   name="storm_recurrence_d" value="30"></label>
       </div>
-      <label>Custom wave / water level time series (.csv, optional)
+      <label>OPTIONAL: Load External Waves (.csv, columns: time_s,hrms,tp,swl, units:s,m,s,m)
         <input type="file" id="wave-csv" accept=".csv,.txt">
       </label>
-      <small id="wave-csv-status" style="display:block; color:#555;">
-        Format: columns <code>time_s, hrms, tp, swl</code> (header row required; column order flexible). Overrides Hrms / Tp / SWL / Duration and the tide/storm overlays above.
-      </small>
-      <button type="button" id="wave-csv-clear" class="hidden"
-              style="font-size:0.78rem; padding:0.2rem 0.5rem; margin-top:0.2rem;">
-        Clear loaded time series
-      </button>
+      <small id="wave-csv-status" class="note"></small>
+      <button type="button" id="wave-csv-clear" class="hidden small secondary outline">Clear time series</button>
     </fieldset>
 
-    <!-- Multifraction sediment -->
     <fieldset data-tab-panel="mfx" class="hidden">
-      <h2>Multifraction sediment</h2>
-      <label>Grain sizes (mm, comma-sep)  <input name="grain_sizes_mm"  value="0.10, 0.20, 0.30, 0.50, 1.00"></label>
-      <label>Mass fractions (comma-sep)   <input name="grain_fractions" value="0.10, 0.20, 0.40, 0.20, 0.10"></label>
-      <small>d50 = mass-weighted mean. Default is a 5-fraction distribution that exercises the multifraction code path; reduce to one entry in each box for a single-grain run. Fractions auto-normalize to sum 1.</small>
+      <h2>Sediment</h2>
+      <label>Grain sizes (mm) <input name="grain_sizes_mm"  value="0.30" placeholder="0.10, 0.20, 0.30, 0.50, 1.00"></label>
+      <label>Mass fractions   <input name="grain_fractions" value="1.0"  placeholder="0.10, 0.20, 0.40, 0.20, 0.10"></label>
     </fieldset>
 
-    <!-- Thermal -->
     <fieldset data-tab-panel="thermal" class="hidden">
-      <h2>Thermal / permafrost</h2>
-      <label><input type="checkbox" name="thermal_on"> Enable thermal model</label>
+      <h2>Thermal (permafrost)</h2>
+      <label><input type="checkbox" name="thermal_on"> Run the thermal model</label>
       <div class="row-3" data-show-when="thermal_on">
-        <label>T_air (°C)   <input type="number" step="0.5" name="T_air_C"   value="-5.0"></label>
-        <label>T_water (°C) <input type="number" step="0.5" name="T_water_C" value="0.0"></label>
-        <label>T_init (°C)  <input type="number" step="0.5" name="T_init_C"  value="-2.0"></label>
+        <label>Air (°C)     <input type="number" step="0.5" name="T_air_C"   value="-5.0"></label>
+        <label>Water (°C)   <input type="number" step="0.5" name="T_water_C" value="0.0"></label>
+        <label>Ground (°C)  <input type="number" step="0.5" name="T_init_C"  value="-2.0"></label>
       </div>
     </fieldset>
 
-    <!-- Structures -->
     <fieldset data-tab-panel="nbs" class="hidden">
       <h2>Structures</h2>
       <label>Feature
         <select name="nbs_type">
-          <option value="none" selected>none</option>
-          <optgroup label="Hard / engineered">
-            <option value="breakwater">breakwater</option>
-            <option value="beach_nourishment">beach_nourishment</option>
-            <option value="gravel_revetment">gravel_revetment</option>
-            <option value="rock_revetment">rock_revetment</option>
-          </optgroup>
-          <optgroup label="Marsh vegetation">
-            <option value="low_marsh">low_marsh (S. alterniflora / Sporobolus)</option>
-            <option value="high_marsh">high_marsh (S. patens / Distichlis / Juncus)</option>
-            <option value="marsh_shrub">marsh_shrub (Iva / Baccharis)</option>
-            <option value="phragmites">phragmites (invasive)</option>
-          </optgroup>
-          <optgroup label="Mangrove">
-            <option value="mangrove">mangrove (Rhizophora / Avicennia)</option>
-          </optgroup>
-          <optgroup label="Dune / beach vegetation">
-            <option value="dune_grass">dune_grass (Ammophila / Uniola)</option>
-            <option value="dune_shrub">dune_shrub (Lupinus / Baccharis pilularis)</option>
-            <option value="beach_grass">beach_grass</option>
-            <option value="beach_forbs">beach_forbs (Sesuvium / Cakile / Ipomoea)</option>
-          </optgroup>
-          <optgroup label="Submerged aquatic vegetation">
-            <option value="eelgrass">eelgrass (Zostera marina)</option>
-            <option value="kelp">kelp (Laminaria / Saccharina)</option>
-          </optgroup>
+          <option value="none" selected>None</option>
+          <option value="breakwater">Breakwater</option>
+          <option value="beach_nourishment">Beach nourishment</option>
+          <option value="gravel_revetment">Gravel revetment</option>
+          <option value="low_marsh">Marsh</option>
+          <option value="dune_grass">Dune grass</option>
+          <option value="kelp">Kelp</option>
         </select>
       </label>
-      <!-- Only the fields a given structure actually uses are visible.
-           Vegetation kinds share the density / height / Cd block;
-           porous kinds (gravel/rock revetment) share porosity / Dn50. -->
       <div class="row-2">
-        <!-- Compact alias: all vegetation kinds share z-band, density, height, Cd -->
-        <!-- VEG = low_marsh,high_marsh,marsh_shrub,phragmites,mangrove,dune_grass,dune_shrub,beach_grass,beach_forbs,eelgrass,kelp -->
-        <label data-show-when-type="breakwater,beach_nourishment,gravel_revetment,rock_revetment,low_marsh,high_marsh,marsh_shrub,phragmites,mangrove,dune_grass,dune_shrub,beach_grass,beach_forbs,eelgrass,kelp">z_min (m rel SWL) <input type="number" step="0.1"  name="nbs_z_min"     value="-0.5"></label>
-        <label data-show-when-type="breakwater,beach_nourishment,gravel_revetment,rock_revetment,low_marsh,high_marsh,marsh_shrub,phragmites,mangrove,dune_grass,dune_shrub,beach_grass,beach_forbs,eelgrass,kelp">z_max (m rel SWL) <input type="number" step="0.1"  name="nbs_z_max"     value="1.0"></label>
-        <label data-show-when-type="breakwater">Crest elev. (m)                                       <input type="number" step="0.1"  name="nbs_crest_z"   value="2.0"></label>
-        <label data-show-when-type="beach_nourishment">Nourishment Volume                                                     <input type="number" step="5"    name="nbs_volume_m3" value="20"></label>
-        <label data-show-when-type="gravel_revetment,rock_revetment">Layer thickness (m)                                       <input type="number" step="0.1"  name="nbs_thickness" value="1.0"></label>
-        <label data-show-when-type="gravel_revetment,rock_revetment">Porosity                                          <input type="number" step="0.05" name="nbs_porosity"  value="0.4"></label>
-        <label data-show-when-type="gravel_revetment,rock_revetment">Stone Dn50 (m)                                    <input type="number" step="0.01" name="nbs_stone_d"   value="0.05"></label>
-        <label data-show-when-type="low_marsh,high_marsh,marsh_shrub,phragmites,mangrove,dune_grass,dune_shrub,beach_grass,beach_forbs,eelgrass,kelp">Stem density (stems/m²)                                    <input type="number" step="10"   name="nbs_density"   value="200"></label>
-        <label data-show-when-type="low_marsh,high_marsh,marsh_shrub,phragmites,mangrove,dune_grass,dune_shrub,beach_grass,beach_forbs,eelgrass,kelp">Stem height (m)                                            <input type="number" step="0.05" name="nbs_height"    value="0.3"></label>
-        <label data-show-when-type="low_marsh,high_marsh,marsh_shrub,phragmites,mangrove,dune_grass,dune_shrub,beach_grass,beach_forbs,eelgrass,kelp">Drag coefficient C_d                                       <input type="number" step="0.1"  name="nbs_cd"        value="1.0"></label>
+        <label data-show-when-type="breakwater,beach_nourishment,gravel_revetment,low_marsh,dune_grass,kelp">Bottom (m, rel. SWL) <input type="number" step="0.1" name="nbs_z_min" value="-0.5"></label>
+        <label data-show-when-type="breakwater,beach_nourishment,gravel_revetment,low_marsh,dune_grass,kelp">Top (m, rel. SWL)    <input type="number" step="0.1" name="nbs_z_max" value="1.0"></label>
+        <label data-show-when-type="breakwater">Crest (m)                       <input type="number" step="0.1"  name="nbs_crest_z"   value="2.0"></label>
+        <label data-show-when-type="beach_nourishment">Volume (m³/m)            <input type="number" step="5"    name="nbs_volume_m3" value="20"></label>
+        <label data-show-when-type="gravel_revetment">Thickness (m) <input type="number" step="0.1"  name="nbs_thickness" value="1.0"></label>
+        <label data-show-when-type="gravel_revetment">Porosity      <input type="number" step="0.05" name="nbs_porosity"  value="0.4"></label>
+        <label data-show-when-type="gravel_revetment">Stone Dn50 (m) <input type="number" step="0.01" name="nbs_stone_d"  value="0.05"></label>
+        <label data-show-when-type="low_marsh,dune_grass,kelp">Stems per m²    <input type="number" step="10"   name="nbs_density" value="200"></label>
+        <label data-show-when-type="low_marsh,dune_grass,kelp">Stem height (m) <input type="number" step="0.05" name="nbs_height"  value="0.3"></label>
+        <label data-show-when-type="low_marsh,dune_grass,kelp">Drag coefficient <input type="number" step="0.1" name="nbs_cd"      value="1.0"></label>
       </div>
     </fieldset>
 
-    <!-- Free model parameters -->
     <fieldset data-tab-panel="params" class="hidden">
-      <h2>Free model parameters</h2>
+      <h2>Model parameters</h2>
       <div class="row-2">
-        <label>effb (breaking diss.) <input type="number" step="0.001" name="effb"   value="0.005"></label>
-        <label>efff (friction diss.) <input type="number" step="0.001" name="efff"   value="0.005"></label>
+        <label>effb (breaking)       <input type="number" step="0.001" name="effb"   value="0.005"></label>
+        <label>efff (friction)       <input type="number" step="0.001" name="efff"   value="0.005"></label>
         <label>blp (bedload)         <input type="number" step="0.001" name="blp"    value="0.002"></label>
-        <label>slp (suspended)       <input type="number" step="0.05"  name="slp"    value="0.2"></label>
-        <label>tanphi                <input type="number" step="0.05"  name="tanphi" value="0.63"></label>
+        <label>slp (suspended load)  <input type="number" step="0.05"  name="slp"    value="0.2"></label>
+        <label>tanphi (friction angle) <input type="number" step="0.05" name="tanphi" value="0.63"></label>
       </div>
     </fieldset>
 
-    <!-- Ensemble: vary one numeric knob at a time, baseline + N members.
-         (NbS-type comparison lives in its own NHI Scoping tab.) -->
     <fieldset data-tab-panel="ensemble" class="hidden">
-      <h2>Ensemble (1-knob sweep)</h2>
-      <label>Sweep parameter
+      <h2>Ensemble</h2>
+      <label>Vary
         <select id="ens-param">
-          <option value="">— pick one —</option>
-          <option value="effb">effb (breaking dissipation)</option>
-          <option value="efff">efff (friction dissipation)</option>
+          <option value="">Choose a parameter</option>
+          <option value="effb">effb (breaking)</option>
+          <option value="efff">efff (friction)</option>
           <option value="blp">blp (bedload)</option>
-          <option value="slp">slp (suspended)</option>
+          <option value="slp">slp (suspended load)</option>
           <option value="tanphi">tanphi</option>
-          <option value="wave_scale">wave height ×scale</option>
-          <option value="period_scale">wave period ×scale</option>
-          <option value="temp_offset">temperature offset (°C, all of T_air/T_water/T_init)</option>
+          <option value="wave_scale">Wave height (× scale)</option>
+          <option value="period_scale">Wave period (× scale)</option>
+          <option value="temp_offset">Temperature offset (°C, air, water and ground)</option>
         </select>
       </label>
-
       <div id="ens-numeric" class="hidden">
         <div class="row-3">
-          <label>Min          <input type="number" id="ens-min" step="any" value=""></label>
-          <label>Max          <input type="number" id="ens-max" step="any" value=""></label>
-          <label>N scenarios  <input type="number" id="ens-n"   min="1" max="10" step="1" value="5"></label>
+          <label>From <input type="number" id="ens-min" step="any" value=""></label>
+          <label>To   <input type="number" id="ens-max" step="any" value=""></label>
+          <label>Runs <input type="number" id="ens-n"   min="1" max="10" step="1" value="5"></label>
         </div>
-        <small id="ens-preview" style="display:block; color:#555;">Values: —</small>
+        <small id="ens-preview" class="note">Values: none</small>
       </div>
-
-      <label style="margin-top:0.4rem;">Effectiveness threshold (m, elevation above which erosion is counted)
+      <label>Count erosion above (m)
         <input type="number" step="0.1" id="ens-threshold" value="0.0">
       </label>
-      <small style="display:block; color:#555;">
-        Volume eroded where the initial bed sits <em>above</em> this elevation.
-        Default 0 m = above SWL (water-line erosion). Set higher to focus on dune-zone retreat.
-      </small>
-      <button type="button" id="ens-run" class="run" style="margin-top:0.4rem;">Run ensemble</button>
+      <button type="button" id="ens-run" class="run">Run ensemble</button>
     </fieldset>
 
-    <!-- NHI Scoping: standalone NbS comparison. Each checked kind = one
-         member; runs alongside the baseline and shares the same
-         /run_ensemble endpoint as the numeric sweep, but the result
-         lands in its own card so the two views don't clobber each other. -->
     <fieldset data-tab-panel="nhi" class="hidden">
-      <h2>NHI Scoping</h2>
-      <small style="display:block; color:#555; margin-bottom:0.3rem;">
-        Natural &amp; Hybrid Infrastructure comparison. Check each option to
-        evaluate as a scoping member, edit its parameters, and the baseline
-        (your Structures-tab setup) will be run alongside. Up to 10 selections.
-      </small>
+      <h2>NHI scoping</h2>
       <div id="nhi-list"></div>
-      <label style="margin-top:0.4rem;">Effectiveness threshold (m, elevation above which erosion is counted)
+      <label>Count erosion above (m)
         <input type="number" step="0.1" id="nhi-threshold" value="0.0">
       </label>
-      <small style="display:block; color:#555;">
-        Default 0 m = water-line erosion. Set higher to focus on dune / bluff retreat.
-      </small>
-      <button type="button" id="nhi-run" class="run" style="margin-top:0.4rem;">Run NHI scoping</button>
+      <button type="button" id="nhi-run" class="run">Run NHI scoping</button>
+    </fieldset>
+
+    <fieldset data-tab-panel="zip" class="hidden">
+      <h2>Case file</h2>
+      <label>OPTIONAL: Load Complete Case (.zip, one .cshore file and the .csv files it names)
+        <input type="file" id="case-zip" accept=".zip">
+      </label>
+      <small id="case-zip-status" class="note"></small>
+      <button type="button" id="case-zip-clear" class="hidden small secondary outline">Clear case</button>
+      <p><a id="example-zip" href="/example_case.zip" download>Download example case (.zip)</a></p>
     </fieldset>
 
     <div id="warn-banner"  class="banner-warn hidden"></div>
     <div id="error-banner" class="banner-err  hidden"></div>
 
     <button id="run-btn" type="button" class="run">Run simulation</button>
-    <small style="display:block; margin-top:0.25rem; color:#666;">
-      Tip: hover over any plot and click the camera icon in its toolbar to save it as a PNG.
-    </small>
 
     <h2>Status</h2>
-    <pre id="status-pane" class="mono">(idle)</pre>
+    <pre id="status-pane" class="mono">Idle</pre>
+    <div id="download-row" class="hidden" style="display:flex; gap:0.5rem; margin-top:0.5rem;">
+      <a id="download-csv" role="button" class="secondary outline" download>Download CSV</a>
+      <a id="download-nc"  role="button" class="secondary outline" download>Download NetCDF</a>
+    </div>
 
     <h2>Recent runs</h2>
     <pre id="history-pane" class="mono">(no runs yet)</pre>
   </div>
 
-  <!-- ============================================================ RIGHT: results -->
   <div>
-    <!-- Ensemble (numeric-sweep) results land here. -->
     <div class="plot-card hidden" id="ens-card">
-      <h2>Ensemble — final cross-shore profiles</h2>
+      <h2>Ensemble: final profiles</h2>
       <div id="plot-ens-profiles" class="plot-target" style="height:360px;"></div>
-      <h2>Ensemble — erosion-reduction effectiveness</h2>
+      <h2>Ensemble: erosion compared with the baseline</h2>
       <div id="plot-ens-bars" class="plot-target" style="height:300px;"></div>
       <pre id="ens-summary" class="mono"></pre>
     </div>
 
-    <!-- NHI Scoping results land here. Separate card so ensemble +
-         NHI runs don't overwrite each other's plots. -->
     <div class="plot-card hidden" id="nhi-card">
-      <h2>NHI Scoping — final cross-shore profiles</h2>
+      <h2>NHI scoping: final profiles</h2>
       <div id="plot-nhi-profiles" class="plot-target" style="height:360px;"></div>
-      <h2>NHI Scoping — erosion-reduction effectiveness</h2>
+      <h2>NHI scoping: erosion compared with the baseline</h2>
       <div id="plot-nhi-bars" class="plot-target" style="height:300px;"></div>
       <pre id="nhi-summary" class="mono"></pre>
     </div>
 
     <div class="plot-card">
-      <h2>Bed Elevation Change</h2>
+      <h2>Bed elevation</h2>
       <div id="plot-bed" class="plot-target"></div>
-      <h2>Spatio-Temporal Bed Elevation Change</h2>
+      <h2>Bed change over time</h2>
       <div id="plot-dz"  class="plot-target" style="height:260px;"></div>
-      <pre id="volume-text" class="mono"></pre>
     </div>
 
     <div class="plot-card">
-      <h2>Wave &amp; Water-Level Envelope</h2>
+      <h2>Water level and wave height</h2>
       <div id="plot-hydro" class="plot-target" style="height:300px;"></div>
-      <small style="display:block; color:#555;">
-        Blue band = water-surface envelope (min↔max over the run).
-        Red band = ±Hrms<sub>max</sub> around the highest water level.
-      </small>
     </div>
 
-    <div class="plot-card">
-      <h2>Sediment Mixing</h2>
+    <div class="plot-card hidden" id="mix-card">
+      <h2>Surface sediment</h2>
       <div id="plot-mix-comp" class="plot-target" style="height:280px;"></div>
       <div id="plot-mix-d50"  class="plot-target" style="height:280px;"></div>
-      <small id="mix-empty">(empty until a multifraction run completes)</small>
     </div>
   </div>
 </div>
 
 <script>
-// =============================================================================
-// Vanilla-JS UI controller. No reactive framework — every interaction is a
-// direct event listener and every DOM update is explicit. This is verbose
-// but it has zero runtime dependencies beyond Plotly (and the page still
-// loads and submits even if Plotly fails — plotting just degrades gracefully).
-// =============================================================================
 
-// ---- API base URL -----------------------------------------------------------
-// All POSTs (/run, /run_ensemble) go to `API_BASE + path`. When this page is
-// served by the same Julia HTTP server that runs the model (default Fly.io
-// deployment), API_BASE is the empty string — fetches go to relative URLs on
-// the same origin.
-//
-// When the page is served by a static host such as GitHub Pages, drop a tiny
-// inline override BEFORE this script tag in the deployed copy:
-//
-//     <script>window.CSHORE_API_BASE = "https://cshore-jl-webapp.fly.dev";<\/script>
-//     <script src="…this file…"><\/script>
-//
-// (NOTE: the `<\/script>` escapes above are deliberate. A literal
-// `<\/script>` inside this inline JS would close THIS script block
-// prematurely — HTML parsing doesn't honour JS comment syntax, so the
-// closing tag is matched even when it appears in a `//` comment line.)
-//
-// The Pages-deploy workflow injects exactly that snippet. The backend must
-// emit CORS headers (Access-Control-Allow-Origin: *) — which `app.jl` does.
 const API_BASE = (typeof window !== 'undefined' && window.CSHORE_API_BASE) || '';
 
-// ---- Boot-time diagnostic banner -------------------------------------------
 window.__bootErrors = [];
 function pushBootError(msg) {
   window.__bootErrors.push(msg);
@@ -384,7 +312,7 @@ function showBootBanner() {
   lines = lines.concat(window.__bootErrors);
   if (!lines.length) { el.classList.add('hidden'); return; }
   el.classList.remove('hidden');
-  el.textContent = '⚠ ' + lines.join(' · ');
+  el.textContent = lines.join(' ');
 }
 window.addEventListener('error', function (ev) {
   pushBootError((ev.message || 'unknown') +
@@ -395,7 +323,6 @@ window.addEventListener('unhandledrejection', function (ev) {
                 ((ev.reason && ev.reason.message) || ev.reason));
 });
 
-// ---- Tab bar ----------------------------------------------------------------
 function setupTabs() {
   var bar = document.getElementById('tabs');
   bar.querySelectorAll('button').forEach(function (b) {
@@ -410,9 +337,6 @@ function setupTabs() {
   });
 }
 
-// ---- Conditional sub-form visibility ---------------------------------------
-// data-show-when="checkboxName"          → show only when that checkbox is checked
-// data-show-when-type="csv,of,nbs_types" → show only when nbs_type matches one
 function setupConditionals() {
   document.querySelectorAll('[data-show-when]').forEach(function (el) {
     var name = el.getAttribute('data-show-when');
@@ -437,45 +361,15 @@ function setupConditionals() {
     typeSelect.addEventListener('input',  updateTyped);
     updateTyped();
 
-    // Sensible per-structure defaults on type change. Without this the
-    // user would have to remember to flip the z-band / crest / drag /
-    // porosity params each time they switch types.
-    // Defaults pre-filled when the user switches NbS type. Vegetation
-    // entries mirror NBS_VEGETATION_PARAMS (src/presets/nbs.jl): Cd, stem
-    // density (stems/m²), canopy height (m), and an indicative z-band
-    // (m relative to SWL) per species/category.
     var fieldDefaults = {
-      // Hard / engineered
       breakwater:        { nbs_z_min: '-0.5', nbs_z_max:  '1.0', nbs_crest_z: '2.0' },
       beach_nourishment: { nbs_z_min: '-0.5', nbs_z_max:  '1.0', nbs_volume_m3: '20' },
       gravel_revetment:  { nbs_z_min: '-0.5', nbs_z_max:  '2.0',
                            nbs_thickness:  '1.0', nbs_porosity: '0.4',  nbs_stone_d:  '0.05' },
-      rock_revetment:    { nbs_z_min: '-0.5', nbs_z_max:  '2.0',
-                           nbs_thickness:  '2.0', nbs_porosity: '0.35', nbs_stone_d:  '0.80' },
-      // Marsh vegetation
       low_marsh:         { nbs_z_min: '-0.3', nbs_z_max:  '1.0',
                            nbs_density:  '400',  nbs_height: '1.00', nbs_cd: '1.5' },
-      high_marsh:        { nbs_z_min:  '0.3', nbs_z_max:  '1.2',
-                           nbs_density: '1000',  nbs_height: '0.30', nbs_cd: '1.0' },
-      marsh_shrub:       { nbs_z_min:  '0.0', nbs_z_max:  '1.5',
-                           nbs_density:   '50',  nbs_height: '1.50', nbs_cd: '0.6' },
-      phragmites:        { nbs_z_min: '-0.3', nbs_z_max:  '1.5',
-                           nbs_density:  '200',  nbs_height: '2.50', nbs_cd: '3.0' },
-      // Mangrove
-      mangrove:          { nbs_z_min: '-1.0', nbs_z_max:  '1.5',
-                           nbs_density:    '2',  nbs_height: '2.00', nbs_cd: '1.5' },
-      // Dune / beach vegetation
       dune_grass:        { nbs_z_min:  '1.5', nbs_z_max:  '8.0',
                            nbs_density:  '300',  nbs_height: '0.70', nbs_cd: '0.5' },
-      dune_shrub:        { nbs_z_min:  '2.0', nbs_z_max:  '8.0',
-                           nbs_density:   '30',  nbs_height: '2.00', nbs_cd: '1.0' },
-      beach_grass:       { nbs_z_min:  '0.5', nbs_z_max:  '3.0',
-                           nbs_density:  '150',  nbs_height: '0.40', nbs_cd: '0.6' },
-      beach_forbs:       { nbs_z_min:  '0.3', nbs_z_max:  '2.0',
-                           nbs_density:  '100',  nbs_height: '0.15', nbs_cd: '0.5' },
-      // Submerged aquatic vegetation
-      eelgrass:          { nbs_z_min: '-2.0', nbs_z_max: '-0.2',
-                           nbs_density:  '500',  nbs_height: '0.50', nbs_cd: '0.4' },
       kelp:              { nbs_z_min: '-6.0', nbs_z_max: '-2.0',
                            nbs_density:   '10',  nbs_height: '2.00', nbs_cd: '0.3' },
     };
@@ -492,18 +386,11 @@ function setupConditionals() {
   }
 }
 
-// ---- Form-value scraping ----------------------------------------------------
-// ---- CSV upload state -------------------------------------------------------
-// Holds parsed arrays from the two optional CSV uploads. readForm() appends
-// these to the /run POST body when present so the server uses them instead
-// of generating the profile from a preset or building constant_waves.
 var csvState = { profile: null, wave: null };
 
-// Tokenize a CSV / whitespace-delimited row, drop empty tokens.
 function _splitRow(line) {
   return line.split(/[,\t]+/).map(function (s) { return s.trim(); }).filter(function (s) { return s.length; });
 }
-// Detect a header row by checking whether ANY token is non-numeric.
 function _isHeader(tokens) {
   return tokens.some(function (t) { return isNaN(parseFloat(t)); });
 }
@@ -526,7 +413,6 @@ function parseProfileCSV(text) {
 function parseWaveCSV(text) {
   var lines = text.split(/\r?\n/).map(function (l) { return l.trim(); }).filter(function (l) { return l.length; });
   if (!lines.length) throw new Error('empty file');
-  // Locate columns by header. We require a header so column order can be flexible.
   var head = _splitRow(lines[0]);
   if (!_isHeader(head)) {
     throw new Error('first row must be a header naming the columns (time / hrms / tp / swl)');
@@ -542,25 +428,27 @@ function parseWaveCSV(text) {
     return -1;
   }
   var iT = findCol('time', 't_s');
-  var iH = findCol('hrms', 'h_rms', 'hs');
+  var iH = findCol('hrms', 'h_rms');
+  var isHs = false;
+  if (iH < 0) { iH = findCol('hs', 'hm0'); isHs = iH >= 0; }
   var iP = findCol('tp', 'period', 't_p');
   var iS = findCol('swl', 'eta', 'surge', 'wl');
-  if (iT < 0 || iH < 0) throw new Error('header must include a "time" column and an "hrms" column');
+  if (iT < 0 || iH < 0) throw new Error('header must include a "time" column and an "hrms" or "hs" column');
   var t = [], h = [], p = [], s = [];
   for (var i = 1; i < lines.length; i++) {
     var toks = _splitRow(lines[i]).map(Number);
     if (toks.length <= Math.max(iT, iH)) continue;
     var tv = toks[iT], hv = toks[iH];
     if (!isFinite(tv) || !isFinite(hv)) continue;
-    t.push(tv); h.push(hv);
+    t.push(tv); h.push(isHs ? hv / Math.SQRT2 : hv);
     p.push(iP >= 0 && isFinite(toks[iP]) ? toks[iP] : NaN);
     s.push(iS >= 0 && isFinite(toks[iS]) ? toks[iS] : NaN);
   }
   if (t.length < 2) throw new Error('need at least 2 valid data rows');
-  // Drop NaN-only fallbacks so the server doesn't see NaNs.
   if (p.every(function (v) { return !isFinite(v); })) p = null;
   if (s.every(function (v) { return !isFinite(v); })) s = null;
   var out = { t: t, hrms: h };
+  if (isHs) out.fromHs = true;
   if (p) out.tp = p;
   if (s) out.swl = s;
   return out;
@@ -581,14 +469,14 @@ function setupCsvUploads() {
           var parsed = parser(e.target.result);
           csvState[stateKey] = parsed;
           var n = (parsed.x || parsed.t).length;
-          status.textContent = 'Loaded ' + file.name + ' — ' + n + ' ' + labelFor + '. ' +
-              'Overrides the form fields above; clear to revert.';
-          status.style.color = '#0b7a3a';
+          status.textContent = 'Loaded ' + file.name + ': ' + n + ' ' + labelFor +
+                               (parsed.fromHs ? ', Hrms = Hs/\u221a2.' : '.');
+          status.style.color = '#006c10';
           clear.classList.remove('hidden');
         } catch (err) {
           csvState[stateKey] = null;
-          status.textContent = '✗ ' + file.name + ': ' + (err.message || err);
-          status.style.color = '#842029';
+          status.textContent = file.name + ': ' + (err.message || err);
+          status.style.color = '#8a1c1c';
           clear.classList.remove('hidden');
         }
       };
@@ -598,10 +486,9 @@ function setupCsvUploads() {
       csvState[stateKey] = null;
       input.value = '';
       clear.classList.add('hidden');
-      status.style.color = '#555';
-      status.textContent = status.dataset.originalText || status.textContent;
+      status.style.color = '';
+      status.textContent = status.dataset.originalText || '';
     });
-    // Remember the original help text so Clear can restore it.
     status.dataset.originalText = status.textContent;
   }
   wire('profile-csv', 'profile-csv-status', 'profile-csv-clear',
@@ -610,10 +497,36 @@ function setupCsvUploads() {
        parseWaveCSV,    'wave',    'time samples');
 }
 
-// Reads every named input/select into a plain object, coercing numeric inputs
-// with Number() and checkboxes to booleans. The keys match what app.jl
-// expects in the /run POST body. Loaded CSV arrays (if any) are attached
-// under the well-known keys profile_csv / wave_csv.
+var caseZip = null;
+var CASE_ZIP_MAX_BYTES = 5000000;
+function setupCaseZip() {
+  var input  = document.getElementById('case-zip');
+  var status = document.getElementById('case-zip-status');
+  var clear  = document.getElementById('case-zip-clear');
+  document.getElementById('example-zip').href = API_BASE + '/example_case.zip';
+  input.addEventListener('change', function () {
+    var file = input.files && input.files[0];
+    if (!file) return;
+    clear.classList.remove('hidden');
+    if (file.size > CASE_ZIP_MAX_BYTES) {
+      caseZip = null;
+      status.textContent = file.name + ': larger than 5 MB.';
+      status.style.color = '#8a1c1c';
+      return;
+    }
+    caseZip = file;
+    status.textContent = 'Loaded ' + file.name + '. Run simulation runs this case; the other tabs are not used.';
+    status.style.color = '#006c10';
+  });
+  clear.addEventListener('click', function () {
+    caseZip = null;
+    input.value = '';
+    clear.classList.add('hidden');
+    status.style.color = '';
+    status.textContent = '';
+  });
+}
+
 function readForm() {
   var out = {};
   document.querySelectorAll('input[name], select[name]').forEach(function (el) {
@@ -627,13 +540,11 @@ function readForm() {
   return out;
 }
 
-// ---- Inline validation ------------------------------------------------------
 function validate(p) {
   var msgs = [];
   var hasProfileCsv = !!csvState.profile;
   var hasWaveCsv    = !!csvState.wave;
   if (!hasWaveCsv     && p.duration_h <= 0) msgs.push('Duration must be > 0 h.');
-  if (!hasProfileCsv  && p.dx_m       <= 0) msgs.push('Grid dx must be > 0 m.');
   if (!hasProfileCsv  && p.depth_m    <= 0) msgs.push('Depth must be > 0 m.');
   if (p.nbs_type === 'beach_nourishment' &&
       (p.nbs_volume_m3 === undefined || p.nbs_volume_m3 <= 0)) {
@@ -659,7 +570,7 @@ function setupLiveValidation() {
   var warn = document.getElementById('warn-banner');
   function refresh() {
     var msgs = validate(readForm());
-    warn.textContent = msgs.length ? '⚠ ' + msgs.join(' · ') : '';
+    warn.textContent = msgs.length ? msgs.join(' ') : '';
     warn.classList.toggle('hidden', !msgs.length);
   }
   document.querySelectorAll('input[name], select[name]').forEach(function (el) {
@@ -669,18 +580,16 @@ function setupLiveValidation() {
   refresh();
 }
 
-// ---- Run handler ------------------------------------------------------------
 async function runSimulation() {
   var btn    = document.getElementById('run-btn');
   var status = document.getElementById('status-pane');
   var errEl  = document.getElementById('error-banner');
   var histEl = document.getElementById('history-pane');
-  var volEl  = document.getElementById('volume-text');
 
-  var params = readForm();
-  var msgs   = validate(params);
+  var params = caseZip ? { case_name: caseZip.name } : readForm();
+  var msgs   = caseZip ? [] : validate(params);
   if (msgs.length) {
-    errEl.textContent = '✗ Fix validation errors first: ' + msgs.join(' · ');
+    errEl.textContent = msgs.join(' ');
     errEl.classList.remove('hidden');
     return;
   }
@@ -690,19 +599,36 @@ async function runSimulation() {
   status.textContent = 'Running…';
 
   try {
-    var res  = await fetch(API_BASE + '/run', {
-      method:  'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body:    JSON.stringify(params),
-    });
+    var res = caseZip
+      ? await fetch(API_BASE + '/run_zip', {
+          method:  'POST',
+          headers: { 'Content-Type': 'application/zip' },
+          body:    await caseZip.arrayBuffer(),
+        })
+      : await fetch(API_BASE + '/run', {
+          method:  'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body:    JSON.stringify(params),
+        });
     var data;
     try { data = await res.json(); }
     catch (_) { throw new Error('Server returned non-JSON (HTTP ' + res.status + ')'); }
     if (!res.ok || data.status === 'error') {
       throw new Error(data.message || ('Server returned HTTP ' + res.status));
     }
-    status.textContent = 'Done in ' + data.elapsed_s.toFixed(1) + 's · ' + data.workdir;
-    volEl.textContent  = data.volume_text || '';
+    status.textContent = 'Done in ' + data.elapsed_s.toFixed(1) + ' s';
+    if (data.case_file) {
+      status.textContent += '\n' + data.case_file + ' (mode ' + data.case_mode + '); virus scan: ' + data.scan;
+      if (data.skipped && data.skipped.length) status.textContent += '\nNot used: ' + data.skipped.join(', ');
+    }
+    var dlRow = document.getElementById('download-row');
+    if (data.download_csv && data.download_nc) {
+      document.getElementById('download-csv').href = API_BASE + data.download_csv;
+      document.getElementById('download-nc').href  = API_BASE + data.download_nc;
+      dlRow.classList.remove('hidden');
+    } else {
+      dlRow.classList.add('hidden');
+    }
     var ts = new Date().toLocaleTimeString('en-US', { hour12: false });
     histEl.textContent =
         ts + '  ' + data.elapsed_s.toFixed(1) + 's  ' + params.case_name +
@@ -710,9 +636,9 @@ async function runSimulation() {
     if (typeof Plotly !== 'undefined') renderPlots(data);
     else pushBootError('Plotly not available — skipping chart render.');
   } catch (e) {
-    errEl.textContent = '✗ ' + ((e && e.message) || e);
+    errEl.textContent = (e && e.message) || String(e);
     errEl.classList.remove('hidden');
-    status.textContent = 'ERROR';
+    status.textContent = 'Failed';
     console.error('runSimulation failed:', e);
   } finally {
     btn.disabled    = false;
@@ -720,37 +646,63 @@ async function runSimulation() {
   }
 }
 
-// ---- Plotly rendering -------------------------------------------------------
-function viridis(i, n) {
-  var c = ['#440154', '#3b528b', '#21918c', '#5ec962', '#fde725'];
-  if (n <= 1) return c[0];
-  var t = (i / (n - 1)) * (c.length - 1);
-  var k = Math.min(Math.floor(t), c.length - 2);
-  return c[k];
+var INK = '#191919', INK2 = '#666666', GRID = '#e7e7e7', AXIS = '#c2c2c2';
+var BLUES = ['#84b9f3', '#519ced', '#2370cd', '#1757ac', '#0e3d7e'];
+var CATEGORICAL = ['#257de0', '#f47230', '#00b894', '#f2a600', '#ee7fac', '#008a17', '#6a4ce2', '#ec4647'];
+var DIVERGING = [[0, '#8f1d1f'], [0.2, '#d9393b'], [0.4, '#f4b6b0'], [0.5, '#efefef'],
+                 [0.6, '#b6d5f8'], [0.8, '#338ced'], [1, '#0f4a96']];
+var SEQUENTIAL = [[0, '#e6f0fc'], [0.5, '#519ced'], [1, '#0e3d7e']];
+
+function ramp(i, n) {
+  if (n <= 1) return BLUES[BLUES.length - 1];
+  return BLUES[Math.round(i / (n - 1) * (BLUES.length - 1))];
 }
 
-function renderPlots(d) {
-  // ---- Bed snapshots --------------------------------------------------
-  var bedTraces = d.plot_z_snapshots.map(function (z, i) {
-    var last = (i === d.plot_z_snapshots.length - 1);
-    var tag  = i === 0 ? 'initial' :
-               last    ? 'final (' + d.plot_times_h[i].toFixed(1) + ' h)' :
-                         d.plot_times_h[i].toFixed(1) + ' h';
-    return { x: d.plot_x, y: z, mode: 'lines', name: tag, type: 'scatter',
-             line: { color: viridis(i, d.plot_z_snapshots.length), width: 2 } };
-  });
-  bedTraces.push({ x: [d.plot_x[0], d.plot_x[d.plot_x.length - 1]],
-                   y: [d.plot_swl, d.plot_swl],
-                   mode: 'lines', name: 'SWL', type: 'scatter',
-                   line: { color: '#1976d2', width: 1, dash: 'dot' } });
-  Plotly.newPlot('plot-bed', bedTraces, {
-      xaxis: { title: 'Cross-shore distance (m)' },
-      yaxis: { title: 'Elevation (m)' },
-      margin: { t: 8, r: 24, b: 40, l: 50 },
-      legend: { x: 1, y: 1, xanchor: 'right' },
-  }, { responsive: true, displaylogo: false, displayModeBar: true, toImageButtonOptions: { format: 'png', scale: 2 } });
+var KIND_NAMES = { low_marsh: 'Marsh' };
+function prettyLabel(s) {
+  if (KIND_NAMES[s]) return KIND_NAMES[s];
+  s = String(s).replace(/_/g, ' ');
+  return s.charAt(0).toUpperCase() + s.slice(1);
+}
 
-  // ---- Δz heatmap -----------------------------------------------------
+function axis(title, extra) {
+  return Object.assign({ title: { text: title, font: { size: 12, color: INK2 } },
+                         color: INK2, gridcolor: GRID, linecolor: AXIS, zerolinecolor: AXIS,
+                         tickfont: { size: 11, color: INK2 } }, extra || {});
+}
+
+function layout(xTitle, yTitle, extra) {
+  return Object.assign({
+    paper_bgcolor: '#ffffff', plot_bgcolor: '#ffffff',
+    font: { family: 'system-ui, -apple-system, "Segoe UI", sans-serif', size: 12, color: INK },
+    xaxis: axis(xTitle), yaxis: axis(yTitle),
+    margin: { t: 30, r: 16, b: 44, l: 56 },
+    legend: { orientation: 'h', x: 0, y: 1.02, yanchor: 'bottom', font: { size: 11, color: INK2 } },
+    hoverlabel: { bgcolor: '#ffffff', bordercolor: AXIS, font: { color: INK, size: 12 } },
+  }, extra || {});
+}
+
+var PLOT_CONFIG = { responsive: true, displaylogo: false, displayModeBar: 'hover',
+                    modeBarButtonsToRemove: ['select2d', 'lasso2d', 'autoScale2d', 'toggleSpikelines',
+                                             'hoverClosestCartesian', 'hoverCompareCartesian'],
+                    toImageButtonOptions: { format: 'png', scale: 2 } };
+
+function renderPlots(d) {
+  var n = d.plot_z_snapshots.length;
+  var bedTraces = d.plot_z_snapshots.map(function (z, i) {
+    var last = (i === n - 1);
+    var tag  = i === 0 ? 'Initial' : d.plot_times_h[i].toFixed(1) + ' h';
+    return { x: d.plot_x, y: z, mode: 'lines', name: tag, type: 'scatter',
+             line: { color: i === 0 ? '#9a9a9a' : ramp(i - 1, n - 1), width: last ? 2.5 : 1.5,
+                     dash: i === 0 ? 'dash' : 'solid' },
+             hovertemplate: '%{y:.2f} m<extra>' + tag + '</extra>' };
+  });
+  bedTraces.push({ x: [d.plot_x[0], d.plot_x[d.plot_x.length - 1]], y: [d.plot_swl, d.plot_swl],
+                   mode: 'lines', name: 'Still water', type: 'scatter', hoverinfo: 'skip',
+                   line: { color: INK2, width: 1, dash: 'dot' } });
+  Plotly.newPlot('plot-bed', bedTraces,
+                 layout('Cross-shore distance (m)', 'Elevation (m)', { hovermode: 'x unified' }), PLOT_CONFIG);
+
   if (d.plot_dz_rows && d.plot_dz_rows.length > 0) {
     var zmax = 1e-6;
     d.plot_dz_rows.forEach(function (row) {
@@ -758,51 +710,46 @@ function renderPlots(d) {
     });
     Plotly.newPlot('plot-dz', [{
         type: 'heatmap', x: d.plot_x, y: d.plot_times_full, z: d.plot_dz_rows,
-        zmin: -zmax, zmax: zmax, colorscale: 'RdBu', reversescale: true,
-        colorbar: { title: 'Δz (m)' },
-    }], {
-        xaxis: { title: 'Cross-shore distance (m)' },
-        yaxis: { title: 'Time (h)' },
-        margin: { t: 8, r: 24, b: 40, l: 50 },
-    }, { responsive: true, displaylogo: false, displayModeBar: true, toImageButtonOptions: { format: 'png', scale: 2 } });
+        zmin: -zmax, zmax: zmax, colorscale: DIVERGING,
+        colorbar: { title: { text: 'Change (m)', font: { size: 11, color: INK2 } }, thickness: 12,
+                    outlinewidth: 0, tickfont: { size: 11, color: INK2 } },
+        hovertemplate: 'x %{x:.1f} m<br>%{y:.1f} h<br>%{z:.3f} m<extra></extra>',
+    }], layout('Cross-shore distance (m)', 'Time (h)', { margin: { t: 10, r: 16, b: 44, l: 56 } }), PLOT_CONFIG);
   } else {
     Plotly.purge('plot-dz');
   }
 
-  // ---- Mixing composition + d50 ---------------------------------------
-  var mixEmpty = document.getElementById('mix-empty');
+  var mixCard = document.getElementById('mix-card');
   if (d.has_mixing && d.mix_x && d.mix_x.length > 0) {
-    mixEmpty.classList.add('hidden');
-    var traces = d.mix_surface_composition.map(function (col, k) {
-      return { x: d.mix_x, y: col, type: 'scatter', mode: 'lines',
-               stackgroup: 'comp', name: d.mix_grain_sizes_mm[k].toFixed(3) + ' mm' };
+    mixCard.classList.remove('hidden');
+    var k = d.mix_surface_composition.length;
+    var traces = d.mix_surface_composition.map(function (col, j) {
+      var tag = d.mix_grain_sizes_mm[j].toFixed(2) + ' mm';
+      return { x: d.mix_x, y: col, type: 'scatter', mode: 'lines', stackgroup: 'comp', name: tag,
+               fillcolor: ramp(j, k), line: { color: '#ffffff', width: 1 },
+               hovertemplate: '%{y:.2f}<extra>' + tag + '</extra>' };
     });
-    Plotly.newPlot('plot-mix-comp', traces, {
-        xaxis: { title: 'Cross-shore distance (m)' },
-        yaxis: { title: 'Mass fraction', range: [0, 1] },
-        margin: { t: 8, r: 24, b: 40, l: 50 },
-        legend: { x: 1, y: 1, xanchor: 'right' },
-    }, { responsive: true, displaylogo: false, displayModeBar: true, toImageButtonOptions: { format: 'png', scale: 2 } });
+    Plotly.newPlot('plot-mix-comp', traces,
+                   layout('Cross-shore distance (m)', 'Mass fraction at the surface',
+                          { hovermode: 'x unified', yaxis: axis('Mass fraction at the surface', { range: [0, 1] }) }),
+                   PLOT_CONFIG);
 
     if (d.mix_d50_rows && d.mix_d50_rows.length > 0) {
       Plotly.newPlot('plot-mix-d50', [{
-          type: 'heatmap', x: d.mix_x, y: d.mix_times_h, z: d.mix_d50_rows,
-          colorscale: 'Plasma', colorbar: { title: 'd50 (mm)' },
-      }], {
-          xaxis: { title: 'Cross-shore distance (m)' },
-          yaxis: { title: 'Time (h)' },
-          margin: { t: 8, r: 24, b: 40, l: 50 },
-      }, { responsive: true, displaylogo: false, displayModeBar: true, toImageButtonOptions: { format: 'png', scale: 2 } });
+          type: 'heatmap', x: d.mix_x, y: d.mix_times_h, z: d.mix_d50_rows, colorscale: SEQUENTIAL,
+          colorbar: { title: { text: 'd50 (mm)', font: { size: 11, color: INK2 } }, thickness: 12,
+                      outlinewidth: 0, tickfont: { size: 11, color: INK2 } },
+          hovertemplate: 'x %{x:.1f} m<br>%{y:.1f} h<br>d50 %{z:.3f} mm<extra></extra>',
+      }], layout('Cross-shore distance (m)', 'Time (h)', { margin: { t: 10, r: 16, b: 44, l: 56 } }), PLOT_CONFIG);
     } else {
       Plotly.purge('plot-mix-d50');
     }
   } else {
-    mixEmpty.classList.remove('hidden');
+    mixCard.classList.add('hidden');
     Plotly.purge('plot-mix-comp');
     Plotly.purge('plot-mix-d50');
   }
 
-  // ---- Wave / water-level envelope --------------------------------------
   renderHydroEnvelope(d);
 }
 
@@ -812,42 +759,26 @@ function renderHydroEnvelope(d) {
     return;
   }
   var x     = d.hydro_x;
-  var zb    = d.hydro_zb;
   var wlMin = d.hydro_wl_min;
   var wlMax = d.hydro_wl_max;
   var hMax  = d.hydro_hrms_max || x.map(function () { return 0; });
   var crest = wlMax.map(function (v, i) { return v + hMax[i]; });
-  // Plotly fills `tonexty` toward the immediately-prior trace, so stacking
-  // wlMin → wlMax → crest produces two shaded bands sharing edges.
   var traces = [
-    { x: x, y: zb,    name: 'Bed (initial)',
-      mode: 'lines',  type: 'scatter',
-      line: { color: '#5c4033', width: 2 } },
-    { x: x, y: wlMin, name: 'Min water level',
-      mode: 'lines',  type: 'scatter',
-      line: { color: 'rgba(30,90,180,0.5)', width: 1 } },
-    { x: x, y: wlMax, name: 'Max water level',
-      mode: 'lines',  type: 'scatter',
-      line: { color: 'rgba(30,90,180,0.85)', width: 1 },
-      fill: 'tonexty', fillcolor: 'rgba(60,130,220,0.25)' },
-    { x: x, y: crest, name: 'Max WL + Hrmsₘₐₓ',
-      mode: 'lines',  type: 'scatter',
-      line: { color: 'rgba(200,40,40,0.6)', dash: 'dot', width: 1 },
-      fill: 'tonexty', fillcolor: 'rgba(220,60,60,0.15)' },
+    { x: x, y: d.hydro_zb, name: 'Bed (initial)', mode: 'lines', type: 'scatter',
+      line: { color: '#6b4f3a', width: 2 }, hovertemplate: '%{y:.2f} m<extra>Bed</extra>' },
+    { x: x, y: wlMin, name: 'Lowest water level', mode: 'lines', type: 'scatter',
+      line: { color: '#84b9f3', width: 1 }, hovertemplate: '%{y:.2f} m<extra>Lowest</extra>' },
+    { x: x, y: wlMax, name: 'Highest water level', mode: 'lines', type: 'scatter',
+      line: { color: '#2370cd', width: 1.5 }, fill: 'tonexty', fillcolor: 'rgba(37,125,224,0.15)',
+      hovertemplate: '%{y:.2f} m<extra>Highest</extra>' },
+    { x: x, y: crest, name: 'Highest level + Hrms', mode: 'lines', type: 'scatter',
+      line: { color: '#f47230', width: 1, dash: 'dot' }, fill: 'tonexty', fillcolor: 'rgba(244,114,48,0.10)',
+      hovertemplate: '%{y:.2f} m<extra>+ Hrms</extra>' },
   ];
-  Plotly.newPlot('plot-hydro', traces, {
-      xaxis: { title: 'Cross-shore distance (m)' },
-      yaxis: { title: 'Elevation (m)' },
-      margin: { t: 8, r: 24, b: 40, l: 50 },
-      legend: { x: 1, y: 0, xanchor: 'right', yanchor: 'bottom' },
-  }, { responsive: true, displaylogo: false, displayModeBar: true,
-       toImageButtonOptions: { format: 'png', scale: 2 } });
+  Plotly.newPlot('plot-hydro', traces,
+                 layout('Cross-shore distance (m)', 'Elevation (m)', { hovermode: 'x unified' }), PLOT_CONFIG);
 }
 
-// ---- Ensemble ---------------------------------------------------------------
-// Standard ranges per sweep param. The UI auto-populates Min/Max/N from
-// this table the moment the user picks the param, and they can edit
-// before running.
 var ENS_MAX = 10;
 var sweepDefaults = {
   effb:         { min: 0.001,  max: 0.02,  n: 5 },
@@ -860,85 +791,33 @@ var sweepDefaults = {
   temp_offset:  { min: -3.0,   max: 3.0,   n: 5 },
 };
 
-// Per-NHI-kind editable fields shown when the user checks that kind on
-// the NHI Scoping tab. `param` matches the server-side params key;
-// `val` is the canonical default (matches fieldDefaults above).
 var nhiKinds = {
-  breakwater:        [{ param: 'nbs_z_min',     label: 'z_min',     step: 0.1,  val: -0.5 },
-                      { param: 'nbs_z_max',     label: 'z_max',     step: 0.1,  val:  1.0 },
-                      { param: 'nbs_crest_z',   label: 'crest',     step: 0.1,  val:  2.0 }],
-  beach_nourishment: [{ param: 'nbs_z_min',     label: 'z_min',     step: 0.1,  val: -0.5 },
-                      { param: 'nbs_z_max',     label: 'z_max',     step: 0.1,  val:  1.0 },
-                      { param: 'nbs_volume_m3', label: 'volume',    step: 5,    val:   20 }],
-  gravel_revetment:  [{ param: 'nbs_z_min',     label: 'z_min',     step: 0.1,  val: -0.5 },
-                      { param: 'nbs_z_max',     label: 'z_max',     step: 0.1,  val:  2.0 },
-                      { param: 'nbs_thickness', label: 'thickness', step: 0.1,  val:  1.0 },
+  breakwater:        [{ param: 'nbs_z_min',     label: 'bottom (m)',     step: 0.1,  val: -0.5 },
+                      { param: 'nbs_z_max',     label: 'top (m)',     step: 0.1,  val:  1.0 },
+                      { param: 'nbs_crest_z',   label: 'crest (m)',     step: 0.1,  val:  2.0 }],
+  beach_nourishment: [{ param: 'nbs_z_min',     label: 'bottom (m)',     step: 0.1,  val: -0.5 },
+                      { param: 'nbs_z_max',     label: 'top (m)',     step: 0.1,  val:  1.0 },
+                      { param: 'nbs_volume_m3', label: 'volume (m³/m)',    step: 5,    val:   20 }],
+  gravel_revetment:  [{ param: 'nbs_z_min',     label: 'bottom (m)',     step: 0.1,  val: -0.5 },
+                      { param: 'nbs_z_max',     label: 'top (m)',     step: 0.1,  val:  2.0 },
+                      { param: 'nbs_thickness', label: 'thickness (m)', step: 0.1,  val:  1.0 },
                       { param: 'nbs_porosity',  label: 'porosity',  step: 0.05, val:  0.4 },
-                      { param: 'nbs_stone_d',   label: 'Dn50',      step: 0.01, val: 0.05 }],
-  rock_revetment:    [{ param: 'nbs_z_min',     label: 'z_min',     step: 0.1,  val: -0.5 },
-                      { param: 'nbs_z_max',     label: 'z_max',     step: 0.1,  val:  2.0 },
-                      { param: 'nbs_thickness', label: 'thickness', step: 0.1,  val:  2.0 },
-                      { param: 'nbs_porosity',  label: 'porosity',  step: 0.05, val: 0.35 },
-                      { param: 'nbs_stone_d',   label: 'Dn50',      step: 0.05, val: 0.80 }],
-  // Dune / beach vegetation
-  dune_grass:        [{ param: 'nbs_z_min',     label: 'z_min',     step: 0.1,  val:  1.5 },
-                      { param: 'nbs_z_max',     label: 'z_max',     step: 0.1,  val:  8.0 },
-                      { param: 'nbs_density',   label: 'density',   step: 10,   val:  300 },
-                      { param: 'nbs_height',    label: 'height',    step: 0.05, val: 0.70 },
-                      { param: 'nbs_cd',        label: 'C_d',       step: 0.1,  val:  0.5 }],
-  dune_shrub:        [{ param: 'nbs_z_min',     label: 'z_min',     step: 0.1,  val:  2.0 },
-                      { param: 'nbs_z_max',     label: 'z_max',     step: 0.1,  val:  8.0 },
-                      { param: 'nbs_density',   label: 'density',   step: 5,    val:   30 },
-                      { param: 'nbs_height',    label: 'height',    step: 0.1,  val:  2.0 },
-                      { param: 'nbs_cd',        label: 'C_d',       step: 0.1,  val:  1.0 }],
-  beach_grass:       [{ param: 'nbs_z_min',     label: 'z_min',     step: 0.1,  val:  0.5 },
-                      { param: 'nbs_z_max',     label: 'z_max',     step: 0.1,  val:  3.0 },
-                      { param: 'nbs_density',   label: 'density',   step: 10,   val:  150 },
-                      { param: 'nbs_height',    label: 'height',    step: 0.05, val: 0.40 },
-                      { param: 'nbs_cd',        label: 'C_d',       step: 0.1,  val:  0.6 }],
-  beach_forbs:       [{ param: 'nbs_z_min',     label: 'z_min',     step: 0.1,  val:  0.3 },
-                      { param: 'nbs_z_max',     label: 'z_max',     step: 0.1,  val:  2.0 },
-                      { param: 'nbs_density',   label: 'density',   step: 10,   val:  100 },
-                      { param: 'nbs_height',    label: 'height',    step: 0.05, val: 0.15 },
-                      { param: 'nbs_cd',        label: 'C_d',       step: 0.1,  val:  0.5 }],
-  // Marsh vegetation
-  low_marsh:         [{ param: 'nbs_z_min',     label: 'z_min',     step: 0.1,  val: -0.3 },
-                      { param: 'nbs_z_max',     label: 'z_max',     step: 0.1,  val:  1.0 },
-                      { param: 'nbs_density',   label: 'density',   step: 20,   val:  400 },
-                      { param: 'nbs_height',    label: 'height',    step: 0.05, val:  1.0 },
-                      { param: 'nbs_cd',        label: 'C_d',       step: 0.1,  val:  1.5 }],
-  high_marsh:        [{ param: 'nbs_z_min',     label: 'z_min',     step: 0.1,  val:  0.3 },
-                      { param: 'nbs_z_max',     label: 'z_max',     step: 0.1,  val:  1.2 },
-                      { param: 'nbs_density',   label: 'density',   step: 50,   val: 1000 },
-                      { param: 'nbs_height',    label: 'height',    step: 0.05, val: 0.30 },
-                      { param: 'nbs_cd',        label: 'C_d',       step: 0.1,  val:  1.0 }],
-  marsh_shrub:       [{ param: 'nbs_z_min',     label: 'z_min',     step: 0.1,  val:  0.0 },
-                      { param: 'nbs_z_max',     label: 'z_max',     step: 0.1,  val:  1.5 },
-                      { param: 'nbs_density',   label: 'density',   step: 5,    val:   50 },
-                      { param: 'nbs_height',    label: 'height',    step: 0.1,  val:  1.5 },
-                      { param: 'nbs_cd',        label: 'C_d',       step: 0.1,  val:  0.6 }],
-  phragmites:        [{ param: 'nbs_z_min',     label: 'z_min',     step: 0.1,  val: -0.3 },
-                      { param: 'nbs_z_max',     label: 'z_max',     step: 0.1,  val:  1.5 },
-                      { param: 'nbs_density',   label: 'density',   step: 10,   val:  200 },
-                      { param: 'nbs_height',    label: 'height',    step: 0.1,  val:  2.5 },
-                      { param: 'nbs_cd',        label: 'C_d',       step: 0.1,  val:  3.0 }],
-  // Mangrove
-  mangrove:          [{ param: 'nbs_z_min',     label: 'z_min',     step: 0.1,  val: -1.0 },
-                      { param: 'nbs_z_max',     label: 'z_max',     step: 0.1,  val:  1.5 },
-                      { param: 'nbs_density',   label: 'density',   step: 1,    val:    2 },
-                      { param: 'nbs_height',    label: 'height',    step: 0.1,  val:  2.0 },
-                      { param: 'nbs_cd',        label: 'C_d',       step: 0.1,  val:  1.5 }],
-  // Submerged aquatic vegetation
-  eelgrass:          [{ param: 'nbs_z_min',     label: 'z_min',     step: 0.1,  val: -2.0 },
-                      { param: 'nbs_z_max',     label: 'z_max',     step: 0.1,  val: -0.2 },
-                      { param: 'nbs_density',   label: 'density',   step: 50,   val:  500 },
-                      { param: 'nbs_height',    label: 'height',    step: 0.05, val:  0.5 },
-                      { param: 'nbs_cd',        label: 'C_d',       step: 0.1,  val:  0.4 }],
-  kelp:              [{ param: 'nbs_z_min',     label: 'z_min',     step: 0.1,  val: -6.0 },
-                      { param: 'nbs_z_max',     label: 'z_max',     step: 0.1,  val: -2.0 },
-                      { param: 'nbs_density',   label: 'density',   step: 1,    val:   10 },
-                      { param: 'nbs_height',    label: 'height',    step: 0.1,  val:  2.0 },
-                      { param: 'nbs_cd',        label: 'C_d',       step: 0.1,  val:  0.3 }],
+                      { param: 'nbs_stone_d',   label: 'Dn50 (m)',      step: 0.01, val: 0.05 }],
+  dune_grass:        [{ param: 'nbs_z_min',     label: 'bottom (m)',     step: 0.1,  val:  1.5 },
+                      { param: 'nbs_z_max',     label: 'top (m)',     step: 0.1,  val:  8.0 },
+                      { param: 'nbs_density',   label: 'stems/m²',   step: 10,   val:  300 },
+                      { param: 'nbs_height',    label: 'height (m)',    step: 0.05, val: 0.70 },
+                      { param: 'nbs_cd',        label: 'Cd',       step: 0.1,  val:  0.5 }],
+  low_marsh:         [{ param: 'nbs_z_min',     label: 'bottom (m)',     step: 0.1,  val: -0.3 },
+                      { param: 'nbs_z_max',     label: 'top (m)',     step: 0.1,  val:  1.0 },
+                      { param: 'nbs_density',   label: 'stems/m²',   step: 20,   val:  400 },
+                      { param: 'nbs_height',    label: 'height (m)',    step: 0.05, val:  1.0 },
+                      { param: 'nbs_cd',        label: 'Cd',       step: 0.1,  val:  1.5 }],
+  kelp:              [{ param: 'nbs_z_min',     label: 'bottom (m)',     step: 0.1,  val: -6.0 },
+                      { param: 'nbs_z_max',     label: 'top (m)',     step: 0.1,  val: -2.0 },
+                      { param: 'nbs_density',   label: 'stems/m²',   step: 1,    val:   10 },
+                      { param: 'nbs_height',    label: 'height (m)',    step: 0.1,  val:  2.0 },
+                      { param: 'nbs_cd',        label: 'Cd',       step: 0.1,  val:  0.3 }],
 };
 
 function linspace(a, b, n) {
@@ -970,10 +849,6 @@ function updateNumericPreview() {
   pv.textContent = 'Values: ' + linspace(min, max, n).map(_fmt).join(', ');
 }
 
-// Render a checkbox grid of NHI kinds into the given container, using
-// the supplied kinds-table. Same DOM shape and behavior is reused for
-// the NHI Scoping tab — the structure is generic so we could spin up
-// another scoping list later just by passing a different table.
 function renderKindList(containerId, kindsTable) {
   var list = document.getElementById(containerId);
   if (!list) return;
@@ -986,7 +861,7 @@ function renderKindList(containerId, kindsTable) {
              '" value="' + f.val + '"></label>';
     }).join('');
     row.innerHTML =
-      '<label class="ens-cb"><input type="checkbox" class="ens-nbs-cb" value="' + kind + '">' + kind + '</label>' +
+      '<label class="ens-cb"><input type="checkbox" class="ens-nbs-cb" value="' + kind + '">' + prettyLabel(kind) + '</label>' +
       '<div class="ens-nbs-params hidden">' + fields + '</div>';
     list.appendChild(row);
     var cb = row.querySelector('.ens-nbs-cb');
@@ -1021,9 +896,6 @@ function setupNhiTab() {
   renderKindList('nhi-list', nhiKinds);
 }
 
-// Build the ensemble member list from the active sub-form.
-// Each member is `{ label, overrides }`; the server merges overrides
-// into base_params and runs the simulation.
 function buildNumericMembers(param, base) {
   var min = Number(document.getElementById('ens-min').value);
   var max = Number(document.getElementById('ens-max').value);
@@ -1051,9 +923,6 @@ function buildNumericMembers(param, base) {
   });
 }
 
-// Walk the NHI-list checkbox grid and build one `{label, overrides}`
-// member per checked row. Each row contributes its nbs_type and the
-// values from its per-kind parameter inputs.
 function buildKindMembers(containerSelector) {
   var members = [];
   document.querySelectorAll(containerSelector + ' .ens-nbs-row').forEach(function (row) {
@@ -1075,7 +944,7 @@ async function runEnsemble() {
 
   var param = document.getElementById('ens-param').value;
   if (!param) {
-    errEl.textContent = '✗ Pick a sweep parameter.';
+    errEl.textContent = 'Choose a parameter to vary.';
     errEl.classList.remove('hidden');
     return;
   }
@@ -1094,7 +963,7 @@ async function runEnsemble() {
     });
   });
   if (msgs.length) {
-    errEl.textContent = '✗ ' + msgs.join(' · ');
+    errEl.textContent = msgs.join(' ');
     errEl.classList.remove('hidden');
     return;
   }
@@ -1107,8 +976,8 @@ async function runEnsemble() {
     effectiveness_threshold_z: Number(document.getElementById('ens-threshold').value),
   };
 
-  btn.disabled = true; btn.textContent = 'Running ensemble…';
-  st.textContent = 'Ensemble: ' + (members.length + 1) + ' sims (1 baseline + ' + members.length + ' members)…';
+  btn.disabled = true; btn.textContent = 'Running…';
+  st.textContent = 'Running ' + (members.length + 1) + ' runs (baseline and ' + members.length + ')…';
 
   try {
     var res = await fetch(API_BASE + '/run_ensemble', {
@@ -1122,22 +991,18 @@ async function runEnsemble() {
       throw new Error(data.message || ('Server returned HTTP ' + res.status));
     }
     var nOk = data.members.filter(function (m) { return m.status === 'ok'; }).length;
-    st.textContent = 'Ensemble done: ' + nOk + '/' + data.members.length + ' members ok.';
+    st.textContent = nOk + ' of ' + data.members.length + ' runs done.';
     renderEnsemble(data);
   } catch (e) {
-    errEl.textContent = '✗ ' + ((e && e.message) || e);
+    errEl.textContent = (e && e.message) || String(e);
     errEl.classList.remove('hidden');
-    st.textContent = 'ENSEMBLE ERROR';
+    st.textContent = 'Failed';
     console.error('runEnsemble failed:', e);
   } finally {
     btn.disabled = false; btn.textContent = 'Run ensemble';
   }
 }
 
-// Render a baseline + N-member comparison into the supplied card.
-// Shared between the Ensemble tab and the NHI Scoping tab — the only
-// difference between the two is which divs they target. `cfg` carries
-// the target DOM IDs and a header tag used in the summary.
 function renderComparison(data, cfg) {
   document.getElementById(cfg.cardId).classList.remove('hidden');
   if (typeof Plotly === 'undefined') {
@@ -1146,70 +1011,57 @@ function renderComparison(data, cfg) {
   }
   var members = data.members || [];
 
-  // ---- Profile overlay: one trace per ok member, plus initial bed -----
+  var ordered = cfg.kind === 'Ensemble';
+  var nMem = Math.max(1, members.length - 1);
+  function memberStyle(i) {
+    if (i === 0) return { color: INK, dash: 'solid', width: 2.5 };
+    if (ordered) return { color: ramp(i - 1, nMem), dash: 'solid', width: 1.8 };
+    var j = i - 1;
+    return { color: CATEGORICAL[j % CATEGORICAL.length], dash: j < CATEGORICAL.length ? 'solid' : 'dash', width: 1.8 };
+  }
   var profileTraces = [];
   var baseline = members[0];
   if (baseline && baseline.status === 'ok') {
-    profileTraces.push({
-      x: baseline.x, y: baseline.z_initial,
-      mode: 'lines', type: 'scatter', name: 'Initial bed',
-      line: { color: '#999', width: 1, dash: 'dot' },
-    });
+    profileTraces.push({ x: baseline.x, y: baseline.z_initial, mode: 'lines', type: 'scatter',
+                         name: 'Initial bed', line: { color: '#9a9a9a', width: 1, dash: 'dot' },
+                         hovertemplate: '%{y:.2f} m<extra>Initial</extra>' });
   }
   members.forEach(function (m, i) {
     if (m.status !== 'ok') return;
-    var isBaseline = (i === 0);
-    profileTraces.push({
-      x: m.x, y: m.z_final, mode: 'lines', type: 'scatter',
-      name: isBaseline ? 'Baseline' : m.label,
-      line: {
-        color: isBaseline ? '#000' : viridis(i - 1, Math.max(1, members.length - 1)),
-        width: isBaseline ? 2.5 : 1.8,
-      },
-    });
+    var name = i === 0 ? 'Baseline' : prettyLabel(m.label);
+    profileTraces.push({ x: m.x, y: m.z_final, mode: 'lines', type: 'scatter', name: name,
+                         line: memberStyle(i), hovertemplate: '%{y:.2f} m<extra>' + name + '</extra>' });
   });
-  Plotly.newPlot(cfg.profileId, profileTraces, {
-    xaxis: { title: 'Cross-shore distance (m)' },
-    yaxis: { title: 'Elevation (m)' },
-    margin: { t: 8, r: 24, b: 40, l: 50 },
-    legend: { x: 1, y: 1, xanchor: 'right' },
-  }, { responsive: true, displaylogo: false, displayModeBar: true,
-       toImageButtonOptions: { format: 'png', scale: 2 } });
+  Plotly.newPlot(cfg.profileId, profileTraces,
+                 layout('Cross-shore distance (m)', 'Elevation (m)', { hovermode: 'x unified' }), PLOT_CONFIG);
 
-  // ---- Effectiveness bars: % reduction vs baseline ---------------------
   var barLabels = [], barValues = [], barColors = [];
   members.forEach(function (m, i) {
     if (m.status !== 'ok') return;
-    barLabels.push(i === 0 ? 'Baseline' : m.label);
+    barLabels.push(i === 0 ? 'Baseline' : prettyLabel(m.label));
     barValues.push(isFinite(m.reduction_pct) ? m.reduction_pct : 0);
-    barColors.push(i === 0 ? '#000'
-                           : viridis(i - 1, Math.max(1, members.length - 1)));
+    barColors.push(memberStyle(i).color);
   });
   Plotly.newPlot(cfg.barId, [{
-    type: 'bar', x: barLabels, y: barValues, marker: { color: barColors },
+    type: 'bar', x: barLabels, y: barValues, marker: { color: barColors, line: { color: '#ffffff', width: 2 } },
     text: barValues.map(function (v) { return v.toFixed(0) + '%'; }),
-    textposition: 'outside',
-  }], {
-    yaxis: { title: 'Erosion reduction vs. baseline (%)', zeroline: true },
-    xaxis: { tickangle: -30, automargin: true },
-    margin: { t: 8, r: 24, b: 120, l: 60 },
-    shapes: [{ type: 'line', xref: 'paper', x0: 0, x1: 1, y0: 0, y1: 0,
-               line: { color: '#666', width: 1 } }],
-  }, { responsive: true, displaylogo: false, displayModeBar: true,
-       toImageButtonOptions: { format: 'png', scale: 2 } });
+    textposition: 'outside', textfont: { color: INK, size: 11 }, cliponaxis: false,
+    hovertemplate: '%{x}: %{y:.1f}%<extra></extra>',
+  }], layout('', 'Less erosion than the baseline (%)', {
+    xaxis: axis('', { tickangle: -30, automargin: true }),
+    margin: { t: 24, r: 16, b: 100, l: 60 }, showlegend: false,
+  }), PLOT_CONFIG);
 
-  // ---- Plain-text summary ----------------------------------------------
-  var lines = ['# ' + cfg.kind +
-               ' (sweep: ' + (data.sweep_param || '—') +
-               ', threshold z=' + data.threshold_z + ' m)'];
+  var lines = [cfg.kind + (cfg.kind === 'Ensemble' ? ' (' + data.sweep_param + ')' : '') +
+               ': erosion counted above ' + data.threshold_z + ' m'];
   members.forEach(function (m, i) {
     if (m.status !== 'ok') {
-      lines.push((i === 0 ? 'baseline' : m.label) + '  ERROR: ' + m.message);
+      lines.push((i === 0 ? 'Baseline' : prettyLabel(m.label)) + ': failed: ' + m.message);
     } else {
       lines.push(
-        (i === 0 ? 'baseline' : m.label).padEnd(28) +
-        ' erosion=' + m.erosion_above_z.toFixed(2) + ' m³/m' +
-        '  reduction=' +
+        (i === 0 ? 'Baseline' : prettyLabel(m.label)).padEnd(24) +
+        ' erosion ' + m.erosion_above_z.toFixed(2) + ' m³/m' +
+        '   reduction ' +
         (isFinite(m.reduction_pct) ? m.reduction_pct.toFixed(1) + '%' : 'n/a') +
         '  (' + m.elapsed_s.toFixed(1) + 's)'
       );
@@ -1230,7 +1082,7 @@ function renderEnsemble(data) {
 
 function renderNhi(data) {
   renderComparison(data, {
-    kind: 'NHI Scoping',
+    kind: 'NHI scoping',
     cardId:    'nhi-card',
     profileId: 'plot-nhi-profiles',
     barId:     'plot-nhi-bars',
@@ -1252,7 +1104,7 @@ async function runNhi() {
     msgs.push('Too many members (' + members.length + '); cap is ' + ENS_MAX + '.');
   }
   if (msgs.length) {
-    errEl.textContent = '✗ ' + msgs.join(' · ');
+    errEl.textContent = msgs.join(' ');
     errEl.classList.remove('hidden');
     return;
   }
@@ -1265,9 +1117,8 @@ async function runNhi() {
     effectiveness_threshold_z: Number(document.getElementById('nhi-threshold').value),
   };
 
-  btn.disabled = true; btn.textContent = 'Running NHI scoping…';
-  st.textContent = 'NHI scoping: ' + (members.length + 1) + ' sims (1 baseline + ' +
-                   members.length + ' members)…';
+  btn.disabled = true; btn.textContent = 'Running…';
+  st.textContent = 'Running ' + (members.length + 1) + ' runs (baseline and ' + members.length + ')…';
 
   try {
     var res = await fetch(API_BASE + '/run_ensemble', {
@@ -1281,24 +1132,24 @@ async function runNhi() {
       throw new Error(data.message || ('Server returned HTTP ' + res.status));
     }
     var nOk = data.members.filter(function (m) { return m.status === 'ok'; }).length;
-    st.textContent = 'NHI scoping done: ' + nOk + '/' + data.members.length + ' members ok.';
+    st.textContent = nOk + ' of ' + data.members.length + ' runs done.';
     renderNhi(data);
   } catch (e) {
-    errEl.textContent = '✗ ' + ((e && e.message) || e);
+    errEl.textContent = (e && e.message) || String(e);
     errEl.classList.remove('hidden');
-    st.textContent = 'NHI SCOPING ERROR';
+    st.textContent = 'Failed';
     console.error('runNhi failed:', e);
   } finally {
     btn.disabled = false; btn.textContent = 'Run NHI scoping';
   }
 }
 
-// ---- Boot -------------------------------------------------------------------
 document.addEventListener('DOMContentLoaded', function () {
   try {
     setupTabs();
     setupConditionals();
     setupCsvUploads();
+    setupCaseZip();
     setupLiveValidation();
     setupEnsembleTab();
     setupNhiTab();
